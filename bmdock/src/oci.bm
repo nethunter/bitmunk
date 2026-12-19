@@ -1,0 +1,210 @@
+module bmdock.oci uses { crypto, fs }
+import types;
+import tar;
+
+@intent("Build the OCI Image Config JSON for a scratch single-binary Bitmunk container")
+pub fn build_config_json(
+    app_name: Str,
+    diff_id: Str,
+    user: Str,
+    exposed_port: Str,
+    prov: Provenance,
+) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"created\":\"1970-01-01T00:00:00Z\",\"architecture\":\"amd64\",\"os\":\"linux\",\"config\":{");
+    if user != "" {
+        sb.push_str("\"User\":\"");
+        sb.push_str(json_escape(user));
+        sb.push_str("\",");
+    }
+    if exposed_port != "" {
+        sb.push_str("\"ExposedPorts\":{\"");
+        sb.push_str(json_escape(exposed_port));
+        sb.push_str("\":{}},");
+    }
+    sb.push_str("\"Entrypoint\":[\"/");
+    sb.push_str(json_escape(app_name));
+    sb.push_str("\"],\"WorkingDir\":\"/\",\"Labels\":{");
+    sb.push_str("\"org.opencontainers.image.title\":\"");
+    sb.push_str(json_escape(app_name));
+    sb.push_str("\",\"dev.bitmunk.builder\":\"bmdock\",\"dev.bitmunk.merkle-root\":\"");
+    sb.push_str(json_escape(prov.merkle_root));
+    sb.push_str("\",\"dev.bitmunk.capabilities\":\"");
+    sb.push_str(json_escape(prov.capabilities));
+    sb.push_str("\",\"dev.bitmunk.uses-ai\":\"");
+    sb.push_str(Str.from_bool(prov.uses_ai));
+    sb.push_str("\"}},\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[\"sha256:");
+    sb.push_str(diff_id);
+    sb.push_str("\"]},\"history\":[{\"created\":\"1970-01-01T00:00:00Z\",\"created_by\":\"bmdock static scratch build\"}]}");
+    return sb.finish();
+}
+
+@intent("Build the OCI Image Manifest v1 JSON referencing config and single gzipped layer")
+pub fn build_manifest_json(
+    config_digest: Str,
+    config_size: Int,
+    layer_digest: Str,
+    layer_size: Int,
+) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{");
+    sb.push_str("\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:");
+    sb.push_str(config_digest);
+    sb.push_str("\",\"size\":");
+    sb.push_str(Str.from_int(config_size));
+    sb.push_str("},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar+gzip\",\"digest\":\"sha256:");
+    sb.push_str(layer_digest);
+    sb.push_str("\",\"size\":");
+    sb.push_str(Str.from_int(layer_size));
+    sb.push_str("}]}");
+    return sb.finish();
+}
+
+@intent("Compute canonical containerd image name for OCI index annotations")
+pub fn containerd_image_name(img_ref: ImageRef) -> Str {
+    if img_ref.registry == "registry-1.docker.io" {
+        return "docker.io/" + img_ref.repository + ":" + img_ref.tag;
+    }
+    return img_ref.registry + "/" + img_ref.repository + ":" + img_ref.tag;
+}
+
+@intent("Build the OCI Image Index JSON with image ref annotations")
+pub fn build_index_json(manifest_digest: Str, manifest_size: Int, img_ref: ImageRef) -> Str {
+    let containerd_name = containerd_image_name(img_ref);
+    let sb = StrBuf.new();
+    sb.push_str("{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{");
+    sb.push_str("\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:");
+    sb.push_str(manifest_digest);
+    sb.push_str("\",\"size\":");
+    sb.push_str(Str.from_int(manifest_size));
+    sb.push_str(",\"platform\":{\"architecture\":\"amd64\",\"os\":\"linux\"},\"annotations\":{");
+    sb.push_str("\"org.opencontainers.image.ref.name\":\"");
+    sb.push_str(json_escape(img_ref.tag));
+    sb.push_str("\",\"io.containerd.image.name\":\"");
+    sb.push_str(json_escape(containerd_name));
+    sb.push_str("\"}}]}");
+    return sb.finish();
+}
+
+@intent("Build Docker-compatible manifest.json for docker load archives")
+pub fn build_docker_manifest_json(config_digest: Str, layer_digest: Str, image_full: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[{\"Config\":\"blobs/sha256/");
+    sb.push_str(config_digest);
+    sb.push_str("\",\"RepoTags\":[\"");
+    sb.push_str(json_escape(image_full));
+    sb.push_str("\"],\"Layers\":[\"blobs/sha256/");
+    sb.push_str(layer_digest);
+    sb.push_str("\"]}]");
+    return sb.finish();
+}
+
+@intent("Assemble a deterministic scratch OCI bundle and dual Docker/OCI archive from binary bytes")
+pub fn build_oci_bundle(
+    app_name: Str,
+    binary_bytes: Bytes,
+    img_ref: ImageRef,
+    user: Str,
+    exposed_port: Str,
+    prov: Provenance,
+) -> OciBundle {
+    let layer_buf = ByteBuf.new();
+    tar_append_file(layer_buf, app_name, "0000755", binary_bytes);
+    let layer_tar = tar_finish(layer_buf);
+    let diff_id = crypto.sha256_hex(layer_tar);
+
+    let layer_gz = Bytes.gzip(layer_tar);
+    let layer_digest = crypto.sha256_hex(layer_gz);
+    let layer_size = layer_gz.len();
+
+    let cfg_json = build_config_json(app_name, diff_id, user, exposed_port, prov);
+    let cfg_bytes = Bytes.from_str(cfg_json);
+    let cfg_digest = crypto.sha256_hex(cfg_bytes);
+    let cfg_size = cfg_bytes.len();
+
+    let man_json = build_manifest_json(cfg_digest, cfg_size, layer_digest, layer_size);
+    let man_bytes = Bytes.from_str(man_json);
+    let man_digest = crypto.sha256_hex(man_bytes);
+    let man_size = man_bytes.len();
+
+    let idx_json = build_index_json(man_digest, man_size, img_ref);
+    let docker_man = build_docker_manifest_json(cfg_digest, layer_digest, img_ref.full);
+
+    let outer = ByteBuf.new();
+    tar_append_file(outer, "oci-layout", "0000644", Bytes.from_str("{\"imageLayoutVersion\":\"1.0.0\"}"));
+    tar_append_file(outer, "index.json", "0000644", Bytes.from_str(idx_json));
+    tar_append_file(outer, "manifest.json", "0000644", Bytes.from_str(docker_man));
+    tar_append_file(outer, "blobs/sha256/" + cfg_digest, "0000644", cfg_bytes);
+    tar_append_file(outer, "blobs/sha256/" + layer_digest, "0000644", layer_gz);
+    tar_append_file(outer, "blobs/sha256/" + man_digest, "0000644", man_bytes);
+    let docker_tar = tar_finish(outer);
+
+    return OciBundle {
+        layer_tar_gz: layer_gz,
+        layer_diff_id: diff_id,
+        layer_digest: layer_digest,
+        layer_size: layer_size,
+        config_json: cfg_json,
+        config_bytes: cfg_bytes,
+        config_digest: cfg_digest,
+        config_size: cfg_size,
+        manifest_json: man_json,
+        manifest_bytes: man_bytes,
+        manifest_digest: man_digest,
+        manifest_size: man_size,
+        index_json: idx_json,
+        docker_tar: docker_tar,
+    };
+}
+
+@intent("Write an OCI Image Layout directory to disk from an OciBundle")
+pub fn write_oci_layout(dir: Str, bundle: OciBundle) -> Result<Unit, Str> {
+    fs.mkdir_all(dir + "/blobs/sha256")?;
+    fs.write_str(dir + "/oci-layout", "{\"imageLayoutVersion\":\"1.0.0\"}")?;
+    fs.write_str(dir + "/index.json", bundle.index_json)?;
+    fs.write_bytes(dir + "/blobs/sha256/" + bundle.config_digest, bundle.config_bytes)?;
+    fs.write_bytes(dir + "/blobs/sha256/" + bundle.layer_digest, bundle.layer_tar_gz)?;
+    fs.write_bytes(dir + "/blobs/sha256/" + bundle.manifest_digest, bundle.manifest_bytes)?;
+    return Ok(());
+}
+
+test "build_oci_bundle is deterministic and produces valid OCI metadata" {
+    let prov = Provenance {
+        merkle_root: "abc123",
+        capabilities: "io",
+        uses_ai: false,
+        uses_proc: false,
+    };
+    let r = parse_image_ref("bitmunk/demo:v1");
+    match r {
+        Ok(ir) => {
+            let fake_elf = Bytes.from_str("ELF-DEMO-PAYLOAD");
+            let b1 = build_oci_bundle("demo", fake_elf, ir, "65532:65532", "8080/tcp", prov);
+            let b2 = build_oci_bundle("demo", fake_elf, ir, "65532:65532", "8080/tcp", prov);
+            assert_eq(b1.manifest_digest, b2.manifest_digest);
+            assert_eq(b1.layer_digest, b2.layer_digest);
+            assert_eq(b1.config_digest, b2.config_digest);
+            assert(b1.config_json.contains("\"Entrypoint\":[\"/demo\"]"));
+            assert(b1.config_json.contains("\"8080/tcp\""));
+            assert(b1.config_json.contains("\"dev.bitmunk.builder\":\"bmdock\""));
+            assert(b1.config_json.contains("\"dev.bitmunk.merkle-root\":\"abc123\""));
+            assert(b1.manifest_json.contains("application/vnd.oci.image.layer.v1.tar+gzip"));
+            assert(b1.docker_tar.len() > 2048);
+            let layout_dir = "/tmp/bmdock_unit_oci_layout";
+            let wr = write_oci_layout(layout_dir, b1);
+            match wr {
+                Ok(_) => {
+                    assert(fs.exists(layout_dir + "/oci-layout"));
+                    assert(fs.exists(layout_dir + "/index.json"));
+                    assert(fs.exists(layout_dir + "/blobs/sha256/" + b1.manifest_digest));
+                },
+                Err(e) => {
+                    assert_eq(e, "");
+                },
+            }
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+}

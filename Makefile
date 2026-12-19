@@ -1,4 +1,4 @@
-.PHONY: all bootstrap selfhost runtime stage0 test test-selfhost test-examples test-runtime test-stage0 clean
+.PHONY: all bootstrap selfhost runtime runtime-musl stage0 bmdock test test-selfhost test-examples test-bmdock test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
@@ -23,13 +23,23 @@ runtime:
 	cp $(ROOT)/runtime/target/release/libbitmunk_rt.a $(ROOT)/lib/libbitmunk_rt.a
 	cp $(ROOT)/runtime/target/release/libbitmunk_ai.a $(ROOT)/lib/libbitmunk_ai.a
 
+runtime-musl:
+	@mkdir -p $(ROOT)/lib/musl
+	cargo build --release --target x86_64-unknown-linux-musl --manifest-path $(ROOT)/runtime/Cargo.toml
+	cp $(ROOT)/runtime/target/x86_64-unknown-linux-musl/release/libbitmunk_rt.a $(ROOT)/lib/musl/libbitmunk_rt.a
+	cp $(ROOT)/runtime/target/x86_64-unknown-linux-musl/release/libbitmunk_ai.a $(ROOT)/lib/musl/libbitmunk_ai.a
+
 stage0:
 	@mkdir -p $(ROOT)/bin
 	cargo build --release --manifest-path $(ROOT)/stage0/Cargo.toml
 	cp $(ROOT)/stage0/target/release/bitmunk-stage0 $(ROOT)/bin/bitmunk-stage0
 	cp $(ROOT)/stage0/target/release/acorn $(ROOT)/bin/acorn
 
-test: test-selfhost test-examples test-runtime test-stage0
+bmdock:
+	@mkdir -p $(ROOT)/bin
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build bmdock --release -o $(ROOT)/bin/bmdock
+
+test: test-selfhost test-examples test-bmdock test-runtime test-stage0
 
 test-selfhost:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ROOT)" --json
@@ -41,6 +51,9 @@ test-examples:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/web_primitives_poc --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/ai_triage_engine --json
 
+test-bmdock:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test bmdock --json
+
 test-runtime:
 	cargo test --manifest-path $(ROOT)/runtime/Cargo.toml
 
@@ -48,4 +61,4 @@ test-stage0:
 	cargo test --manifest-path $(ROOT)/stage0/Cargo.toml
 
 clean:
-	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(ROOT)/runtime/target $(ROOT)/stage0/target
+	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(ROOT)/runtime/target $(ROOT)/stage0/target $(ROOT)/bmdock/target

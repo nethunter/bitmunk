@@ -192,9 +192,16 @@ acorn build hello_bm
 ./hello_bm/target/hello_bm
 acorn deadcode hello_bm --json
 acorn map hello_bm --json
+# Compile directly to a single-binary FROM scratch Docker/OCI image (powered by bmdock)
+make runtime-musl
+bitmunk build examples/web_primitives_poc --docker -t bitmunk/web_primitives_poc:v1 --load
+docker run --rm --read-only bitmunk/web_primitives_poc:v1
+
+# Daemonless push directly to an OCI registry (no Docker daemon required)
+BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 ```
 
-> **Note**: `bin/bitmunk` is the default self-hosted compiler (`build`, `check`, `test`, `run`, `version`, `help`). `bin/acorn` and `bin/bitmunk-stage0` provide package management and the remaining Stage-0 features (`decide<T>`, `answer<T>`, `par`/`par_map`/`race`, `deadcode`, `map`, `--emit-llvm`, `--emit-asm`) while they are progressively ported into `src/`.
+> **Note**: `bin/bitmunk` is the default self-hosted compiler (`build`, `check`, `test`, `run`, `version`, `help`). `bin/acorn` and `bin/bitmunk-stage0` provide package management and the remaining Stage-0 features (`decide<T>`, `answer<T>`, `par`/`par_map`/`race`, `deadcode`, `map`, `--static`, `--docker`, `--emit-llvm`, `--emit-asm`) while they are progressively ported into `src/`.
 
 ---
 
@@ -215,13 +222,14 @@ bitmunk/
 ├── acorn.bm                    # Root Bitmunk compiler package manifest
 ├── acorn.lock.json             # Deterministic lockfile for the root package
 ├── src/                        # Default self-hosted Bitmunk compiler (13 .bm modules)
+├── bmdock/                     # Native scratch Docker/OCI container compiler written in Bitmunk (.bm)
 ├── examples/                   # ai_triage_engine, bm_web_kit, web_primitives_poc
 ├── include/
 │   ├── bitmunk_rt.h            # Canonical C11 core runtime ABI
 │   └── bitmunk_ai.h            # Optional C11 AI operator ABI
 ├── runtime/                    # Native C-ABI static runtime workspace (separate from compiler)
 │   ├── Cargo.toml
-│   ├── core/                   # libbitmunk_rt.a (ARC, Decimal, M:N scheduler, HTTP, crypto, liveness)
+│   ├── core/                   # libbitmunk_rt.a (ARC, Decimal, M:N scheduler, HTTP, gzip, crypto, liveness)
 │   └── ai/                     # libbitmunk_ai.a (Laya, Gemini Decision 2, Cascade, Qwen, Gemini)
 ├── stage0/                     # Initial Stage-0 bootstrap compiler & Acorn CLI (Rust)
 │   ├── Cargo.toml
@@ -232,7 +240,7 @@ bitmunk/
 │       └── bitmunk-cli/        # bitmunk-stage0 and acorn CLI binaries
 ├── scripts/
 │   └── bootstrap.sh            # Builds runtime/, stage0/, and proves Stage 0 -> 1 -> 2 == 3
-├── Makefile                    # Entrypoints: make, make selfhost, make test, make clean
+├── Makefile                    # Entrypoints: make, make selfhost, make runtime-musl, make bmdock, make test
 ├── skill/SKILL.md              # Agent skill for writing and maintaining Bitmunk code
 └── docs/                       # Full language, AI, Acorn, diagnostic, and compiler documentation
 ```

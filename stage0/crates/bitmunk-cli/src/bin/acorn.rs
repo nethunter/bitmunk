@@ -6,7 +6,7 @@ use bitmunk_cli::acorn::{
 };
 use bitmunk_cli::pipeline::{
     run_build, run_check, run_deadcode, run_map, run_run, run_test, BuildArgs, CheckArgs,
-    DeadcodeArgs, MapArgs, RunArgs, TestArgs,
+    DeadcodeArgs, DockerBuildOpts, MapArgs, RunArgs, TestArgs,
 };
 use clap::{Parser, Subcommand};
 
@@ -89,7 +89,7 @@ enum Commands {
         #[arg(long)]
         allow_untested: bool,
     },
-    /// Verify dependencies, test, emit C11, and compile a native binary
+    /// Verify dependencies, test, emit C11, and compile a native binary (or scratch Docker/OCI image via --docker)
     Build {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -97,6 +97,35 @@ enum Commands {
         output: Option<PathBuf>,
         #[arg(long)]
         release: bool,
+        #[arg(long = "static")]
+        static_musl: bool,
+        /// Package the static binary as a scratch OCI/Docker container via bmdock
+        #[arg(long)]
+        docker: bool,
+        /// Container image tag (used with --docker, e.g. myorg/app:v1)
+        #[arg(short = 't', long)]
+        tag: Option<String>,
+        /// Write an OCI Image Layout directory (used with --docker)
+        #[arg(long)]
+        oci_layout: Option<PathBuf>,
+        /// Load the built scratch container into the local Docker daemon (used with --docker)
+        #[arg(long)]
+        load: bool,
+        /// Push the built scratch container directly to an OCI registry without Docker (used with --docker)
+        #[arg(long)]
+        push: bool,
+        /// Use plain HTTP for local OCI registry pushes (used with --docker --push)
+        #[arg(long)]
+        insecure: bool,
+        /// Expose a container port in OCI config (e.g. 8080/tcp, used with --docker)
+        #[arg(long)]
+        port: Option<String>,
+        /// Container UID:GID user (default 65532:65532, used with --docker)
+        #[arg(long)]
+        user: Option<String>,
+        /// Override static scratch guard for programs declaring `uses { proc }`
+        #[arg(long)]
+        allow_proc: bool,
         #[arg(long)]
         ai_profile: Option<String>,
         #[arg(long)]
@@ -198,6 +227,16 @@ fn main() -> ExitCode {
             path,
             output,
             release,
+            static_musl,
+            docker,
+            tag,
+            oci_layout,
+            load,
+            push,
+            insecure,
+            port,
+            user,
+            allow_proc,
             ai_profile,
             no_liveness,
             allow_untested,
@@ -214,6 +253,18 @@ fn main() -> ExitCode {
                 path,
                 output,
                 release,
+                static_musl,
+                docker: DockerBuildOpts {
+                    enabled: docker,
+                    tag,
+                    oci_layout,
+                    load,
+                    push,
+                    insecure,
+                    port,
+                    user,
+                    allow_proc,
+                },
                 ai_profile,
                 no_liveness,
                 allow_untested,

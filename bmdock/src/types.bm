@@ -1,0 +1,265 @@
+module bmdock.types uses {}
+
+@desc("Parsed OCI image reference split into registry, repository, and tag")
+pub struct ImageRef {
+    pub registry: Str,
+    pub repository: Str,
+    pub tag: Str,
+    pub full: Str,
+} where self.repository != "" && self.tag != ""
+
+@desc("Parsed CLI build configuration for bmdock")
+pub struct DockConfig {
+    pub project_path: Str,
+    pub binary_path: Str,
+    pub merkle_root: Str,
+    pub capabilities: Str,
+    pub uses_ai: Bool,
+    pub image_ref: Str,
+    pub out_tar: Str,
+    pub oci_layout: Str,
+    pub do_load: Bool,
+    pub do_push: Bool,
+    pub insecure_http: Bool,
+    pub app_name: Str,
+    pub user: Str,
+    pub exposed_port: Str,
+    pub allow_proc: Bool,
+    pub bitmunk_bin: Str,
+    pub json_output: Bool,
+}
+
+@desc("Structured HTTP response returned by http.request")
+pub struct HttpResp {
+    pub status: Int,
+    pub location: Str,
+    pub www_authenticate: Str,
+    pub docker_content_digest: Str,
+    pub content_type: Str,
+    pub body: Str,
+}
+
+@desc("Static provenance metadata gathered from bitmunk map")
+pub struct Provenance {
+    pub merkle_root: Str,
+    pub capabilities: Str,
+    pub uses_ai: Bool,
+    pub uses_proc: Bool,
+}
+
+@desc("Complete deterministic OCI image bundle built from a static Bitmunk ELF")
+pub struct OciBundle {
+    pub layer_tar_gz: Bytes,
+    pub layer_diff_id: Str,
+    pub layer_digest: Str,
+    pub layer_size: Int,
+    pub config_json: Str,
+    pub config_bytes: Bytes,
+    pub config_digest: Str,
+    pub config_size: Int,
+    pub manifest_json: Str,
+    pub manifest_bytes: Bytes,
+    pub manifest_digest: Str,
+    pub manifest_size: Int,
+    pub index_json: Str,
+    pub docker_tar: Bytes,
+}
+
+@intent("Find first index of needle in haystack or return -1")
+pub fn str_find(haystack: Str, needle: Str) -> Int {
+    let hlen = haystack.len();
+    let nlen = needle.len();
+    if nlen == 0 {
+        return 0;
+    }
+    if nlen > hlen {
+        return -1;
+    }
+    let mut i = 0;
+    while i + nlen <= hlen {
+        if haystack.slice(i, i + nlen) == needle {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+@intent("Find last index of needle in haystack or return -1")
+pub fn str_rfind(haystack: Str, needle: Str) -> Int {
+    let hlen = haystack.len();
+    let nlen = needle.len();
+    if nlen == 0 {
+        return hlen;
+    }
+    if nlen > hlen {
+        return -1;
+    }
+    let mut i = hlen - nlen;
+    while i >= 0 {
+        if haystack.slice(i, i + nlen) == needle {
+            return i;
+        }
+        i = i - 1;
+    }
+    return -1;
+}
+
+@intent("Escape a string for safe embedding inside a JSON double-quoted literal")
+pub fn json_escape(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    let n = raw.len();
+    let mut i = 0;
+    while i < n {
+        let ch = raw.slice(i, i + 1);
+        if ch == "\"" {
+            sb.push_str("\\\"");
+        } else if ch == "\\" {
+            sb.push_str("\\\\");
+        } else if ch == "\n" {
+            sb.push_str("\\n");
+        } else if ch == "\r" {
+            sb.push_str("\\r");
+        } else if ch == "\t" {
+            sb.push_str("\\t");
+        } else {
+            sb.push_str(ch);
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Parse a Docker or OCI image reference into registry, repository, and tag")
+pub fn parse_image_ref(raw: Str) -> Result<ImageRef, Str> {
+    let trimmed = raw.trim();
+    if trimmed == "" {
+        return Err("image reference cannot be empty");
+    }
+    let last_slash = str_rfind(trimmed, "/");
+    let last_colon = str_rfind(trimmed, ":");
+    let mut name_part = trimmed;
+    let mut tag = "latest";
+    if last_colon > last_slash {
+        name_part = trimmed.slice(0, last_colon);
+        tag = trimmed.slice(last_colon + 1, trimmed.len());
+    }
+    if name_part == "" || tag == "" {
+        return Err("invalid image reference: " + trimmed);
+    }
+
+    let first_slash = str_find(name_part, "/");
+    let mut registry = "registry-1.docker.io";
+    let mut repo = name_part;
+    if first_slash > 0 {
+        let first_seg = name_part.slice(0, first_slash);
+        if first_seg.contains(".") || first_seg.contains(":") || first_seg == "localhost" {
+            registry = first_seg;
+            repo = name_part.slice(first_slash + 1, name_part.len());
+        }
+    } else {
+        repo = "library/" + name_part;
+    }
+    if repo == "" {
+        return Err("repository name cannot be empty in image reference: " + trimmed);
+    }
+    return Ok(ImageRef {
+        registry: registry,
+        repository: repo,
+        tag: tag,
+        full: name_part + ":" + tag,
+    });
+}
+
+@intent("Return default DockConfig for CLI flag parsing")
+pub fn default_dock_config() -> DockConfig {
+    return DockConfig {
+        project_path: ".",
+        binary_path: "",
+        merkle_root: "",
+        capabilities: "",
+        uses_ai: false,
+        image_ref: "",
+        out_tar: "",
+        oci_layout: "",
+        do_load: false,
+        do_push: false,
+        insecure_http: false,
+        app_name: "",
+        user: "65532:65532",
+        exposed_port: "",
+        allow_proc: false,
+        bitmunk_bin: "",
+        json_output: false,
+    };
+}
+
+@intent("Extract final path component from a filesystem path")
+pub fn path_basename(path: Str) -> Str {
+    let mut p = path.trim();
+    while p.len() > 1 && p.ends_with("/") {
+        p = p.slice(0, p.len() - 1);
+    }
+    let idx = str_rfind(p, "/");
+    if idx < 0 {
+        return p;
+    }
+    return p.slice(idx + 1, p.len());
+}
+
+test "parse_image_ref handles docker hub, custom registry, port, and default tag" {
+    let r1 = parse_image_ref("hello");
+    match r1 {
+        Ok(ir) => {
+            assert_eq(ir.registry, "registry-1.docker.io");
+            assert_eq(ir.repository, "library/hello");
+            assert_eq(ir.tag, "latest");
+            assert_eq(ir.full, "hello:latest");
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let r2 = parse_image_ref("localhost:5000/team/app:v2");
+    match r2 {
+        Ok(ir) => {
+            assert_eq(ir.registry, "localhost:5000");
+            assert_eq(ir.repository, "team/app");
+            assert_eq(ir.tag, "v2");
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let r3 = parse_image_ref("ghcr.io/nethunter/bitmunk");
+    match r3 {
+        Ok(ir) => {
+            assert_eq(ir.registry, "ghcr.io");
+            assert_eq(ir.repository, "nethunter/bitmunk");
+            assert_eq(ir.tag, "latest");
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let bad = parse_image_ref("");
+    match bad {
+        Ok(_) => assert(false),
+        Err(msg) => assert(msg.contains("empty")),
+    }
+}
+
+test "string find, json_escape, path_basename, and default_dock_config work" {
+    assert_eq(str_find("abc/def/ghi", "/"), 3);
+    assert_eq(str_rfind("abc/def/ghi", "/"), 7);
+    assert_eq(str_find("abc", "z"), -1);
+    assert_eq(json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    assert_eq(path_basename("/tmp/demo/app/"), "app");
+    assert_eq(path_basename("single"), "single");
+    let cfg = default_dock_config();
+    assert_eq(cfg.user, "65532:65532");
+    assert(!cfg.do_load);
+}

@@ -1,0 +1,180 @@
+module bmdock.main uses { io, env, fs, proc, crypto, net, secret.expose }
+import types;
+import builder;
+
+@intent("Return concise CLI usage documentation for bmdock")
+pub fn usage_text() -> Str {
+    return "usage: bmdock build [project_path] [--binary <elf>] [--tag <image:tag>] [-o <archive.tar>] [--oci-layout <dir>] [--load] [--push] [--insecure] [--port <port/tcp>] [--user <uid:gid>] [--name <bin>] [--merkle <sha256>] [--caps <csv>] [--uses-ai] [--bitmunk <path>] [--allow-proc] [--json]";
+}
+
+@intent("Parse CLI argv into a validated DockConfig")
+pub fn parse_cli_args(args: List<Str>) -> Result<DockConfig, Str> {
+    let mut cfg = default_dock_config();
+    let n = args.len();
+    let mut i = 1;
+    if i < n && args[i] == "build" {
+        i = i + 1;
+    }
+    while i < n {
+        let a = args[i];
+        if (a == "-t" || a == "--tag") && i + 1 < n {
+            cfg.image_ref = args[i + 1];
+            i = i + 2;
+        } else if (a == "-o" || a == "--output") && i + 1 < n {
+            cfg.out_tar = args[i + 1];
+            i = i + 2;
+        } else if a == "--binary" && i + 1 < n {
+            cfg.binary_path = args[i + 1];
+            i = i + 2;
+        } else if a == "--merkle" && i + 1 < n {
+            cfg.merkle_root = args[i + 1];
+            i = i + 2;
+        } else if a == "--caps" && i + 1 < n {
+            cfg.capabilities = args[i + 1];
+            i = i + 2;
+        } else if a == "--oci-layout" && i + 1 < n {
+            cfg.oci_layout = args[i + 1];
+            i = i + 2;
+        } else if a == "--port" && i + 1 < n {
+            cfg.exposed_port = args[i + 1];
+            i = i + 2;
+        } else if a == "--user" && i + 1 < n {
+            cfg.user = args[i + 1];
+            i = i + 2;
+        } else if a == "--name" && i + 1 < n {
+            cfg.app_name = args[i + 1];
+            i = i + 2;
+        } else if a == "--bitmunk" && i + 1 < n {
+            cfg.bitmunk_bin = args[i + 1];
+            i = i + 2;
+        } else if a == "--uses-ai" {
+            cfg.uses_ai = true;
+            i = i + 1;
+        } else if a == "--load" {
+            cfg.do_load = true;
+            i = i + 1;
+        } else if a == "--push" {
+            cfg.do_push = true;
+            i = i + 1;
+        } else if a == "--insecure" {
+            cfg.insecure_http = true;
+            i = i + 1;
+        } else if a == "--allow-proc" {
+            cfg.allow_proc = true;
+            i = i + 1;
+        } else if a == "--json" {
+            cfg.json_output = true;
+            i = i + 1;
+        } else if a == "-h" || a == "--help" {
+            return Err(usage_text());
+        } else if a.starts_with("-") {
+            return Err("unknown flag: " + a + "\n" + usage_text());
+        } else {
+            cfg.project_path = a;
+            i = i + 1;
+        }
+    }
+    return Ok(cfg);
+}
+
+@intent("Entrypoint for bmdock native Bitmunk container compiler")
+pub fn main() -> Int {
+    let args: List<Str> = env.args();
+    if args.len() <= 1 {
+        println(usage_text());
+        return 0;
+    }
+    let mut exit_code = 0;
+    let parsed = parse_cli_args(args);
+    match parsed {
+        Ok(cfg) => {
+            let res = run_bmdock_build(cfg);
+            match res {
+                Ok(report) => {
+                    println(report);
+                    exit_code = 0;
+                },
+                Err(msg) => {
+                    eprintln("bmdock error: " + msg);
+                    exit_code = 1;
+                },
+            }
+        },
+        Err(msg) => {
+            if msg.starts_with("usage:") {
+                println(msg);
+                exit_code = 0;
+            } else {
+                eprintln("bmdock error: " + msg);
+                exit_code = 1;
+            }
+        },
+    }
+    return exit_code;
+}
+
+test "parse_cli_args handles build flags, positional path, and unknown flag errors" {
+    let argv: List<Str> = [
+        "bmdock",
+        "build",
+        "./examples/demo",
+        "--binary",
+        "/tmp/demo.static",
+        "--merkle",
+        "deadbeef",
+        "--caps",
+        "io,crypto",
+        "--uses-ai",
+        "--tag",
+        "localhost:5000/demo:v1",
+        "-o",
+        "/tmp/demo.tar",
+        "--oci-layout",
+        "/tmp/oci",
+        "--port",
+        "8080/tcp",
+        "--user",
+        "1000:1000",
+        "--name",
+        "demo",
+        "--bitmunk",
+        "/usr/local/bin/bitmunk",
+        "--load",
+        "--push",
+        "--insecure",
+        "--allow-proc",
+        "--json",
+    ];
+    let res = parse_cli_args(argv);
+    match res {
+        Ok(cfg) => {
+            assert_eq(cfg.project_path, "./examples/demo");
+            assert_eq(cfg.binary_path, "/tmp/demo.static");
+            assert_eq(cfg.merkle_root, "deadbeef");
+            assert_eq(cfg.capabilities, "io,crypto");
+            assert(cfg.uses_ai);
+            assert_eq(cfg.image_ref, "localhost:5000/demo:v1");
+            assert_eq(cfg.out_tar, "/tmp/demo.tar");
+            assert_eq(cfg.oci_layout, "/tmp/oci");
+            assert_eq(cfg.exposed_port, "8080/tcp");
+            assert_eq(cfg.user, "1000:1000");
+            assert_eq(cfg.app_name, "demo");
+            assert_eq(cfg.bitmunk_bin, "/usr/local/bin/bitmunk");
+            assert(cfg.do_load);
+            assert(cfg.do_push);
+            assert(cfg.insecure_http);
+            assert(cfg.allow_proc);
+            assert(cfg.json_output);
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let bad = parse_cli_args(["bmdock", "--bogus"]);
+    match bad {
+        Ok(_) => assert(false),
+        Err(msg) => assert(msg.contains("unknown flag")),
+    }
+    assert(usage_text().contains("bmdock build"));
+}

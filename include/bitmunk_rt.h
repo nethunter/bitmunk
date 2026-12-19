@@ -135,6 +135,22 @@ BmBytes bm_bytes_retain(BmBytes b);
 void bm_bytes_release(BmBytes b);
 bool bm_bytes_eq(BmBytes a, BmBytes b);
 uint64_t bm_bytes_len(BmBytes b);
+BmBytes bm_bytes_slice(BmBytes b, uint64_t start, uint64_t end);
+int64_t bm_bytes_byte_at(BmBytes b, uint64_t idx);
+BmBytes bm_bytes_concat(BmBytes a, BmBytes b);
+BmStr bm_bytes_to_str(BmBytes b);
+BmBytes bm_bytes_gzip(BmBytes data);
+
+typedef struct BmByteBuf BmByteBuf;
+
+BmByteBuf* bm_bytebuf_new(void);
+void bm_bytebuf_push_byte(BmByteBuf* bb, int64_t byte_val);
+void bm_bytebuf_push_bytes(BmByteBuf* bb, BmBytes data);
+void bm_bytebuf_push_str(BmByteBuf* bb, BmStr s);
+void bm_bytebuf_push_zeros(BmByteBuf* bb, int64_t count);
+uint64_t bm_bytebuf_len(const BmByteBuf* bb);
+BmBytes bm_bytebuf_finish(BmByteBuf* bb);
+void bm_bytebuf_free(BmByteBuf* bb);
 
 /* ============================================================================
  * Exact Decimal (BmDecimal) — 128-bit serialized rust_decimal payload
@@ -351,6 +367,9 @@ void bm_io_eprintln(BmStr msg);
 
 bool bm_fs_read_to_str(BmStr path, BmStr* out_content, BmStr* out_err);
 bool bm_fs_write_str(BmStr path, BmStr content, BmStr* out_err);
+bool bm_fs_read_bytes(BmStr path, BmBytes* out_bytes, BmStr* out_err);
+bool bm_fs_write_bytes(BmStr path, BmBytes data, BmStr* out_err);
+bool bm_fs_mkdir_all(BmStr path, BmStr* out_err);
 bool bm_fs_exists(BmStr path);
 
 bool bm_env_get(BmStr name, BmStr* out_val);
@@ -378,6 +397,15 @@ bool bm_http_post_json(
     const BmMap* headers,
     int32_t* out_status,
     BmStr* out_body,
+    BmStr* out_err
+);
+
+bool bm_http_request(
+    BmStr method,
+    BmStr url,
+    const BmList* headers,
+    BmBytes body,
+    BmStr* out_resp_json,
     BmStr* out_err
 );
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::paths::{
     absolutize, default_output_binary, infer_package_name, is_lib_project, liveness_json_path,
-    locate_toolchain, resolve_project_dir, ToolchainPaths,
+    locate_toolchain, locate_toolchain_for_target, resolve_project_dir, ToolchainPaths,
 };
 
 #[derive(Debug, Clone)]
@@ -30,11 +30,26 @@ pub struct TestArgs {
     pub allow_untested: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DockerBuildOpts {
+    pub enabled: bool,
+    pub tag: Option<String>,
+    pub oci_layout: Option<PathBuf>,
+    pub load: bool,
+    pub push: bool,
+    pub insecure: bool,
+    pub port: Option<String>,
+    pub user: Option<String>,
+    pub allow_proc: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct BuildArgs {
     pub path: PathBuf,
     pub output: Option<PathBuf>,
     pub release: bool,
+    pub static_musl: bool,
+    pub docker: DockerBuildOpts,
     pub ai_profile: Option<String>,
     pub no_liveness: bool,
     pub allow_untested: bool,
@@ -192,6 +207,17 @@ pub fn compile_c_to_bin(
     uses_ai: bool,
     toolchain: &ToolchainPaths,
 ) -> Result<(), String> {
+    compile_c_to_bin_with_target(c_path, bin_path, release, uses_ai, false, toolchain)
+}
+
+pub fn compile_c_to_bin_with_target(
+    c_path: &Path,
+    bin_path: &Path,
+    release: bool,
+    uses_ai: bool,
+    static_musl: bool,
+    toolchain: &ToolchainPaths,
+) -> Result<(), String> {
     if let Some(parent) = bin_path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -200,7 +226,15 @@ pub fn compile_c_to_bin(
     }
 
     let opt_flag = if release { "-O3" } else { "-O2" };
-    let mut cmd = Command::new("clang");
+    let cc = if static_musl { "musl-gcc" } else { "clang" };
+    let mut cmd = Command::new(cc);
+    if static_musl {
+        cmd.arg("-static");
+        cmd.arg("-Wl,--build-id=none");
+        if release {
+            cmd.arg("-s");
+        }
+    }
     cmd.args(clang_common_flags(opt_flag, &toolchain.include_dir));
     cmd.arg(c_path);
     cmd.arg("-o");
@@ -214,22 +248,56 @@ pub fn compile_c_to_bin(
         cmd.arg(ai_lib);
     }
     cmd.arg(&toolchain.rt_lib);
-    cmd.args(["-lpthread", "-ldl", "-lm"]);
+    if static_musl {
+        if let Some(musl_self_contained) = find_rust_musl_self_contained_dir() {
+            cmd.arg("-L");
+            cmd.arg(musl_self_contained);
+            cmd.arg("-lunwind");
+        }
+        cmd.args(["-lpthread", "-lm"]);
+    } else {
+        cmd.args(["-lpthread", "-ldl", "-lm"]);
+    }
 
     let output = cmd
         .output()
-        .map_err(|e| format!("failed to invoke `clang`: {e}"))?;
+        .map_err(|e| format!("failed to invoke `{cc}`: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(format!(
-            "clang failed (exit {:?}):\n{}{}",
+            "{cc} failed (exit {:?}):\n{}{}",
             output.status.code(),
             stdout,
             stderr
         ));
     }
     Ok(())
+}
+
+fn find_rust_musl_self_contained_dir() -> Option<PathBuf> {
+    let out = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sysroot = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sysroot.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(sysroot)
+        .join("lib")
+        .join("rustlib")
+        .join("x86_64-unknown-linux-musl")
+        .join("lib")
+        .join("self-contained");
+    if dir.join("libunwind.a").is_file() {
+        Some(dir)
+    } else {
+        None
+    }
 }
 
 pub fn emit_llvm_ir(
@@ -433,6 +501,105 @@ pub fn run_build(args: BuildArgs) -> i32 {
     run_build_inner(args, false).0
 }
 
+fn bmdock_needs_rebuild(bin_path: &Path, bmdock_dir: &Path) -> bool {
+    let Ok(bin_meta) = fs::metadata(bin_path) else {
+        return true;
+    };
+    let Ok(bin_mtime) = bin_meta.modified() else {
+        return false;
+    };
+    let src_dir = bmdock_dir.join("src");
+    let Ok(entries) = fs::read_dir(&src_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if let Ok(m) = entry.metadata() {
+            if let Ok(t) = m.modified() {
+                if t > bin_mtime {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn locate_or_build_bmdock(home: &Path) -> Result<PathBuf, String> {
+    if let Ok(env_bin) = std::env::var("BMDOCK_BIN") {
+        let p = PathBuf::from(env_bin);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+
+    let bmdock_proj = home.join("bmdock");
+    let installed_bin = home.join("bin").join("bmdock");
+    if installed_bin.is_file() && !bmdock_needs_rebuild(&installed_bin, &bmdock_proj) {
+        return Ok(installed_bin);
+    }
+
+    let proj_bin = bmdock_proj.join("target").join("bmdock");
+    if proj_bin.is_file() && !bmdock_needs_rebuild(&proj_bin, &bmdock_proj) {
+        return Ok(proj_bin);
+    }
+
+    if bmdock_proj.join("acorn.bm").is_file() {
+        let (code, maybe_bin, _) = run_build_inner(
+            BuildArgs {
+                path: bmdock_proj.clone(),
+                output: Some(proj_bin.clone()),
+                release: true,
+                static_musl: false,
+                docker: DockerBuildOpts::default(),
+                ai_profile: None,
+                no_liveness: true,
+                allow_untested: false,
+                skip_tests: true,
+                emit_c: None,
+                emit_llvm: None,
+                emit_asm: None,
+                json: false,
+            },
+            true,
+        );
+        if code == 0 {
+            if let Some(built) = maybe_bin {
+                if built.is_file() {
+                    return Ok(built);
+                }
+            }
+        }
+        return Err(format!(
+            "failed to bootstrap bmdock from `{}` (exit {})",
+            bmdock_proj.display(),
+            code
+        ));
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("bmdock");
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+        }
+    }
+
+    Ok(PathBuf::from("bmdock"))
+}
+
+fn collect_capabilities_csv(checked: &CheckedProgram) -> (String, bool) {
+    let mut caps = BTreeSet::new();
+    for m in &checked.modules {
+        for c in &m.uses_caps {
+            caps.insert(c.clone());
+        }
+    }
+    let uses_proc = caps.contains("proc");
+    let csv = caps.into_iter().collect::<Vec<_>>().join(",");
+    (csv, uses_proc)
+}
+
 fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>, bool) {
     let opts = build_check_opts(&args.path, args.allow_untested, true, true);
     let checked = check_target(&args.path, &opts);
@@ -441,7 +608,23 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
         return (1, None, false);
     }
 
-    let toolchain = match locate_toolchain(checked.uses_ai) {
+    let docker_mode = args.docker.enabled;
+    let effective_static = args.static_musl || docker_mode;
+    let effective_release = args.release || docker_mode;
+    let effective_no_liveness = args.no_liveness || docker_mode;
+
+    let (caps_csv, uses_proc) = collect_capabilities_csv(&checked);
+    if docker_mode && uses_proc && !args.docker.allow_proc {
+        emit_single_error(
+            "E_SCRATCH_PROC_FORBIDDEN",
+            "target uses capability `proc`, which requires external binaries absent in `scratch`; pass --allow-proc to override".to_string(),
+            &args.path,
+            args.json,
+        );
+        return (1, None, checked.uses_ai);
+    }
+
+    let toolchain = match locate_toolchain_for_target(checked.uses_ai, effective_static) {
         Ok(t) => t,
         Err(msg) => {
             emit_single_error("E_TOOLCHAIN_ERROR", msg, &args.path, args.json);
@@ -454,7 +637,12 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
 
     // Step 2: Mandatory inline TDD gate unless --skip-tests or --allow-untested.
     if !args.skip_tests && !args.allow_untested && !checked.tests.is_empty() {
-        match compile_and_run_tests(&checked, &proj_dir, false, &toolchain) {
+        let test_tc = if effective_static {
+            locate_toolchain(checked.uses_ai).unwrap_or_else(|_| toolchain.clone())
+        } else {
+            toolchain.clone()
+        };
+        match compile_and_run_tests(&checked, &proj_dir, false, &test_tc) {
             Ok((code, stdout, stderr)) => {
                 if args.json {
                     test_report_json = serde_json::from_str::<Value>(&stdout).ok();
@@ -488,7 +676,7 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
 
     // Step 3: Emit production C11.
     let liveness_path = liveness_json_path(&args.path);
-    if !args.no_liveness {
+    if !effective_no_liveness {
         if let Some(parent) = liveness_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -499,7 +687,7 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
         &CodegenOptions {
             mode: EmitMode::AppBinary {
                 ai_profile: args.ai_profile.clone(),
-                emit_liveness: !args.no_liveness,
+                emit_liveness: !effective_no_liveness,
                 liveness_path: liveness_path.to_string_lossy().to_string(),
             },
             emit_line_directives: true,
@@ -531,18 +719,25 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
         None
     };
 
-    // Step 4: Compile native binary with clang.
-    let bin_path = args
-        .output
-        .as_ref()
-        .map(|p| absolutize(p))
-        .unwrap_or_else(|| default_output_binary(&args.path, checked.manifest.as_ref()));
+    // Step 4: Compile native binary (clang or static musl-gcc).
+    let bin_path = if docker_mode {
+        proj_dir
+            .join("target")
+            .join(".bmdock")
+            .join(format!("{pkg_name}.static"))
+    } else {
+        args.output
+            .as_ref()
+            .map(|p| absolutize(p))
+            .unwrap_or_else(|| default_output_binary(&args.path, checked.manifest.as_ref()))
+    };
 
-    if let Err(msg) = compile_c_to_bin(
+    if let Err(msg) = compile_c_to_bin_with_target(
         &work_c_path,
         &bin_path,
-        args.release,
+        effective_release,
         checked.uses_ai,
+        effective_static,
         &toolchain,
     ) {
         emit_single_error("E_LINK_ERROR", msg, &bin_path, args.json);
@@ -552,7 +747,7 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
     // Step 5: Optional LLVM IR and assembly output.
     let emitted_llvm_path = if let Some(ref llvm_dest) = args.emit_llvm {
         let dest = absolutize(llvm_dest);
-        if let Err(msg) = emit_llvm_ir(&work_c_path, &dest, args.release, &toolchain) {
+        if let Err(msg) = emit_llvm_ir(&work_c_path, &dest, effective_release, &toolchain) {
             emit_single_error("E_EMIT_LLVM_ERROR", msg, &dest, args.json);
             return (1, None, checked.uses_ai);
         }
@@ -563,7 +758,7 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
 
     let emitted_asm_path = if let Some(ref asm_dest) = args.emit_asm {
         let dest = absolutize(asm_dest);
-        if let Err(msg) = emit_asm(&work_c_path, &dest, args.release, &toolchain) {
+        if let Err(msg) = emit_asm(&work_c_path, &dest, effective_release, &toolchain) {
             emit_single_error("E_EMIT_ASM_ERROR", msg, &dest, args.json);
             return (1, None, checked.uses_ai);
         }
@@ -572,13 +767,100 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
         None
     };
 
+    // Step 6: Package scratch Docker/OCI image via Bitmunk-written bmdock when --docker is set.
+    if docker_mode {
+        let bmdock_bin = match locate_or_build_bmdock(&toolchain.home) {
+            Ok(p) => p,
+            Err(msg) => {
+                emit_single_error("E_BMDOCK_ERROR", msg, &args.path, args.json);
+                return (1, None, checked.uses_ai);
+            }
+        };
+
+        let out_tar = args
+            .output
+            .as_ref()
+            .map(|p| absolutize(p))
+            .unwrap_or_else(|| proj_dir.join("target").join(format!("{pkg_name}.docker.tar")));
+
+        let mut cmd = Command::new(&bmdock_bin);
+        cmd.arg("build")
+            .arg(&proj_dir)
+            .arg("--binary")
+            .arg(&bin_path)
+            .arg("--name")
+            .arg(&pkg_name)
+            .arg("-o")
+            .arg(&out_tar)
+            .arg("--merkle")
+            .arg(&checked.symbol_map.root_merkle_sha256)
+            .arg("--caps")
+            .arg(&caps_csv);
+
+        if checked.uses_ai {
+            cmd.arg("--uses-ai");
+        }
+        if let Some(ref tag) = args.docker.tag {
+            cmd.arg("--tag").arg(tag);
+        }
+        if let Some(ref layout) = args.docker.oci_layout {
+            cmd.arg("--oci-layout").arg(absolutize(layout));
+        }
+        if let Some(ref port) = args.docker.port {
+            cmd.arg("--port").arg(port);
+        }
+        if let Some(ref user) = args.docker.user {
+            cmd.arg("--user").arg(user);
+        }
+        if args.docker.load {
+            cmd.arg("--load");
+        }
+        if args.docker.push {
+            cmd.arg("--push");
+        }
+        if args.docker.insecure {
+            cmd.arg("--insecure");
+        }
+        if args.docker.allow_proc {
+            cmd.arg("--allow-proc");
+        }
+        if args.json {
+            cmd.arg("--json");
+        }
+
+        let output = match cmd.output() {
+            Ok(o) => o,
+            Err(e) => {
+                emit_single_error(
+                    "E_BMDOCK_ERROR",
+                    format!("failed to invoke `{}`: {e}", bmdock_bin.display()),
+                    &bmdock_bin,
+                    args.json,
+                );
+                return (1, None, checked.uses_ai);
+            }
+        };
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !quiet_stdout && !stdout.is_empty() {
+            print!("{stdout}");
+        }
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        let code = output.status.code().unwrap_or(1);
+        return (code, if code == 0 { Some(out_tar) } else { None }, checked.uses_ai);
+    }
+
     if args.json {
         let out = json!({
             "ok": true,
             "output": bin_path.to_string_lossy(),
             "uses_ai": checked.uses_ai,
-            "release": args.release,
-            "liveness_enabled": !args.no_liveness,
+            "release": effective_release,
+            "static": effective_static,
+            "liveness_enabled": !effective_no_liveness,
             "liveness_path": liveness_path.to_string_lossy(),
             "emit_c": emitted_c_path.as_ref().map(|p| p.to_string_lossy().to_string()),
             "emit_llvm": emitted_llvm_path.as_ref().map(|p| p.to_string_lossy().to_string()),
@@ -588,10 +870,11 @@ fn run_build_inner(args: BuildArgs, quiet_stdout: bool) -> (i32, Option<PathBuf>
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else if !quiet_stdout {
         println!(
-            "built: {} (uses_ai={}, profile={})",
+            "built: {} (uses_ai={}, profile={}, static={})",
             bin_path.display(),
             checked.uses_ai,
-            if args.release { "release" } else { "dev" }
+            if effective_release { "release" } else { "dev" },
+            effective_static,
         );
     }
 
@@ -603,6 +886,8 @@ pub fn run_run(args: RunArgs) -> i32 {
         path: args.path.clone(),
         output: None,
         release: args.release,
+        static_musl: false,
+        docker: DockerBuildOpts::default(),
         ai_profile: args.ai_profile,
         no_liveness: args.no_liveness,
         allow_untested: args.allow_untested,

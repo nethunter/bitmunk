@@ -593,6 +593,7 @@ impl TypeChecker {
                     "Str" => CheckedType::Str,
                     "Bytes" => CheckedType::Bytes,
                     "StrBuf" => CheckedType::StrBuf,
+                    "ByteBuf" => CheckedType::ByteBuf,
                     "Json" => CheckedType::Json,
                     "Interp" => CheckedType::Interp,
                     "List" => {
@@ -1932,8 +1933,19 @@ impl TypeChecker {
                 for arm in arms {
                     self.check_match_arm(arm, &sc, env, uses_caps, file, in_test, diags);
                     env.push(HashMap::new());
+                    let is_err_pat = matches!(
+                        &arm.pattern,
+                        Pattern::Variant { path, .. } if path.last().map(|s| s.as_str()) == Some("Err")
+                    );
                     let inner_ty = match sc.ty.peel_alias() {
-                        CheckedType::Option(t) | CheckedType::Result(t, _) => (**t).clone(),
+                        CheckedType::Option(t) => (**t).clone(),
+                        CheckedType::Result(t, e) => {
+                            if is_err_pat {
+                                (**e).clone()
+                            } else {
+                                (**t).clone()
+                            }
+                        }
                         _ => CheckedType::Unknown,
                     };
                     bind_pattern(
@@ -2481,12 +2493,31 @@ impl TypeChecker {
         }
 
         // Common std instance methods
-        let ret = match method {
-            "len" => CheckedType::Int,
-            "contains" | "starts_with" | "ends_with" | "is_empty" => CheckedType::Bool,
-            "trim" | "slice" | "to_str" => CheckedType::Str,
-            "push" | "insert" => CheckedType::Unit,
-            _ => CheckedType::Unknown,
+        let ret = match recv_info.ty.peel_alias() {
+            CheckedType::Bytes => match method {
+                "len" | "byte_at" => CheckedType::Int,
+                "slice" => CheckedType::Bytes,
+                "to_str" => CheckedType::Str,
+                _ => CheckedType::Unknown,
+            },
+            CheckedType::ByteBuf => match method {
+                "len" => CheckedType::Int,
+                "push_byte" | "push_bytes" | "push_str" | "push_zeros" => CheckedType::Unit,
+                "finish" => CheckedType::Bytes,
+                _ => CheckedType::Unknown,
+            },
+            CheckedType::StrBuf => match method {
+                "push" | "push_str" => CheckedType::Unit,
+                "finish" => CheckedType::Str,
+                _ => CheckedType::Unknown,
+            },
+            _ => match method {
+                "len" => CheckedType::Int,
+                "contains" | "starts_with" | "ends_with" | "is_empty" => CheckedType::Bool,
+                "trim" | "slice" | "to_str" => CheckedType::Str,
+                "push" | "insert" => CheckedType::Unit,
+                _ => CheckedType::Unknown,
+            },
         };
         ExprInfo {
             ty: ret,
@@ -3035,15 +3066,19 @@ fn static_method_return_type(
         ("fs", "read_to_str") => {
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
         }
-        ("fs", "write_str") => {
+        ("fs", "read_bytes") => {
+            CheckedType::Result(Box::new(CheckedType::Bytes), Box::new(CheckedType::Str))
+        }
+        ("fs", "write_str") | ("fs", "write_bytes") | ("fs", "mkdir_all") => {
             CheckedType::Result(Box::new(CheckedType::Unit), Box::new(CheckedType::Str))
         }
         ("fs", "exists") => CheckedType::Bool,
         ("env", "get") => CheckedType::Option(Box::new(CheckedType::Str)),
-        ("proc", "run") => {
+        ("env", "args") => CheckedType::List(Box::new(CheckedType::Str)),
+        ("proc", "run") | ("proc", "run_checked") => {
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
         }
-        ("http", "get") | ("http", "post_json") => {
+        ("http", "get") | ("http", "post_json") | ("http", "request") => {
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
         }
         ("crypto", "sha256_hex") | ("crypto", "hmac_sha256_hex") => CheckedType::Str,
@@ -3051,6 +3086,10 @@ fn static_method_return_type(
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
         }
         ("crypto", "argon2_verify") => CheckedType::Bool,
+        ("bytes", "from_str") | ("bytes", "gzip") | ("bytes", "concat") => CheckedType::Bytes,
+        ("bytebuf", "new") => CheckedType::ByteBuf,
+        ("strbuf", "new") => CheckedType::StrBuf,
+        ("str", "from_int") | ("str", "from_float") | ("str", "from_bool") => CheckedType::Str,
         ("json", "parse") => {
             CheckedType::Result(Box::new(CheckedType::Json), Box::new(CheckedType::Str))
         }
@@ -3063,7 +3102,7 @@ fn static_method_return_type(
         ("uuid", "parse") => {
             CheckedType::Result(Box::new(CheckedType::Uuid), Box::new(CheckedType::Str))
         }
-        ("decimal", "from_str") => {
+        ("decimal", "from_str") | ("decimal", "parse") => {
             CheckedType::Result(Box::new(CheckedType::Decimal), Box::new(CheckedType::Str))
         }
         ("instant", "now") => CheckedType::Instant,

@@ -52,3 +52,6 @@ jobs:
 
       - name: Run example tests
         run: make test-examples
+
+      - name: Run bmdock tests
+        run: make test-bmdock

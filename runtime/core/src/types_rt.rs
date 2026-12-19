@@ -499,6 +499,134 @@ pub extern "C" fn bm_bytes_len(b: BmBytes) -> u64 {
     if b.ptr.is_null() { 0 } else { b.len }
 }
 
+#[no_mangle]
+pub extern "C" fn bm_bytes_slice(b: BmBytes, start: u64, end: u64) -> BmBytes {
+    let bytes = b.as_bytes();
+    let s = (start as usize).min(bytes.len());
+    let e = (end as usize).min(bytes.len());
+    if e <= s {
+        return BmBytes::empty();
+    }
+    let slice = &bytes[s..e];
+    unsafe { bm_bytes_from_raw(slice.as_ptr(), slice.len() as u64) }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_bytes_byte_at(b: BmBytes, idx: u64) -> i64 {
+    b.as_bytes()
+        .get(idx as usize)
+        .map(|&v| v as i64)
+        .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn bm_bytes_concat(a: BmBytes, b: BmBytes) -> BmBytes {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let total = match ab.len().checked_add(bb.len()) {
+        Some(n) => n,
+        None => std::process::abort(),
+    };
+    if total == 0 {
+        return BmBytes::empty();
+    }
+    let arc = unsafe { bm_arc_alloc(total, None) };
+    unsafe {
+        if !ab.is_empty() {
+            std::ptr::copy_nonoverlapping(ab.as_ptr(), arc as *mut u8, ab.len());
+        }
+        if !bb.is_empty() {
+            std::ptr::copy_nonoverlapping(bb.as_ptr(), (arc as *mut u8).add(ab.len()), bb.len());
+        }
+    }
+    BmBytes {
+        ptr: arc as *const u8,
+        len: total as u64,
+        arc,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_bytes_to_str(b: BmBytes) -> BmStr {
+    BmStr::from_rust_bytes(b.as_bytes())
+}
+
+#[no_mangle]
+pub extern "C" fn bm_bytes_gzip(data: BmBytes) -> BmBytes {
+    let gz = crate::gzip::gzip_compress(data.as_bytes());
+    if gz.is_empty() {
+        return BmBytes::empty();
+    }
+    unsafe { bm_bytes_from_raw(gz.as_ptr(), gz.len() as u64) }
+}
+
+// ============================================================================
+// Byte Buffer Builder (BmByteBuf)
+// ============================================================================
+
+pub struct BmByteBuf {
+    buf: Vec<u8>,
+}
+
+#[no_mangle]
+pub extern "C" fn bm_bytebuf_new() -> *mut BmByteBuf {
+    Box::into_raw(Box::new(BmByteBuf { buf: Vec::new() }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_push_byte(bb: *mut BmByteBuf, byte_val: i64) {
+    if !bb.is_null() {
+        unsafe { (*bb).buf.push((byte_val & 0xff) as u8) };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_push_bytes(bb: *mut BmByteBuf, data: BmBytes) {
+    if !bb.is_null() {
+        unsafe { (*bb).buf.extend_from_slice(data.as_bytes()) };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_push_str(bb: *mut BmByteBuf, s: BmStr) {
+    if !bb.is_null() {
+        unsafe { (*bb).buf.extend_from_slice(s.as_bytes()) };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_push_zeros(bb: *mut BmByteBuf, count: i64) {
+    if !bb.is_null() && count > 0 {
+        let cur = unsafe { (*bb).buf.len() };
+        unsafe { (*bb).buf.resize(cur + count as usize, 0u8) };
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_len(bb: *const BmByteBuf) -> u64 {
+    if bb.is_null() {
+        0
+    } else {
+        unsafe { (*bb).buf.len() as u64 }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_finish(bb: *mut BmByteBuf) -> BmBytes {
+    if bb.is_null() {
+        return BmBytes::empty();
+    }
+    let slice = unsafe { (*bb).buf.as_slice() };
+    unsafe { bm_bytes_from_raw(slice.as_ptr(), slice.len() as u64) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_bytebuf_free(bb: *mut BmByteBuf) {
+    if !bb.is_null() {
+        unsafe { drop(Box::from_raw(bb)) };
+    }
+}
+
 // ============================================================================
 // Exact Decimal (BmDecimal)
 // ============================================================================
@@ -1561,6 +1689,69 @@ pub unsafe extern "C" fn bm_fs_write_str(
         }
     }
     match std::fs::write(&p, content.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_read_bytes(
+    path: BmStr,
+    out_bytes: *mut BmBytes,
+    out_err: *mut BmStr,
+) -> bool {
+    let p = path.to_owned_string();
+    match std::fs::read(&p) {
+        Ok(data) => {
+            if !out_bytes.is_null() {
+                unsafe {
+                    *out_bytes = if data.is_empty() {
+                        BmBytes::empty()
+                    } else {
+                        bm_bytes_from_raw(data.as_ptr(), data.len() as u64)
+                    };
+                }
+            }
+            true
+        }
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_write_bytes(
+    path: BmStr,
+    data: BmBytes,
+    out_err: *mut BmStr,
+) -> bool {
+    let p = path.to_owned_string();
+    if let Some(parent) = Path::new(&p).parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                unsafe { write_err(out_err, &e.to_string()) };
+                return false;
+            }
+        }
+    }
+    match std::fs::write(&p, data.as_bytes()) {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_mkdir_all(path: BmStr, out_err: *mut BmStr) -> bool {
+    let p = path.to_owned_string();
+    match std::fs::create_dir_all(&p) {
         Ok(()) => true,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };

@@ -1,0 +1,341 @@
+module bmdock.builder uses { io, fs, env, proc, crypto, net, secret.expose }
+import types;
+import oci;
+import registry;
+
+@intent("Extract a JSON string field value by key from compact JSON text")
+pub fn extract_json_str(text: Str, key: Str) -> Str {
+    let pat = "\"" + key + "\":\"";
+    let idx = str_find(text, pat);
+    if idx < 0 {
+        return "";
+    }
+    let start = idx + pat.len();
+    let rest = text.slice(start, text.len());
+    let end_rel = str_find(rest, "\"");
+    if end_rel < 0 {
+        return "";
+    }
+    return rest.slice(0, end_rel);
+}
+
+@intent("Parse static provenance (merkle root, capabilities, AI, proc) from bitmunk map JSON")
+pub fn parse_provenance_json(map_json: Str) -> Provenance {
+    let merkle = extract_json_str(map_json, "root_merkle_sha256");
+    let known: List<Str> = [
+        "io",
+        "fs",
+        "env",
+        "net",
+        "crypto",
+        "proc",
+        "ai.decide",
+        "ai.answer",
+        "secret.expose",
+    ];
+    let sb = StrBuf.new();
+    let mut first = true;
+    let mut uses_ai = false;
+    let mut uses_proc = false;
+    let mut i = 0;
+    while i < known.len() {
+        let cap = known[i];
+        let token = "\"" + cap + "\"";
+        if map_json.contains(token) {
+            if !first {
+                sb.push_str(",");
+            }
+            sb.push_str(cap);
+            first = false;
+            if cap == "ai.decide" || cap == "ai.answer" {
+                uses_ai = true;
+            }
+            if cap == "proc" {
+                uses_proc = true;
+            }
+        }
+        i = i + 1;
+    }
+    return Provenance {
+        merkle_root: merkle,
+        capabilities: sb.finish(),
+        uses_ai: uses_ai,
+        uses_proc: uses_proc,
+    };
+}
+
+@intent("Resolve the bitmunk compiler binary path from override, BITMUNK_BIN, or PATH")
+pub fn resolve_bitmunk_bin(override_bin: Str) -> Str {
+    if override_bin != "" {
+        return override_bin;
+    }
+    match env.get("BITMUNK_BIN") {
+        Some(v) => {
+            if v != "" {
+                return v;
+            }
+        },
+        None => {},
+    }
+    return "bitmunk";
+}
+
+@intent("Infer application binary name from config override, acorn.bm manifest, or path")
+pub fn infer_app_name(cfg: DockConfig) -> Str {
+    if cfg.app_name != "" {
+        return cfg.app_name;
+    }
+    let manifest_path = cfg.project_path + "/acorn.bm";
+    if fs.exists(manifest_path) {
+        let read_res = fs.read_to_str(manifest_path);
+        match read_res {
+            Ok(src) => {
+                let idx = str_find(src, "name:");
+                if idx >= 0 {
+                    let tail = src.slice(idx + 5, src.len());
+                    let q1 = str_find(tail, "\"");
+                    if q1 >= 0 {
+                        let after = tail.slice(q1 + 1, tail.len());
+                        let q2 = str_find(after, "\"");
+                        if q2 > 0 {
+                            return after.slice(0, q2);
+                        }
+                    }
+                }
+            },
+            Err(e) => {
+                let _ignored = e.len();
+            },
+        }
+    }
+    let base = path_basename(cfg.project_path);
+    if base == "" || base == "." {
+        return "app";
+    }
+    return base;
+}
+
+@intent("Format the final build report as JSON or concise human text")
+pub fn format_build_summary(
+    img_ref: ImageRef,
+    app_name: Str,
+    out_tar: Str,
+    bundle: OciBundle,
+    prov: Provenance,
+    loaded: Bool,
+    pushed_ref: Str,
+    json_mode: Bool,
+) -> Str {
+    if json_mode {
+        let sb = StrBuf.new();
+        sb.push_str("{\"ok\":true,\"builder\":\"bmdock\",\"image\":\"");
+        sb.push_str(json_escape(img_ref.full));
+        sb.push_str("\",\"entrypoint\":\"/");
+        sb.push_str(json_escape(app_name));
+        sb.push_str("\",\"base\":\"scratch\",\"tar\":\"");
+        sb.push_str(json_escape(out_tar));
+        sb.push_str("\",\"manifest_digest\":\"sha256:");
+        sb.push_str(bundle.manifest_digest);
+        sb.push_str("\",\"layer_digest\":\"sha256:");
+        sb.push_str(bundle.layer_digest);
+        sb.push_str("\",\"layer_size_bytes\":");
+        sb.push_str(Str.from_int(bundle.layer_size));
+        sb.push_str(",\"merkle_root\":\"");
+        sb.push_str(json_escape(prov.merkle_root));
+        sb.push_str("\",\"capabilities\":\"");
+        sb.push_str(json_escape(prov.capabilities));
+        sb.push_str("\",\"loaded\":");
+        sb.push_str(Str.from_bool(loaded));
+        sb.push_str(",\"pushed_ref\":\"");
+        sb.push_str(json_escape(pushed_ref));
+        sb.push_str("\"}");
+        return sb.finish();
+    }
+    let sb = StrBuf.new();
+    sb.push_str("built scratch container: ");
+    sb.push_str(img_ref.full);
+    sb.push_str("\n  entrypoint: /");
+    sb.push_str(app_name);
+    sb.push_str("\n  digest:     sha256:");
+    sb.push_str(bundle.manifest_digest);
+    sb.push_str("\n  layer:      ");
+    sb.push_str(Str.from_int(bundle.layer_size));
+    sb.push_str(" bytes (gzip)\n  archive:    ");
+    sb.push_str(out_tar);
+    if prov.merkle_root != "" {
+        sb.push_str("\n  merkle:     ");
+        sb.push_str(prov.merkle_root);
+    }
+    if loaded {
+        sb.push_str("\n  docker:     loaded into local daemon");
+    }
+    if pushed_ref != "" {
+        sb.push_str("\n  pushed:     ");
+        sb.push_str(pushed_ref);
+    }
+    return sb.finish();
+}
+
+@intent("Resolve static provenance from prebuilt flags or by running bitmunk map")
+fn resolve_provenance(cfg: DockConfig, bm_bin: Str) -> Result<Provenance, Str> {
+    if cfg.binary_path != "" {
+        let has_proc = cfg.capabilities == "proc"
+            || cfg.capabilities.starts_with("proc,")
+            || cfg.capabilities.ends_with(",proc")
+            || cfg.capabilities.contains(",proc,");
+        return Ok(Provenance {
+            merkle_root: cfg.merkle_root,
+            capabilities: cfg.capabilities,
+            uses_ai: cfg.uses_ai,
+            uses_proc: has_proc,
+        });
+    }
+    let map_args: List<Str> = ["map", cfg.project_path, "--json"];
+    let map_out = proc.run_checked(bm_bin, map_args)?;
+    return Ok(parse_provenance_json(map_out));
+}
+
+@intent("Compile a Bitmunk project statically and package it as a scratch OCI container")
+pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
+    let bm_bin = resolve_bitmunk_bin(cfg.bitmunk_bin);
+    let app_name = infer_app_name(cfg);
+    let raw_ref = if cfg.image_ref != "" { cfg.image_ref } else { app_name + ":latest" };
+    let img_ref = parse_image_ref(raw_ref)?;
+
+    let prov = resolve_provenance(cfg, bm_bin)?;
+    if prov.uses_proc && !cfg.allow_proc {
+        return Err("target uses capability `proc`, which requires external binaries absent in `scratch`; pass --allow-proc to override");
+    }
+
+    let mut bin_path = cfg.binary_path;
+    if bin_path == "" {
+        bin_path = cfg.project_path + "/target/.bmdock/" + app_name + ".static";
+        let build_args: List<Str> = [
+            "build",
+            cfg.project_path,
+            "--static",
+            "--release",
+            "--no-liveness",
+            "-o",
+            bin_path,
+        ];
+        let _build_out = proc.run_checked(bm_bin, build_args)?;
+    }
+
+    let elf_bytes = fs.read_bytes(bin_path)?;
+    if elf_bytes.len() < 4 || elf_bytes.byte_at(0) != 127 || elf_bytes.slice(1, 4).to_str() != "ELF" {
+        return Err("compiled output is not a valid Linux ELF binary: " + bin_path);
+    }
+
+    let bundle = build_oci_bundle(app_name, elf_bytes, img_ref, cfg.user, cfg.exposed_port, prov);
+    let out_tar = if cfg.out_tar != "" {
+        cfg.out_tar
+    } else {
+        cfg.project_path + "/target/" + app_name + ".docker.tar"
+    };
+    fs.write_bytes(out_tar, bundle.docker_tar)?;
+
+    if cfg.oci_layout != "" {
+        write_oci_layout(cfg.oci_layout, bundle)?;
+    }
+
+    let mut loaded = false;
+    if cfg.do_load {
+        let load_args: List<Str> = ["load", "-i", out_tar];
+        let _load_out = proc.run_checked("docker", load_args)?;
+        loaded = true;
+    }
+
+    let mut pushed_ref = "";
+    if cfg.do_push {
+        let mut raw_tok = "";
+        match env.get("BMDOCK_TOKEN") {
+            Some(v) => { raw_tok = v; },
+            None => {},
+        }
+        let secret_tok: Secret<Str> = Secret.new(raw_tok);
+        pushed_ref = push_oci_bundle(img_ref, bundle, cfg.insecure_http, secret_tok)?;
+    }
+
+    return Ok(format_build_summary(
+        img_ref,
+        app_name,
+        out_tar,
+        bundle,
+        prov,
+        loaded,
+        pushed_ref,
+        cfg.json_output,
+    ));
+}
+
+test "parse_provenance_json detects merkle root, capabilities, AI, and proc" {
+    let sample = "{\"root_merkle_sha256\":\"deadbeef\",\"symbols\":{\"m::f\":{\"uses_caps\":[\"io\",\"proc\",\"ai.decide\"]}}}";
+    let p = parse_provenance_json(sample);
+    assert_eq(p.merkle_root, "deadbeef");
+    assert(p.uses_ai);
+    assert(p.uses_proc);
+    assert(p.capabilities.contains("io"));
+    assert(p.capabilities.contains("proc"));
+    assert(p.capabilities.contains("ai.decide"));
+}
+
+test "resolve_bitmunk_bin, infer_app_name, format_build_summary, and error paths work" {
+    assert_eq(resolve_bitmunk_bin("/custom/bitmunk"), "/custom/bitmunk");
+    let def_bin = resolve_bitmunk_bin("");
+    assert(def_bin.len() > 0);
+    let mut cfg = default_dock_config();
+    cfg.project_path = "/tmp/my_service";
+    assert_eq(infer_app_name(cfg), "my_service");
+    cfg.app_name = "override_bin";
+    assert_eq(infer_app_name(cfg), "override_bin");
+
+    let prov = Provenance {
+        merkle_root: "m123",
+        capabilities: "io",
+        uses_ai: false,
+        uses_proc: false,
+    };
+    let r = parse_image_ref("demo:v1");
+    match r {
+        Ok(ir) => {
+            let b = build_oci_bundle("demo", Bytes.from_str("ELF"), ir, "65532:65532", "", prov);
+            let txt = format_build_summary(ir, "demo", "demo.tar", b, prov, true, "", false);
+            assert(txt.contains("built scratch container: demo:v1"));
+            assert(txt.contains("loaded into local daemon"));
+            let js = format_build_summary(ir, "demo", "demo.tar", b, prov, false, "ghcr.io/a/b@sha256:1", true);
+            assert(js.contains("\"ok\":true"));
+            assert(js.contains("\"builder\":\"bmdock\""));
+            assert(js.contains("\"base\":\"scratch\""));
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let mut pre_cfg = default_dock_config();
+    pre_cfg.binary_path = "/tmp/nonexistent_elf";
+    pre_cfg.merkle_root = "abc999";
+    pre_cfg.capabilities = "io,proc";
+    pre_cfg.uses_ai = true;
+    let pre_res = resolve_provenance(pre_cfg, "bitmunk");
+    match pre_res {
+        Ok(pp) => {
+            assert_eq(pp.merkle_root, "abc999");
+            assert(pp.uses_ai);
+            assert(pp.uses_proc);
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+
+    let mut bad_cfg = default_dock_config();
+    bad_cfg.bitmunk_bin = "/nonexistent/bitmunk_missing";
+    bad_cfg.project_path = "/nonexistent/proj";
+    let err_res = run_bmdock_build(bad_cfg);
+    match err_res {
+        Ok(_) => assert(false),
+        Err(msg) => assert(msg.len() > 0),
+    }
+}

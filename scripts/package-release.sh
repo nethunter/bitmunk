@@ -50,6 +50,11 @@ if [[ -f "${BIN_DIR}/bitmunk-stage0" ]]; then
   chmod 0755 "${PKG_DIR}/bin/bitmunk-stage0"
   BINS_TO_STRIP+=("${PKG_DIR}/bin/bitmunk-stage0")
 fi
+if [[ -f "${BIN_DIR}/bmdock" ]]; then
+  cp "${BIN_DIR}/bmdock" "${PKG_DIR}/bin/bmdock"
+  chmod 0755 "${PKG_DIR}/bin/bmdock"
+  BINS_TO_STRIP+=("${PKG_DIR}/bin/bmdock")
+fi
 
 # Strip debug info from CLI executables when running on a matching host toolchain;
 # never strip static archives (libbitmunk_*.a) so linker symbol tables stay intact.
@@ -70,6 +75,13 @@ fi
 
 cp "${LIB_DIR}/libbitmunk_rt.a" "${PKG_DIR}/lib/libbitmunk_rt.a"
 cp "${LIB_DIR}/libbitmunk_ai.a" "${PKG_DIR}/lib/libbitmunk_ai.a"
+if [[ -f "${LIB_DIR}/musl/libbitmunk_rt.a" ]]; then
+  mkdir -p "${PKG_DIR}/lib/musl"
+  cp "${LIB_DIR}/musl/libbitmunk_rt.a" "${PKG_DIR}/lib/musl/libbitmunk_rt.a"
+  if [[ -f "${LIB_DIR}/musl/libbitmunk_ai.a" ]]; then
+    cp "${LIB_DIR}/musl/libbitmunk_ai.a" "${PKG_DIR}/lib/musl/libbitmunk_ai.a"
+  fi
+fi
 cp "include/bitmunk_rt.h" "${PKG_DIR}/include/bitmunk_rt.h"
 cp "include/bitmunk_ai.h" "${PKG_DIR}/include/bitmunk_ai.h"
 cp "README.md" "${PKG_DIR}/README.md"

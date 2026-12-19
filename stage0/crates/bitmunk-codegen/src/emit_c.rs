@@ -210,6 +210,7 @@ impl CEmitter {
             CheckedType::Str => "BmStr".to_string(),
             CheckedType::Bytes => "BmBytes".to_string(),
             CheckedType::StrBuf => "BmStrBuf*".to_string(),
+            CheckedType::ByteBuf => "BmByteBuf*".to_string(),
             CheckedType::Json => "BmJson*".to_string(),
             CheckedType::Interp => "BmInterp".to_string(),
             CheckedType::List(_) => "BmList*".to_string(),
@@ -334,6 +335,7 @@ impl CEmitter {
             CheckedType::Float => "0.0".to_string(),
             CheckedType::Bool => "false".to_string(),
             CheckedType::StrBuf
+            | CheckedType::ByteBuf
             | CheckedType::Json
             | CheckedType::List(_)
             | CheckedType::Map(_, _)
@@ -1944,6 +1946,94 @@ impl CEmitter {
                 }
                 _ => {}
             },
+            CheckedType::Bytes => match method {
+                "len" => {
+                    return CExpr {
+                        code: format!("((int64_t)bm_bytes_len({}))", recv.code),
+                        ty: CheckedType::Int,
+                    }
+                }
+                "byte_at" if evaled_args.len() == 1 => {
+                    return CExpr {
+                        code: format!(
+                            "bm_bytes_byte_at({}, (uint64_t)({}))",
+                            recv.code, evaled_args[0].code
+                        ),
+                        ty: CheckedType::Int,
+                    }
+                }
+                "slice" if evaled_args.len() == 2 => {
+                    return CExpr {
+                        code: format!(
+                            "bm_bytes_slice({}, (uint64_t)({}), (uint64_t)({}))",
+                            recv.code, evaled_args[0].code, evaled_args[1].code
+                        ),
+                        ty: CheckedType::Bytes,
+                    }
+                }
+                "to_str" => {
+                    return CExpr {
+                        code: format!("bm_bytes_to_str({})", recv.code),
+                        ty: CheckedType::Str,
+                    }
+                }
+                _ => {}
+            },
+            CheckedType::ByteBuf => match method {
+                "len" => {
+                    return CExpr {
+                        code: format!("((int64_t)bm_bytebuf_len({}))", recv.code),
+                        ty: CheckedType::Int,
+                    }
+                }
+                "push_byte" if evaled_args.len() == 1 => {
+                    w.line(&format!(
+                        "bm_bytebuf_push_byte({}, {});",
+                        recv.code, evaled_args[0].code
+                    ));
+                    return CExpr {
+                        code: "BM_UNIT".to_string(),
+                        ty: CheckedType::Unit,
+                    };
+                }
+                "push_bytes" if evaled_args.len() == 1 => {
+                    w.line(&format!(
+                        "bm_bytebuf_push_bytes({}, {});",
+                        recv.code, evaled_args[0].code
+                    ));
+                    return CExpr {
+                        code: "BM_UNIT".to_string(),
+                        ty: CheckedType::Unit,
+                    };
+                }
+                "push_str" if evaled_args.len() == 1 => {
+                    w.line(&format!(
+                        "bm_bytebuf_push_str({}, {});",
+                        recv.code, evaled_args[0].code
+                    ));
+                    return CExpr {
+                        code: "BM_UNIT".to_string(),
+                        ty: CheckedType::Unit,
+                    };
+                }
+                "push_zeros" if evaled_args.len() == 1 => {
+                    w.line(&format!(
+                        "bm_bytebuf_push_zeros({}, {});",
+                        recv.code, evaled_args[0].code
+                    ));
+                    return CExpr {
+                        code: "BM_UNIT".to_string(),
+                        ty: CheckedType::Unit,
+                    };
+                }
+                "finish" => {
+                    return CExpr {
+                        code: format!("bm_bytebuf_finish({})", recv.code),
+                        ty: CheckedType::Bytes,
+                    }
+                }
+                _ => {}
+            },
             CheckedType::Untrusted(inner) if method == "validate" => {
                 let res_ty =
                     CheckedType::Result(Box::new((**inner).clone()), Box::new(CheckedType::Str));
@@ -2073,6 +2163,67 @@ impl CEmitter {
                     ),
                 })
             }
+            ("fs", "read_bytes") if evaled.len() == 1 => {
+                let out_b = self.fresh_tmp("fs_b");
+                let out_e = self.fresh_tmp("fs_be");
+                let rk = mangle_type_key(
+                    &CheckedType::Result(
+                        Box::new(CheckedType::Bytes),
+                        Box::new(CheckedType::Str),
+                    )
+                    .mangled_name(),
+                );
+                w.line(&format!("BmBytes {out_b} = {{0}}; BmStr {out_e} = {{0}};"));
+                w.line(&format!(
+                    "bool {out_b}_ok = bm_fs_read_bytes({}, &{out_b}, &{out_e});",
+                    evaled[0].code
+                ));
+                Some(CExpr {
+                    code: format!("({out_b}_ok ? __bm_ok_{rk}({out_b}) : __bm_err_{rk}({out_e}))"),
+                    ty: CheckedType::Result(
+                        Box::new(CheckedType::Bytes),
+                        Box::new(CheckedType::Str),
+                    ),
+                })
+            }
+            ("fs", "write_bytes") if evaled.len() == 2 => {
+                let out_e = self.fresh_tmp("fwb_e");
+                let rk = mangle_type_key(
+                    &CheckedType::Result(Box::new(CheckedType::Unit), Box::new(CheckedType::Str))
+                        .mangled_name(),
+                );
+                w.line(&format!("BmStr {out_e} = {{0}};"));
+                w.line(&format!(
+                    "bool {out_e}_ok = bm_fs_write_bytes({}, {}, &{out_e});",
+                    evaled[0].code, evaled[1].code
+                ));
+                Some(CExpr {
+                    code: format!("({out_e}_ok ? __bm_ok_{rk}(BM_UNIT) : __bm_err_{rk}({out_e}))"),
+                    ty: CheckedType::Result(
+                        Box::new(CheckedType::Unit),
+                        Box::new(CheckedType::Str),
+                    ),
+                })
+            }
+            ("fs", "mkdir_all") if evaled.len() == 1 => {
+                let out_e = self.fresh_tmp("fmk_e");
+                let rk = mangle_type_key(
+                    &CheckedType::Result(Box::new(CheckedType::Unit), Box::new(CheckedType::Str))
+                        .mangled_name(),
+                );
+                w.line(&format!("BmStr {out_e} = {{0}};"));
+                w.line(&format!(
+                    "bool {out_e}_ok = bm_fs_mkdir_all({}, &{out_e});",
+                    evaled[0].code
+                ));
+                Some(CExpr {
+                    code: format!("({out_e}_ok ? __bm_ok_{rk}(BM_UNIT) : __bm_err_{rk}({out_e}))"),
+                    ty: CheckedType::Result(
+                        Box::new(CheckedType::Unit),
+                        Box::new(CheckedType::Str),
+                    ),
+                })
+            }
             ("fs", "exists") if evaled.len() == 1 => Some(CExpr {
                 code: format!("bm_fs_exists({})", evaled[0].code),
                 ty: CheckedType::Bool,
@@ -2096,11 +2247,12 @@ impl CEmitter {
                 code: "bm_cli_args()".to_string(),
                 ty: CheckedType::List(Box::new(CheckedType::Str)),
             }),
-            ("proc", "run") if evaled.len() >= 2 => {
-                let out_so = self.fresh_tmp("pso");
-                let out_se = self.fresh_tmp("pse");
-                let out_rc = self.fresh_tmp("prc");
-                let out_e = self.fresh_tmp("perr");
+            ("proc", "run" | "run_checked") if evaled.len() >= 2 => {
+                let out_so = self.fresh_tmp("pcso");
+                let out_se = self.fresh_tmp("pcse");
+                let out_rc = self.fresh_tmp("pcrc");
+                let out_e = self.fresh_tmp("pcerr");
+                let out_msg = self.fresh_tmp("pcmsg");
                 let rk = mangle_type_key(
                     &CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
                         .mangled_name(),
@@ -2110,9 +2262,13 @@ impl CEmitter {
                     "bool {out_so}_ok = bm_proc_run({}, {}, &{out_so}, &{out_se}, &{out_rc}, &{out_e});",
                     evaled[0].code, evaled[1].code
                 ));
-                w.line(&format!("bm_str_release({out_se}); (void){out_rc};"));
+                w.line(&format!(
+                    "BmStr {out_msg} = (!{out_so}_ok ? {out_e} : (bm_str_len({out_se}) > 0 ? {out_se} : {out_so}));"
+                ));
                 Some(CExpr {
-                    code: format!("({out_so}_ok ? __bm_ok_{rk}({out_so}) : __bm_err_{rk}({out_e}))"),
+                    code: format!(
+                        "(({out_so}_ok && {out_rc} == 0) ? __bm_ok_{rk}({out_so}) : __bm_err_{rk}({out_msg}))"
+                    ),
                     ty: CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str)),
                 })
             }
@@ -2192,6 +2348,23 @@ impl CEmitter {
                     ty: CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str)),
                 })
             }
+            ("http", "request") if evaled.len() == 4 => {
+                let resp = self.fresh_tmp("hreq_r");
+                let err = self.fresh_tmp("hreq_e");
+                let rk = mangle_type_key(
+                    &CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
+                        .mangled_name(),
+                );
+                w.line(&format!("BmStr {resp} = {{0}}, {err} = {{0}};"));
+                w.line(&format!(
+                    "bool {resp}_ok = bm_http_request({}, {}, {}, {}, &{resp}, &{err});",
+                    evaled[0].code, evaled[1].code, evaled[2].code, evaled[3].code
+                ));
+                Some(CExpr {
+                    code: format!("({resp}_ok ? __bm_ok_{rk}({resp}) : __bm_err_{rk}({err}))"),
+                    ty: CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str)),
+                })
+            }
             ("Decimal", "parse") if evaled.len() == 1 => {
                 let dv = self.fresh_tmp("dec");
                 let rk = mangle_type_key(
@@ -2253,11 +2426,24 @@ impl CEmitter {
                 code: "bm_strbuf_new()".to_string(),
                 ty: CheckedType::StrBuf,
             }),
-            ("Bytes", "from_str") if evaled.len() == 1 => Some(CExpr {
-                code: format!(
-                    "bm_bytes_from_raw(({}).ptr, ({}).len)",
-                    evaled[0].code, evaled[0].code
-                ),
+            ("ByteBuf", "new") => Some(CExpr {
+                code: "bm_bytebuf_new()".to_string(),
+                ty: CheckedType::ByteBuf,
+            }),
+            ("Bytes", "from_str") if evaled.len() == 1 => {
+                let tmp = self.fresh_tmp("bfs");
+                w.line(&format!("BmStr {tmp} = {};", evaled[0].code));
+                Some(CExpr {
+                    code: format!("bm_bytes_from_raw({tmp}.ptr, {tmp}.len)"),
+                    ty: CheckedType::Bytes,
+                })
+            }
+            ("Bytes", "gzip") if evaled.len() == 1 => Some(CExpr {
+                code: format!("bm_bytes_gzip({})", evaled[0].code),
+                ty: CheckedType::Bytes,
+            }),
+            ("Bytes", "concat") if evaled.len() == 2 => Some(CExpr {
+                code: format!("bm_bytes_concat({}, {})", evaled[0].code, evaled[1].code),
                 ty: CheckedType::Bytes,
             }),
             ("Untrusted" | "untrusted", "new" | "wrap") if evaled.len() == 1 => {

@@ -25,7 +25,9 @@ pub fn primitive_json_schema(name: &str) -> Value {
     match name {
         "Int" | "Byte" => json!({ "type": "integer" }),
         "Float" => json!({ "type": "number" }),
-        "Decimal" | "Str" | "Char" | "Uuid" | "StrBuf" | "Bytes" => json!({ "type": "string" }),
+        "Decimal" | "Str" | "Char" | "Uuid" | "StrBuf" | "ByteBuf" | "Bytes" => {
+            json!({ "type": "string" })
+        }
         "Bool" => json!({ "type": "boolean" }),
         "Duration" | "Instant" => json!({ "type": "integer" }),
         "Unit" => json!({ "type": "null" }),

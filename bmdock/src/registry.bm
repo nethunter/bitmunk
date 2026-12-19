@@ -1,0 +1,218 @@
+module bmdock.registry uses { net, secret.expose }
+import types;
+
+@desc("Parsed OAuth2 Bearer challenge token response")
+struct TokenResponse {
+    token: Str,
+}
+
+@intent("Build the base registry URL using https by default or http when insecure is enabled")
+pub fn registry_base_url(registry: Str, insecure: Bool) -> Str {
+    if insecure {
+        return "http://" + registry;
+    }
+    return "https://" + registry;
+}
+
+@intent("Resolve an OCI upload Location header against a registry base URL")
+pub fn resolve_upload_url(base_url: Str, location: Str, digest: Str) -> Str {
+    let mut url = location;
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        if url.starts_with("/") {
+            url = base_url + url;
+        } else {
+            url = base_url + "/" + url;
+        }
+    }
+    let sep = if url.contains("?") { "&" } else { "?" };
+    return url + sep + "digest=sha256:" + digest;
+}
+
+@intent("Extract a quoted key=value parameter from a WWW-Authenticate Bearer header")
+pub fn parse_bearer_param(header: Str, key: Str) -> Str {
+    let pat = key + "=\"";
+    let idx = str_find(header, pat);
+    if idx < 0 {
+        return "";
+    }
+    let start = idx + pat.len();
+    let rest = header.slice(start, header.len());
+    let end_rel = str_find(rest, "\"");
+    if end_rel < 0 {
+        return "";
+    }
+    return rest.slice(0, end_rel);
+}
+
+@intent("Execute an HTTP request attaching an optional Secret Bearer token safely")
+fn authed_http_request(
+    method: Str,
+    url: Str,
+    extra_headers: List<Str>,
+    body: Bytes,
+    token: Secret<Str>,
+) -> Result<HttpResp, Str> {
+    let raw_json = Secret.expose(token, fn(tok: Str) -> Result<Str, Str> {
+        let mut hdrs: List<Str> = [];
+        let mut i = 0;
+        while i < extra_headers.len() {
+            hdrs.push(extra_headers[i]);
+            i = i + 1;
+        }
+        if tok != "" {
+            hdrs.push("Authorization: Bearer " + tok);
+        }
+        return http.request(method, url, hdrs, body);
+    })?;
+    return Json.decode_validated<HttpResp>(raw_json);
+}
+
+@intent("Exchange a WWW-Authenticate Bearer challenge for a registry token wrapped in Secret")
+fn fetch_bearer_token(www_auth: Str, initial_token: Secret<Str>) -> Result<Secret<Str>, Str> {
+    let realm = parse_bearer_param(www_auth, "realm");
+    if realm == "" {
+        return Err("registry returned 401 without Bearer realm: " + www_auth);
+    }
+    let service = parse_bearer_param(www_auth, "service");
+    let scope = parse_bearer_param(www_auth, "scope");
+    let mut url = realm;
+    let mut has_q = url.contains("?");
+    if service != "" {
+        url = url + (if has_q { "&" } else { "?" }) + "service=" + service;
+        has_q = true;
+    }
+    if scope != "" {
+        url = url + (if has_q { "&" } else { "?" }) + "scope=" + scope;
+    }
+    let empty_hdrs: List<Str> = [];
+    let resp = authed_http_request("GET", url, empty_hdrs, Bytes.from_str(""), initial_token)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return Err("token endpoint failed with HTTP " + Str.from_int(resp.status) + ": " + resp.body);
+    }
+    let parsed = Json.decode_validated<TokenResponse>(resp.body)?;
+    return Ok(Secret.new(parsed.token));
+}
+
+@intent("Push a single content-addressed blob to an OCI v2 registry if not already present")
+fn push_blob(
+    base_url: Str,
+    repo: Str,
+    digest: Str,
+    data: Bytes,
+    token: Secret<Str>,
+) -> Result<Unit, Str> {
+    let check_url = base_url + "/v2/" + repo + "/blobs/sha256:" + digest;
+    let empty_hdrs: List<Str> = [];
+    let head_resp = authed_http_request("HEAD", check_url, empty_hdrs, Bytes.from_str(""), token)?;
+    if head_resp.status == 200 {
+        return Ok(());
+    }
+
+    let init_url = base_url + "/v2/" + repo + "/blobs/uploads/";
+    let post_resp = authed_http_request("POST", init_url, empty_hdrs, Bytes.from_str(""), token)?;
+    if post_resp.status != 202 && post_resp.status != 201 {
+        return Err("blob upload initiation failed (HTTP " + Str.from_int(post_resp.status) + "): " + post_resp.body);
+    }
+    if post_resp.location == "" {
+        return Err("registry upload initiation response missing Location header");
+    }
+
+    let put_url = resolve_upload_url(base_url, post_resp.location, digest);
+    let put_hdrs: List<Str> = ["Content-Type: application/octet-stream"];
+    let put_resp = authed_http_request("PUT", put_url, put_hdrs, data, token)?;
+    if put_resp.status != 201 && put_resp.status != 200 {
+        return Err("blob upload PUT failed (HTTP " + Str.from_int(put_resp.status) + "): " + put_resp.body);
+    }
+    return Ok(());
+}
+
+@intent("Push an OCI bundle (config blob, layer blob, and manifest) directly to a registry")
+pub fn push_oci_bundle(
+    img_ref: ImageRef,
+    bundle: OciBundle,
+    insecure: Bool,
+    initial_token: Secret<Str>,
+) -> Result<Str, Str> {
+    let base_url = registry_base_url(img_ref.registry, insecure);
+    let mut active_token = initial_token;
+
+    let ping_hdrs: List<Str> = [];
+    let ping = authed_http_request("GET", base_url + "/v2/", ping_hdrs, Bytes.from_str(""), active_token)?;
+    if ping.status == 401 && ping.www_authenticate != "" {
+        active_token = fetch_bearer_token(ping.www_authenticate, active_token)?;
+    }
+
+    push_blob(base_url, img_ref.repository, bundle.config_digest, bundle.config_bytes, active_token)?;
+    push_blob(base_url, img_ref.repository, bundle.layer_digest, bundle.layer_tar_gz, active_token)?;
+
+    let man_url = base_url + "/v2/" + img_ref.repository + "/manifests/" + img_ref.tag;
+    let man_hdrs: List<Str> = ["Content-Type: application/vnd.oci.image.manifest.v1+json"];
+    let man_resp = authed_http_request("PUT", man_url, man_hdrs, bundle.manifest_bytes, active_token)?;
+    if man_resp.status != 201 && man_resp.status != 200 {
+        return Err("manifest PUT failed (HTTP " + Str.from_int(man_resp.status) + "): " + man_resp.body);
+    }
+
+    return Ok(img_ref.registry + "/" + img_ref.repository + "@sha256:" + bundle.manifest_digest);
+}
+
+test "registry URL, upload Location resolution, and Bearer header parsing work" {
+    assert_eq(registry_base_url("ghcr.io", false), "https://ghcr.io");
+    assert_eq(registry_base_url("127.0.0.1:5000", true), "http://127.0.0.1:5000");
+    assert_eq(
+        resolve_upload_url("http://127.0.0.1:5000", "/v2/app/blobs/uploads/123", "deadbeef"),
+        "http://127.0.0.1:5000/v2/app/blobs/uploads/123?digest=sha256:deadbeef"
+    );
+    assert_eq(
+        resolve_upload_url("http://127.0.0.1:5000", "http://127.0.0.1:5000/u?state=ok", "abc"),
+        "http://127.0.0.1:5000/u?state=ok&digest=sha256:abc"
+    );
+    let hdr = "Bearer realm=\"https://auth.example/token\",service=\"registry\",scope=\"repository:a/b:push\"";
+    assert_eq(parse_bearer_param(hdr, "realm"), "https://auth.example/token");
+    assert_eq(parse_bearer_param(hdr, "service"), "registry");
+    assert_eq(parse_bearer_param(hdr, "scope"), "repository:a/b:push");
+    assert_eq(parse_bearer_param(hdr, "missing"), "");
+}
+
+test "push_oci_bundle reports connection failure cleanly on unreachable port" {
+    let r = parse_image_ref("127.0.0.1:1/test/app:v0");
+    match r {
+        Ok(ir) => {
+            let empty_b = Bytes.from_str("{}");
+            let dummy = OciBundle {
+                layer_tar_gz: empty_b,
+                layer_diff_id: "00",
+                layer_digest: "11",
+                layer_size: 2,
+                config_json: "{}",
+                config_bytes: empty_b,
+                config_digest: "22",
+                config_size: 2,
+                manifest_json: "{}",
+                manifest_bytes: empty_b,
+                manifest_digest: "33",
+                manifest_size: 2,
+                index_json: "{}",
+                docker_tar: empty_b,
+            };
+            let tok: Secret<Str> = Secret.new("");
+            let res = push_oci_bundle(ir, dummy, true, tok);
+            match res {
+                Ok(_) => assert(false),
+                Err(msg) => assert(msg.len() > 0),
+            }
+            let auth_res = fetch_bearer_token("Basic foo=bar", tok);
+            match auth_res {
+                Ok(_) => assert(false),
+                Err(msg) => assert(msg.contains("401")),
+            }
+            let blob_res = push_blob("http://127.0.0.1:1", "test/app", "22", empty_b, tok);
+            match blob_res {
+                Ok(_) => assert(false),
+                Err(msg) => assert(msg.len() > 0),
+            }
+        },
+        Err(e) => {
+            assert_eq(e, "");
+        },
+    }
+}

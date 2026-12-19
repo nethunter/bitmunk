@@ -13,7 +13,8 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::types_rt::{
-    bm_str_release, map_extract_str_headers, write_err, BmDuration, BmMap, BmStr,
+    bm_list_get, bm_list_len, bm_str_release, list_elem_size, map_extract_str_headers, write_err,
+    BmBytes, BmDuration, BmList, BmMap, BmStr,
 };
 
 // ============================================================================
@@ -589,6 +590,95 @@ pub unsafe extern "C" fn bm_http_post_json(
                     false
                 }
             }
+        }
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_http_request(
+    method: BmStr,
+    url: BmStr,
+    headers: *const BmList,
+    body: BmBytes,
+    out_resp_json: *mut BmStr,
+    out_err: *mut BmStr,
+) -> bool {
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            unsafe { write_err(out_err, &format!("failed to build HTTP client: {}", e)) };
+            return false;
+        }
+    };
+    let method_str = method.to_owned_string();
+    let req_method = match reqwest::Method::from_bytes(method_str.trim().as_bytes()) {
+        Ok(m) => m,
+        Err(e) => {
+            unsafe { write_err(out_err, &format!("invalid HTTP method '{}': {}", method_str, e)) };
+            return false;
+        }
+    };
+    let url_str = url.to_owned_string();
+    let mut req = client.request(req_method, &url_str);
+
+    if !headers.is_null() && unsafe { list_elem_size(headers) } == std::mem::size_of::<BmStr>() {
+        let n = unsafe { bm_list_len(headers) };
+        for i in 0..n {
+            let mut s = BmStr::empty();
+            if unsafe { bm_list_get(headers, i, (&mut s as *mut BmStr) as *mut c_void) } {
+                let line = s.to_owned_string();
+                if let Some((k, v)) = line.split_once(':') {
+                    req = req.header(k.trim(), v.trim());
+                }
+            }
+        }
+    }
+
+    let body_slice = body.as_bytes();
+    if !body_slice.is_empty() {
+        req = req.body(body_slice.to_vec());
+    }
+
+    match req.send() {
+        Ok(resp) => {
+            let status = resp.status().as_u16() as i64;
+            let header_str = |name: &str| -> String {
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let location = header_str("location");
+            let www_authenticate = header_str("www-authenticate");
+            let docker_content_digest = header_str("docker-content-digest");
+            let content_type = header_str("content-type");
+            let resp_body = match resp.text() {
+                Ok(t) => t,
+                Err(e) => {
+                    unsafe { write_err(out_err, &e.to_string()) };
+                    return false;
+                }
+            };
+            let payload = serde_json::json!({
+                "status": status,
+                "location": location,
+                "www_authenticate": www_authenticate,
+                "docker_content_digest": docker_content_digest,
+                "content_type": content_type,
+                "body": resp_body,
+            });
+            if !out_resp_json.is_null() {
+                unsafe { *out_resp_json = BmStr::from_rust_str(&payload.to_string()) };
+            }
+            true
         }
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };

@@ -1,0 +1,131 @@
+module bmdock.tar uses {}
+
+@intent("Convert a non-negative integer into a zero-padded octal string of exact width")
+pub fn format_octal(val: Int, width: Int) -> Str {
+    let digits = "01234567";
+    let mut n = val;
+    if n < 0 {
+        n = 0;
+    }
+    let mut out = "";
+    if n == 0 {
+        out = "0";
+    } else {
+        while n > 0 {
+            let rem = n % 8;
+            let d = digits.slice(rem, rem + 1);
+            out = d + out;
+            n = n / 8;
+        }
+    }
+    while out.len() < width {
+        out = "0" + out;
+    }
+    if out.len() > width {
+        return out.slice(out.len() - width, out.len());
+    }
+    return out;
+}
+
+@intent("Write a fixed-width NUL-padded ASCII string field into a ByteBuf")
+fn push_fixed_str(buf: ByteBuf, text: Str, width: Int) -> Unit {
+    let tlen = text.len();
+    if tlen >= width {
+        buf.push_str(text.slice(0, width));
+    } else {
+        buf.push_str(text);
+        buf.push_zeros(width - tlen);
+    }
+}
+
+@intent("Build an unsigned 512-byte POSIX USTAR header with spaces in checksum slot")
+fn build_raw_header(entry_path: Str, mode_octal: Str, size: Int, typeflag: Int) -> Bytes {
+    let h = ByteBuf.new();
+    push_fixed_str(h, entry_path, 100);
+    push_fixed_str(h, mode_octal, 7);
+    h.push_byte(0);
+    push_fixed_str(h, "0000000", 7);
+    h.push_byte(0);
+    push_fixed_str(h, "0000000", 7);
+    h.push_byte(0);
+    push_fixed_str(h, format_octal(size, 11), 11);
+    h.push_byte(0);
+    push_fixed_str(h, "00000000000", 11);
+    h.push_byte(0);
+    h.push_str("        ");
+    h.push_byte(typeflag);
+    h.push_zeros(100);
+    h.push_str("ustar");
+    h.push_byte(0);
+    h.push_str("00");
+    h.push_zeros(64);
+    push_fixed_str(h, "0000000", 7);
+    h.push_byte(0);
+    push_fixed_str(h, "0000000", 7);
+    h.push_byte(0);
+    h.push_zeros(167);
+    return h.finish();
+}
+
+@intent("Compute unsigned byte checksum of a 512-byte POSIX USTAR header")
+pub fn tar_header_checksum(raw_hdr: Bytes) -> Int {
+    let mut sum = 0;
+    let mut i = 0;
+    let n = raw_hdr.len();
+    while i < n {
+        let b = raw_hdr.byte_at(i);
+        if b > 0 {
+            sum = sum + b;
+        }
+        i = i + 1;
+    }
+    return sum;
+}
+
+@intent("Append a deterministic regular file entry to a POSIX USTAR archive ByteBuf")
+pub fn tar_append_file(archive: ByteBuf, entry_path: Str, mode_octal: Str, data: Bytes) -> Unit {
+    let sz = data.len();
+    let raw_hdr = build_raw_header(entry_path, mode_octal, sz, 48);
+    let cksum = tar_header_checksum(raw_hdr);
+    let cksum_oct = format_octal(cksum, 6);
+
+    archive.push_bytes(raw_hdr.slice(0, 148));
+    archive.push_str(cksum_oct);
+    archive.push_byte(0);
+    archive.push_byte(32);
+    archive.push_bytes(raw_hdr.slice(156, 512));
+
+    archive.push_bytes(data);
+    let rem = sz % 512;
+    if rem > 0 {
+        archive.push_zeros(512 - rem);
+    }
+}
+
+@intent("Finalize a POSIX USTAR archive with two 512-byte zero trailer blocks")
+pub fn tar_finish(archive: ByteBuf) -> Bytes {
+    archive.push_zeros(1024);
+    return archive.finish();
+}
+
+test "format_octal pads standard modes and sizes accurately" {
+    assert_eq(format_octal(0, 6), "000000");
+    assert_eq(format_octal(493, 7), "0000755");
+    assert_eq(format_octal(420, 7), "0000644");
+    assert_eq(format_octal(512, 11), "00000001000");
+}
+
+test "tar_append_file and tar_finish produce valid 512-byte aligned USTAR blocks" {
+    let buf = ByteBuf.new();
+    let payload = Bytes.from_str("hello bitmunk");
+    tar_append_file(buf, "hello", "0000755", payload);
+    let tar_bytes = tar_finish(buf);
+    assert_eq(tar_bytes.len(), 2048);
+    assert_eq(tar_bytes.slice(0, 5).to_str(), "hello");
+    assert_eq(tar_bytes.slice(100, 107).to_str(), "0000755");
+    assert_eq(tar_bytes.slice(257, 262).to_str(), "ustar");
+    assert_eq(tar_bytes.slice(512, 525).to_str(), "hello bitmunk");
+    let raw_hdr = build_raw_header("hello", "0000755", 13, 48);
+    assert_eq(raw_hdr.len(), 512);
+    assert(tar_header_checksum(raw_hdr) > 0);
+}

@@ -92,6 +92,7 @@ fn resolve_toolchain(
     home: PathBuf,
     exe_candidates: &[PathBuf],
     require_ai: bool,
+    static_musl: bool,
 ) -> Result<ToolchainPaths, String> {
     let include_dir = home.join("include");
     if !include_dir.join("bitmunk_rt.h").is_file() {
@@ -108,24 +109,50 @@ fn resolve_toolchain(
         }
     };
 
-    // Standard release archive layout: <home>/lib/libbitmunk_{rt,ai}.a
-    push_unique(home.join("lib"));
+    if static_musl {
+        push_unique(home.join("lib").join("musl"));
+        push_unique(
+            home.join("runtime")
+                .join("target")
+                .join("x86_64-unknown-linux-musl")
+                .join("release"),
+        );
+        push_unique(
+            home.join("runtime")
+                .join("target")
+                .join("x86_64-unknown-linux-musl")
+                .join("debug"),
+        );
+        push_unique(
+            home.join("target")
+                .join("x86_64-unknown-linux-musl")
+                .join("release"),
+        );
+        push_unique(
+            home.join("target")
+                .join("x86_64-unknown-linux-musl")
+                .join("debug"),
+        );
+    } else {
+        // Standard release archive layout: <home>/lib/libbitmunk_{rt,ai}.a
+        push_unique(home.join("lib"));
 
-    for exe in exe_candidates {
-        if let Some(exe_dir) = exe.parent() {
-            push_unique(exe_dir.to_path_buf());
-            if let Some(parent) = exe_dir.parent() {
-                push_unique(parent.join("lib"));
+        for exe in exe_candidates {
+            if let Some(exe_dir) = exe.parent() {
+                push_unique(exe_dir.to_path_buf());
+                if let Some(parent) = exe_dir.parent() {
+                    push_unique(parent.join("lib"));
+                }
             }
         }
-    }
 
-    // Split runtime workspace and legacy/flat build outputs
-    push_unique(home.join("runtime").join("target").join("release"));
-    push_unique(home.join("runtime").join("target").join("debug"));
-    push_unique(home.join("target").join("release"));
-    push_unique(home.join("target").join("debug"));
-    push_unique(home.clone());
+        // Split runtime workspace and legacy/flat build outputs
+        push_unique(home.join("runtime").join("target").join("release"));
+        push_unique(home.join("runtime").join("target").join("debug"));
+        push_unique(home.join("target").join("release"));
+        push_unique(home.join("target").join("debug"));
+        push_unique(home.clone());
+    }
 
     let mut rt_lib = None;
     let mut ai_lib = None;
@@ -141,17 +168,27 @@ fn resolve_toolchain(
         }
     }
 
+    let build_hint = if static_musl {
+        "make runtime-musl` or `cargo build --release --target x86_64-unknown-linux-musl --manifest-path runtime/Cargo.toml"
+    } else {
+        "make` / `cargo build --release --manifest-path runtime/Cargo.toml"
+    };
+
     let rt_lib = rt_lib.ok_or_else(|| {
         format!(
-            "cannot find libbitmunk_rt.a under `{}` (searched lib/, runtime/target/, target/). Reinstall a Bitmunk release bundle, set BITMUNK_HOME, or run `make` / `cargo build --release --manifest-path runtime/Cargo.toml`",
-            home.display()
+            "cannot find libbitmunk_rt.a under `{}` (static_musl={}). Run `{}`",
+            home.display(),
+            static_musl,
+            build_hint
         )
     })?;
 
     if require_ai && ai_lib.is_none() {
         return Err(format!(
-            "program uses AI capabilities but libbitmunk_ai.a was not found under `{}`. Reinstall a Bitmunk release bundle, set BITMUNK_HOME, or run `make` / `cargo build --release --manifest-path runtime/Cargo.toml`",
-            home.display()
+            "program uses AI capabilities but libbitmunk_ai.a was not found under `{}` (static_musl={}). Run `{}`",
+            home.display(),
+            static_musl,
+            build_hint
         ));
     }
 
@@ -165,9 +202,17 @@ fn resolve_toolchain(
 
 /// Locate `include/bitmunk_rt.h`, `libbitmunk_rt.a`, and optional `libbitmunk_ai.a`.
 pub fn locate_toolchain(require_ai: bool) -> Result<ToolchainPaths, String> {
+    locate_toolchain_for_target(require_ai, false)
+}
+
+/// Locate runtime headers and static archives for host or `x86_64-unknown-linux-musl` static builds.
+pub fn locate_toolchain_for_target(
+    require_ai: bool,
+    static_musl: bool,
+) -> Result<ToolchainPaths, String> {
     let home = locate_bitmunk_home();
     let exe_candidates = current_exe_candidates();
-    resolve_toolchain(home, &exe_candidates, require_ai)
+    resolve_toolchain(home, &exe_candidates, require_ai, static_musl)
 }
 
 /// Resolve the logical project directory for either a directory path or a `.bm` file path.
@@ -294,7 +339,7 @@ mod tests {
         let home = resolve_bitmunk_home(None, std::slice::from_ref(&exe), None);
         assert_eq!(home, root);
 
-        let tc = resolve_toolchain(home, std::slice::from_ref(&exe), true).expect("toolchain");
+        let tc = resolve_toolchain(home, std::slice::from_ref(&exe), true, false).expect("toolchain");
         assert_eq!(tc.include_dir, root.join("include"));
         assert_eq!(tc.rt_lib, root.join("lib/libbitmunk_rt.a"));
         assert_eq!(tc.ai_lib, Some(root.join("lib/libbitmunk_ai.a")));
@@ -313,7 +358,7 @@ mod tests {
         let exe = flat.join("bitmunk");
         let home = resolve_bitmunk_home(None, std::slice::from_ref(&exe), None);
         assert_eq!(home, flat);
-        let tc = resolve_toolchain(home, std::slice::from_ref(&exe), false).expect("flat toolchain");
+        let tc = resolve_toolchain(home, std::slice::from_ref(&exe), false, false).expect("flat toolchain");
         assert_eq!(tc.rt_lib, flat.join("libbitmunk_rt.a"));
         assert_eq!(tc.ai_lib, None);
 

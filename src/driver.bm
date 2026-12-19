@@ -22,7 +22,7 @@ pub fn drv_usage() -> Int {
     println("bitmunk 0.1.0 (self-hosted)");
     println("usage: bitmunk <command> [path] [options]");
     println("commands: build, check, test, run, version, help");
-    println("options: -o <out>, --emit-c <path>, --test, --json");
+    println("options: -o <out>, --emit-c <path>, --test, --static, --docker, --json");
     0
 }
 
@@ -392,8 +392,37 @@ pub fn drv_build(opts: BuildOpts) -> Int {
     exit_code
 }
 
+@intent("Check whether CLI args request static musl or Docker container packaging")
+fn drv_wants_docker_or_static(args: List<Str>) -> Bool {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--docker" || args[i] == "--static" { return true; };
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Forward --docker or --static build requests to bitmunk-stage0 or acorn")
+fn drv_delegate_stage0(args: List<Str>) -> Int {
+    let mut exe_path = "";
+    if args.len() > 0 { exe_path = args[0]; };
+    let home = drv_find_home(exe_path);
+    let mut tool = home + "/bin/bitmunk-stage0";
+    if !fs.exists(tool) { tool = home + "/bin/acorn"; };
+    let mut fwd: List<Str> = [args[1]];
+    let mut i = 2;
+    while i < args.len() { fwd.push(args[i]); i = i + 1; }
+    let mut rc = 1;
+    match proc.run(tool, fwd) {
+        Ok(out) => { if out != "" { println(out); }; rc = 0; },
+        Err(e) => { eprintln(e); rc = 1; },
+    };
+    rc
+}
+
 @intent("Main driver entrypoint returning process exit code")
 pub fn drv_main(args: List<Str>) -> Int {
+    if drv_wants_docker_or_static(args) { return drv_delegate_stage0(args); };
     let opts = drv_parse_args(args);
     if opts.cmd == "help" || opts.cmd == "--help" || opts.cmd == "-h" {
         return drv_usage();
@@ -415,22 +444,16 @@ pub fn drv_main(args: List<Str>) -> Int {
 
 test "driver parses CLI commands and resolves toolchain paths" {
     let mut args: List<Str> = ["bin/bitmunk"];
-    args.push("build");
-    args.push(".");
-    args.push("-o");
-    args.push("/tmp/out");
-    args.push("--emit-c");
-    args.push("/tmp/out.c");
-    args.push("--test");
-    args.push("--json");
+    args.push("build"); args.push("."); args.push("-o"); args.push("/tmp/out");
+    args.push("--emit-c"); args.push("/tmp/out.c"); args.push("--test"); args.push("--json");
     let o = drv_parse_args(args);
-    assert_eq(o.cmd, "build");
-    assert_eq(o.exe_path, "bin/bitmunk");
-    assert_eq(o.input_path, ".");
-    assert_eq(o.out_path, "/tmp/out");
+    assert_eq(o.cmd, "build"); assert_eq(o.exe_path, "bin/bitmunk");
+    assert_eq(o.input_path, "."); assert_eq(o.out_path, "/tmp/out");
     assert_eq(o.emit_c_path, "/tmp/out.c");
-    assert(o.is_test, "test flag set");
-    assert(o.json, "json flag set");
+    assert(o.is_test, "test flag set"); assert(o.json, "json flag set");
+    assert(!drv_wants_docker_or_static(args), "plain build not docker");
+    let mut dargs: List<Str> = ["bin/bitmunk"]; dargs.push("build"); dargs.push("--docker");
+    assert(drv_wants_docker_or_static(dargs), "docker flag detected");
     assert_eq(drv_dirname("a/b/c.bm"), "a/b");
     assert_eq(drv_strip_slash("foo///"), "foo");
     assert_eq(drv_resolve_import("src", "pkg::foo"), "src/foo.bm");
@@ -438,33 +461,27 @@ test "driver parses CLI commands and resolves toolchain paths" {
     assert(drv_find_include_dir(home).contains("include"), "include dir resolved");
     assert(drv_find_rt_lib(home).contains("libbitmunk_rt.a"), "rt lib resolved");
     assert(drv_find_ai_lib(home).contains("libbitmunk_ai.a"), "ai lib resolved");
-    let mut ver_args: List<Str> = ["bin/bitmunk"];
-    ver_args.push("version");
+    let mut ver_args: List<Str> = ["bin/bitmunk"]; ver_args.push("version");
     assert_eq(drv_main(ver_args), 0);
-    let mut help_args: List<Str> = ["bin/bitmunk"];
-    help_args.push("help");
+    let mut help_args: List<Str> = ["bin/bitmunk"]; help_args.push("help");
     assert_eq(drv_main(help_args), 0);
 }
 
 test "driver handles missing inputs cleanly across commands" {
-    let mut chk_args: List<Str> = ["bin/bitmunk"];
-    chk_args.push("check");
-    chk_args.push("/tmp/nonexistent_bitmunk_file.bm");
-    chk_args.push("--json");
+    let mut chk_args: List<Str> = ["bin/bitmunk"]; chk_args.push("check");
+    chk_args.push("/tmp/nonexistent_bitmunk_file.bm"); chk_args.push("--json");
     assert_eq(drv_main(chk_args), 1);
-    let mut tst_args: List<Str> = ["bin/bitmunk"];
-    tst_args.push("test");
+    let mut tst_args: List<Str> = ["bin/bitmunk"]; tst_args.push("test");
     tst_args.push("/tmp/nonexistent_bitmunk_file.bm");
     assert_eq(drv_main(tst_args), 1);
-    let mut run_args: List<Str> = ["bin/bitmunk"];
-    run_args.push("run");
+    let mut run_args: List<Str> = ["bin/bitmunk"]; run_args.push("run");
     run_args.push("/tmp/nonexistent_bitmunk_file.bm");
     assert_eq(drv_main(run_args), 1);
-    let mut bad_build: List<Str> = ["bin/bitmunk"];
-    bad_build.push("build");
-    bad_build.push("/tmp/nonexistent_bitmunk_file.bm");
-    bad_build.push("-o");
-    bad_build.push("/tmp/nonexistent_out");
+    let mut bad_build: List<Str> = ["bin/bitmunk"]; bad_build.push("build");
+    bad_build.push("/tmp/nonexistent_bitmunk_file.bm"); bad_build.push("-o"); bad_build.push("/tmp/nonexistent_out");
     assert_eq(drv_main(bad_build), 1);
+    let mut bad_dock: List<Str> = ["/tmp/nonexistent_home/bin/bitmunk"]; bad_dock.push("build");
+    bad_dock.push("/tmp/nonexistent_bitmunk_file.bm"); bad_dock.push("--docker");
+    assert_eq(drv_delegate_stage0(bad_dock), 1);
     assert_eq(drv_exec_bin("/tmp/nonexistent_bitmunk_bin"), 1);
 }

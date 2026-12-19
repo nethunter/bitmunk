@@ -246,6 +246,7 @@ pub fn resolve_type_expr_shallow(
                 "Str" | "String" => CheckedType::Str,
                 "Bytes" => CheckedType::Bytes,
                 "StrBuf" => CheckedType::StrBuf,
+                "ByteBuf" => CheckedType::ByteBuf,
                 "Json" => CheckedType::Json,
                 "Interp" => CheckedType::Interp,
                 "List" if args.len() == 1 => CheckedType::List(Box::new(
@@ -470,11 +471,15 @@ pub fn lower_program(
         Box::new(CheckedType::Str),
         Box::new(CheckedType::Str),
     ));
+    bir.register_type(&CheckedType::Result(
+        Box::new(CheckedType::Bytes),
+        Box::new(CheckedType::Str),
+    ));
 
     // Register primitive JSON schemas.
     for prim in [
         "Int", "Float", "Decimal", "Bool", "Byte", "Char", "Unit", "Duration", "Instant", "Uuid",
-        "Str", "Bytes", "StrBuf", "Json",
+        "Str", "Bytes", "StrBuf", "ByteBuf", "Json",
     ] {
         bir.json_schemas
             .insert(prim.to_string(), stringify_schema(&primitive_json_schema(prim)));
@@ -663,7 +668,7 @@ fn type_to_json_schema(
         CheckedType::Duration => primitive_json_schema("Duration"),
         CheckedType::Instant => primitive_json_schema("Instant"),
         CheckedType::Uuid => primitive_json_schema("Uuid"),
-        CheckedType::Str | CheckedType::StrBuf | CheckedType::Bytes => {
+        CheckedType::Str | CheckedType::StrBuf | CheckedType::ByteBuf | CheckedType::Bytes => {
             primitive_json_schema("Str")
         }
         CheckedType::Json => primitive_json_schema("Json"),
