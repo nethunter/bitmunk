@@ -75,7 +75,7 @@ pub fn str_find(haystack: Str, needle: Str) -> Int {
     if nlen > hlen {
         return -1;
     }
-    let mut i = 0;
+    var i = 0;
     while i + nlen <= hlen {
         if haystack.slice(i, i + nlen) == needle {
             return i;
@@ -95,7 +95,7 @@ pub fn str_rfind(haystack: Str, needle: Str) -> Int {
     if nlen > hlen {
         return -1;
     }
-    let mut i = hlen - nlen;
+    var i = hlen - nlen;
     while i >= 0 {
         if haystack.slice(i, i + nlen) == needle {
             return i;
@@ -109,7 +109,7 @@ pub fn str_rfind(haystack: Str, needle: Str) -> Int {
 pub fn json_escape(raw: Str) -> Str {
     let sb = StrBuf.new();
     let n = raw.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         let ch = raw.slice(i, i + 1);
         if ch == "\"" {
@@ -134,23 +134,23 @@ pub fn json_escape(raw: Str) -> Str {
 pub fn parse_image_ref(raw: Str) -> Result<ImageRef, Str> {
     let trimmed = raw.trim();
     if trimmed == "" {
-        return Err("image reference cannot be empty");
+        return .Err("image reference cannot be empty");
     }
     let last_slash = str_rfind(trimmed, "/");
     let last_colon = str_rfind(trimmed, ":");
-    let mut name_part = trimmed;
-    let mut tag = "latest";
+    var name_part = trimmed;
+    var tag = "latest";
     if last_colon > last_slash {
         name_part = trimmed.slice(0, last_colon);
         tag = trimmed.slice(last_colon + 1, trimmed.len());
     }
     if name_part == "" || tag == "" {
-        return Err("invalid image reference: " + trimmed);
+        return .Err("invalid image reference: " + trimmed);
     }
 
     let first_slash = str_find(name_part, "/");
-    let mut registry = "registry-1.docker.io";
-    let mut repo = name_part;
+    var registry = "registry-1.docker.io";
+    var repo = name_part;
     if first_slash > 0 {
         let first_seg = name_part.slice(0, first_slash);
         if first_seg.contains(".") || first_seg.contains(":") || first_seg == "localhost" {
@@ -161,9 +161,9 @@ pub fn parse_image_ref(raw: Str) -> Result<ImageRef, Str> {
         repo = "library/" + name_part;
     }
     if repo == "" {
-        return Err("repository name cannot be empty in image reference: " + trimmed);
+        return .Err("repository name cannot be empty in image reference: " + trimmed);
     }
-    return Ok(ImageRef {
+    return .Ok(ImageRef {
         registry: registry,
         repository: repo,
         tag: tag,
@@ -196,7 +196,7 @@ pub fn default_dock_config() -> DockConfig {
 
 @intent("Extract final path component from a filesystem path")
 pub fn path_basename(path: Str) -> Str {
-    let mut p = path.trim();
+    var p = path.trim();
     while p.len() > 1 && p.ends_with("/") {
         p = p.slice(0, p.len() - 1);
     }
@@ -210,45 +210,45 @@ pub fn path_basename(path: Str) -> Str {
 test "parse_image_ref handles docker hub, custom registry, port, and default tag" {
     let r1 = parse_image_ref("hello");
     match r1 {
-        Ok(ir) => {
+        .Ok(ir) => {
             assert_eq(ir.registry, "registry-1.docker.io");
             assert_eq(ir.repository, "library/hello");
             assert_eq(ir.tag, "latest");
             assert_eq(ir.full, "hello:latest");
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }
 
     let r2 = parse_image_ref("localhost:5000/team/app:v2");
     match r2 {
-        Ok(ir) => {
+        .Ok(ir) => {
             assert_eq(ir.registry, "localhost:5000");
             assert_eq(ir.repository, "team/app");
             assert_eq(ir.tag, "v2");
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }
 
     let r3 = parse_image_ref("ghcr.io/nethunter/bitmunk");
     match r3 {
-        Ok(ir) => {
+        .Ok(ir) => {
             assert_eq(ir.registry, "ghcr.io");
             assert_eq(ir.repository, "nethunter/bitmunk");
             assert_eq(ir.tag, "latest");
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }
 
     let bad = parse_image_ref("");
     match bad {
-        Ok(_) => assert(false),
-        Err(msg) => assert(msg.contains("empty")),
+        .Ok(_) => assert(false),
+        .Err(msg) => assert(msg.contains("empty")),
     }
 }
 

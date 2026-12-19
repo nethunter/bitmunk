@@ -7,78 +7,68 @@ import templates
 
 @intent("Look up a lockfile entry index by dependency name, or -1 if missing")
 pub fn ac_find_lock_idx(entries: List<AcornLockEntry>, dep_name: Str) -> Int {
-    let mut i = 1;
+    var i = 1;
     while i < entries.len() {
-        if entries[i].name == dep_name { return i; };
+        if entries[i].name == dep_name { return i; }
         i = i + 1;
     }
-    -1
+    return -1;
 }
 
 @intent("Load and parse acorn.lock.json from proj_dir if present")
 pub fn ac_read_lock(proj_dir: Str) -> List<AcornLockEntry> {
     let lock_path = proj_dir + "/acorn.lock.json";
-    if !fs.exists(lock_path) { return [manifest_seed_lock()]; };
-    let mut raw = "";
+    if !fs.exists(lock_path) { return [manifest_seed_lock()]; }
+    var raw = "";
     match fs.read_to_str(lock_path) {
-        Ok(s) => { raw = s; },
-        Err(e) => { let _d = e.len(); raw = ""; },
+        .Ok(s) => { raw = s; },
+        .Err(e) => { let _d = e.len(); raw = ""; },
     }
-    if raw == "" { return [manifest_seed_lock()]; };
-    manifest_parse_lock_json(raw)
+    if raw == "" { return [manifest_seed_lock()]; }
+    return manifest_parse_lock_json(raw);
 }
 
 @intent("Write text to a file returning empty string on success or error message")
 fn ac_write_text(path: Str, content: Str) -> Str {
-    match fs.write_str(path, content) {
-        Ok(_) => "",
-        Err(e) => e,
-    }
+    return match fs.write_str(path, content) { .Ok(_) => "", .Err(e) => e };
 }
 
 @intent("Resolve a dependency directory from path, lockfile source, or content-addressable store")
 pub fn ac_resolve_dep_root(proj_dir: Str, dep: AcornDep, lock: List<AcornLockEntry>) -> Str {
-    if dep.path != "" { return manifest_resolve_dep_dir(proj_dir, dep.path); };
+    if dep.path != "" { return manifest_resolve_dep_dir(proj_dir, dep.path); }
     let lidx = ac_find_lock_idx(lock, dep.name);
-    if lidx < 1 { return ""; };
+    if lidx < 1 { return ""; }
     let e = lock[lidx];
     if e.source != "" && !e.source.starts_with("registry:") && !e.source.starts_with("http") && !e.source.starts_with("store:") {
         return manifest_resolve_dep_dir(proj_dir, e.source);
     }
-    if e.merkle_sha256 != "" { return store_pkg_dir(e.merkle_sha256); };
-    ""
+    if e.merkle_sha256 != "" { return store_pkg_dir(e.merkle_sha256); }
+    return "";
 }
 
 @intent("Build sorted lockfile entries from a manifest preserving store entries")
 fn ac_build_lock(proj_dir: Str, m: AcornManifest, existing: List<AcornLockEntry>) -> List<AcornLockEntry> {
-    let mut out: List<AcornLockEntry> = [manifest_seed_lock()];
+    var out: List<AcornLockEntry> = [manifest_seed_lock()];
     let deps = man_sort_deps(m.deps);
-    let mut i = 1;
+    var i = 1;
     while i < deps.len() {
-        let d = deps[i];
-        let caps = man_sort_dedup_strs(d.allow_uses);
-        let mut src = d.path;
-        let mut sha = "";
-        let mut ver = d.version;
+        let d = deps[i]; let caps = man_sort_dedup_strs(d.allow_uses);
+        var src = d.path; var sha = ""; var ver = d.version;
         if d.path != "" {
             let resolved = manifest_resolve_dep_dir(proj_dir, d.path);
             if fs.is_dir(resolved) { sha = manifest_dir_merkle_sha256(resolved); }
-            else { sha = crypto.sha256_hex("missing"); };
+            else { sha = crypto.sha256_hex("missing"); }
         } else {
             let lidx = ac_find_lock_idx(existing, d.name);
             if lidx >= 1 {
-                src = existing[lidx].source;
-                sha = existing[lidx].merkle_sha256;
-                if ver == "" { ver = existing[lidx].version; };
-            } else {
-                src = d.git;
-                sha = crypto.sha256_hex(d.git);
-            }
+                src = existing[lidx].source; sha = existing[lidx].merkle_sha256;
+                if ver == "" { ver = existing[lidx].version; }
+            } else { src = d.git; sha = crypto.sha256_hex(d.git); }
         }
         out.push(AcornLockEntry { name: d.name, version: ver, source: src, merkle_sha256: sha, allow_uses: caps });
         i = i + 1;
     }
-    out
+    return out;
 }
 
 @intent("Add or update a dependency in acorn.bm, optionally importing it into the local store")
@@ -87,7 +77,7 @@ pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_st
         ac_emit_err("E_INVALID_ARGS", "missing dependency name for `acorn add`", proj_dir, json);
         return 1;
     }
-    let mut m = manifest_load(proj_dir);
+    var m = manifest_load(proj_dir);
     let bm_path = proj_dir + "/acorn.bm";
     if !m.found {
         ac_emit_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", bm_path, json);
@@ -102,61 +92,41 @@ pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_st
         ac_emit_err("E_DEP_NOT_FOUND", "dependency `" + dep_name + "` path `" + resolved + "` does not exist", bm_path, json);
         return 1;
     }
-    let mut raw_caps: List<Str> = [""];
-    let mut ci = 1;
+    var raw_caps: List<Str> = [""]; var ci = 1;
     while ci < allow_uses.len() {
-        if allow_uses[ci] != "" { raw_caps = man_split_csv(allow_uses[ci], raw_caps); };
+        if allow_uses[ci] != "" { raw_caps = man_split_csv(allow_uses[ci], raw_caps); }
         ci = ci + 1;
     }
     let caps = man_sort_dedup_strs(raw_caps);
-    let mut ver = dep_ver;
-    if ver == "" {
-        let dm = manifest_load(resolved);
-        if dm.found { ver = dm.version; };
-    }
-    let mut sha = manifest_dir_merkle_sha256(resolved);
-    let mut lock_src = dep_path;
-    let mut man_path_field = dep_path;
+    var ver = dep_ver;
+    if ver == "" { let dm = manifest_load(resolved); if dm.found { ver = dm.version; } }
+    var sha = manifest_dir_merkle_sha256(resolved);
+    var lock_src = dep_path; var man_path_field = dep_path;
     if use_store {
         match store_import_dir(resolved) {
-            Ok(imported_sha) => {
-                sha = imported_sha;
-                lock_src = "store:" + imported_sha;
-                man_path_field = "";
-            },
-            Err(e) => {
-                ac_emit_err("E_STORE_ERROR", e, resolved, json);
-                return 1;
-            },
+            .Ok(imported_sha) => { sha = imported_sha; lock_src = "store:" + imported_sha; man_path_field = ""; },
+            .Err(e) => { ac_emit_err("E_STORE_ERROR", e, resolved, json); return 1; },
         }
     }
-    let mut next_deps: List<AcornDep> = [manifest_seed_dep()];
-    let mut di = 1;
-    while di < m.deps.len() {
-        if m.deps[di].name != dep_name { next_deps.push(m.deps[di]); };
-        di = di + 1;
-    }
+    var next_deps: List<AcornDep> = [manifest_seed_dep()]; var di = 1;
+    while di < m.deps.len() { if m.deps[di].name != dep_name { next_deps.push(m.deps[di]); } di = di + 1; }
     next_deps.push(AcornDep { name: dep_name, version: ver, path: man_path_field, git: "", allow_uses: caps });
     m.deps = man_sort_deps(next_deps);
     let we1 = ac_write_text(bm_path, manifest_format_bm(m));
-    if we1 != "" { ac_emit_err("E_IO_ERROR", we1, bm_path, json); return 1; };
+    if we1 != "" { ac_emit_err("E_IO_ERROR", we1, bm_path, json); return 1; }
     let old_lock = ac_read_lock(proj_dir);
-    let mut next_lock: List<AcornLockEntry> = [manifest_seed_lock()];
-    let mut li = 1;
-    while li < old_lock.len() {
-        if old_lock[li].name != dep_name { next_lock.push(old_lock[li]); };
-        li = li + 1;
-    }
+    var next_lock: List<AcornLockEntry> = [manifest_seed_lock()]; var li = 1;
+    while li < old_lock.len() { if old_lock[li].name != dep_name { next_lock.push(old_lock[li]); } li = li + 1; }
     next_lock.push(AcornLockEntry { name: dep_name, version: ver, source: lock_src, merkle_sha256: sha, allow_uses: caps });
     let lock_path = proj_dir + "/acorn.lock.json";
     let we2 = ac_write_text(lock_path, manifest_format_lock_json(next_lock));
-    if we2 != "" { ac_emit_err("E_LOCKFILE_ERROR", we2, lock_path, json); return 1; };
+    if we2 != "" { ac_emit_err("E_LOCKFILE_ERROR", we2, lock_path, json); return 1; }
     if json {
         println("{\"ok\":true,\"name\":\"" + man_escape_str(dep_name) + "\",\"version\":\"" + man_escape_str(ver) + "\",\"source\":\"" + man_escape_str(lock_src) + "\",\"stored\":" + Str.from_bool(use_store) + ",\"allow_uses\":" + ac_json_str_array(caps) + ",\"sha256_merkle\":\"" + man_escape_str(sha) + "\"}");
     } else {
         println("added dep `" + dep_name + "` (" + lock_src + ") sha256=" + sha + " allow_uses=[" + man_join_strs(caps, ", ") + "]");
-    };
-    0
+    }
+    return 0;
 }
 
 @intent("Verify or populate local store and lockfile for all dependencies in acorn.bm")
@@ -167,8 +137,7 @@ pub fn cmd_install(proj_dir: Str, json: Bool) -> Int {
         return 1;
     }
     let existing = ac_read_lock(proj_dir);
-    let mut missing = 0;
-    let mut i = 1;
+    var missing = 0; var i = 1;
     while i < m.deps.len() {
         let d = m.deps[i];
         let dir = ac_resolve_dep_root(proj_dir, d, existing);
@@ -182,18 +151,18 @@ pub fn cmd_install(proj_dir: Str, json: Bool) -> Int {
                 if actual != existing[lidx].merkle_sha256 {
                     missing = missing + 1;
                     ac_emit_err("E_LOCKFILE_MISMATCH", "dependency `" + d.name + "` hash mismatch; run `acorn lock`", proj_dir + "/acorn.lock.json", json);
-                };
-            };
-        };
+                }
+            }
+        }
         i = i + 1;
     }
-    if missing > 0 { return 1; };
+    if missing > 0 { return 1; }
     if json {
         println("{\"ok\":true,\"installed\":" + Str.from_int(m.deps.len() - 1) + ",\"store\":\"" + man_escape_str(store_root()) + "\"}");
     } else {
         println("installed: " + Str.from_int(m.deps.len() - 1) + " dependency(ies) verified");
-    };
-    0
+    }
+    return 0;
 }
 
 @intent("Recompute and write deterministic acorn.lock.json for all manifest dependencies")
@@ -208,68 +177,62 @@ pub fn cmd_lock(proj_dir: Str, json: Bool) -> Int {
     let lock_text = manifest_format_lock_json(entries);
     let lock_path = proj_dir + "/acorn.lock.json";
     let we = ac_write_text(lock_path, lock_text);
-    if we != "" { ac_emit_err("E_LOCKFILE_ERROR", we, lock_path, json); return 1; };
+    if we != "" { ac_emit_err("E_LOCKFILE_ERROR", we, lock_path, json); return 1; }
     if json { println(lock_text.trim()); }
-    else { println("locked " + Str.from_int(entries.len() - 1) + " dependency(ies) in " + lock_path); };
-    0
+    else { println("locked " + Str.from_int(entries.len() - 1) + " dependency(ies) in " + lock_path); }
+    return 0;
 }
 
 @intent("Format dependency tree recursively as JSON array")
 fn ac_tree_json(pkg_dir: Str, deps: List<AcornDep>, lock: List<AcornLockEntry>, visited: List<Str>) -> Str {
     let sb = StrBuf.new();
-    sb.push("[");
-    let mut i = 1;
+    sb.push("["); var i = 1;
     while i < deps.len() {
-        if i > 1 { sb.push(","); };
-        let d = deps[i];
-        let lidx = ac_find_lock_idx(lock, d.name);
-        let mut sha = if lidx >= 1 { lock[lidx].merkle_sha256 } else { "" };
-        let mut ver = d.version;
-        let mut sub_json = "[]";
+        if i > 1 { sb.push(","); }
+        let d = deps[i]; let lidx = ac_find_lock_idx(lock, d.name);
+        var sha = if lidx >= 1 { lock[lidx].merkle_sha256 } else { "" };
+        var ver = d.version; var sub_json = "[]";
         let resolved = ac_resolve_dep_root(pkg_dir, d, lock);
         if resolved != "" && fs.is_dir(resolved) {
-            if sha == "" { sha = manifest_dir_merkle_sha256(resolved); };
+            if sha == "" { sha = manifest_dir_merkle_sha256(resolved); }
             if !man_str_list_has(visited, d.name) {
                 let sub_m = manifest_load(resolved);
                 if sub_m.found {
-                    if ver == "" { ver = sub_m.version; };
-                    let mut next_vis = man_copy_str_list(visited);
+                    if ver == "" { ver = sub_m.version; }
+                    var next_vis = man_copy_str_list(visited);
                     next_vis.push(d.name);
                     sub_json = ac_tree_json(resolved, sub_m.deps, ac_read_lock(resolved), next_vis);
-                };
-            };
+                }
+            }
         }
         let caps = man_sort_dedup_strs(d.allow_uses);
         sb.push("{\"name\":\"" + man_escape_str(d.name) + "\"");
-        if ver != "" { sb.push(",\"version\":\"" + man_escape_str(ver) + "\""); };
-        if d.path != "" { sb.push(",\"path\":\"" + man_escape_str(d.path) + "\""); };
-        if sha != "" { sb.push(",\"sha256_merkle\":\"" + man_escape_str(sha) + "\""); };
+        if ver != "" { sb.push(",\"version\":\"" + man_escape_str(ver) + "\""); }
+        if d.path != "" { sb.push(",\"path\":\"" + man_escape_str(d.path) + "\""); }
+        if sha != "" { sb.push(",\"sha256_merkle\":\"" + man_escape_str(sha) + "\""); }
         sb.push(",\"allow_uses\":" + ac_json_str_array(caps) + ",\"deps\":" + sub_json + "}");
         i = i + 1;
     }
     sb.push("]");
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Print dependency tree recursively using UTF-8 box-drawing glyphs")
 fn ac_tree_print(pkg_dir: Str, deps: List<AcornDep>, lock: List<AcornLockEntry>, visited: List<Str>, prefix: Str) {
-    let mut i = 1;
+    var i = 1;
     while i < deps.len() {
-        let d = deps[i];
-        let is_last = i + 1 == deps.len();
+        let d = deps[i]; let is_last = i + 1 == deps.len();
         let branch = if is_last { "└── " } else { "├── " };
         let lidx = ac_find_lock_idx(lock, d.name);
-        let mut sha = if lidx >= 1 { lock[lidx].merkle_sha256 } else { "" };
-        let mut ver = "";
-        let mut has_sub = false;
-        let mut sub_m = manifest_default("");
+        var sha = if lidx >= 1 { lock[lidx].merkle_sha256 } else { "" };
+        var ver = ""; var has_sub = false; var sub_m = manifest_default("");
         let sub_dir = ac_resolve_dep_root(pkg_dir, d, lock);
         if sub_dir != "" && fs.is_dir(sub_dir) {
-            if sha == "" { sha = manifest_dir_merkle_sha256(sub_dir); };
+            if sha == "" { sha = manifest_dir_merkle_sha256(sub_dir); }
             if !man_str_list_has(visited, d.name) {
                 sub_m = manifest_load(sub_dir);
-                if sub_m.found { ver = " v" + sub_m.version; has_sub = true; };
-            };
+                if sub_m.found { ver = " v" + sub_m.version; has_sub = true; }
+            }
         }
         let short_sha = if sha == "" { "unlocked" } else if sha.len() > 12 { sha.slice(0, 12) } else { sha };
         let caps = man_sort_dedup_strs(d.allow_uses);
@@ -277,7 +240,7 @@ fn ac_tree_print(pkg_dir: Str, deps: List<AcornDep>, lock: List<AcornLockEntry>,
         println(prefix + branch + d.name + ver + " (sha256:" + short_sha + ", allow_uses:[" + caps_txt + "])");
         if has_sub {
             let child_pfx = if is_last { prefix + "    " } else { prefix + "│   " };
-            let mut next_vis = man_copy_str_list(visited);
+            var next_vis = man_copy_str_list(visited);
             next_vis.push(d.name);
             ac_tree_print(sub_dir, sub_m.deps, ac_read_lock(sub_dir), next_vis, child_pfx);
         }
@@ -293,48 +256,41 @@ pub fn cmd_tree(proj_dir: Str, json: Bool) -> Int {
         return 1;
     }
     let lock = ac_read_lock(proj_dir);
-    let mut visited: List<Str> = [""];
+    var visited: List<Str> = [""];
     visited.push(m.name);
     if json {
         println("{\"name\":\"" + man_escape_str(m.name) + "\",\"version\":\"" + man_escape_str(m.version) + "\",\"deps\":" + ac_tree_json(proj_dir, m.deps, lock, visited) + "}");
     } else {
         println(m.name + " v" + m.version);
         ac_tree_print(proj_dir, m.deps, lock, visited, "");
-    };
-    0
+    }
+    return 0;
 }
 
 @intent("Verify lockfile hashes and delegate capability audit to bitmunk verify")
 pub fn cmd_verify(exe_path: Str, proj_dir: Str, json: Bool) -> Int {
-    let mut fwd: List<Str> = ["verify", proj_dir];
-    if json { fwd.push("--json"); };
-    cmd_delegate_bitmunk(exe_path, fwd)
+    var fwd: List<Str> = ["verify", proj_dir];
+    if json { fwd.push("--json"); }
+    return cmd_delegate_bitmunk(exe_path, fwd);
 }
 
 @intent("Delegate compilation, test, run, verify, deadcode, and map commands to bitmunk")
 pub fn cmd_delegate_bitmunk(exe_path: Str, fwd_args: List<Str>) -> Int {
     let bm = resolve_bitmunk_bin(exe_path);
-    match proc.exec_inherit(bm, fwd_args) {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln("error[E_BITMUNK_EXEC]: failed to run `" + bm + "`: " + e);
-            1
-        },
-    }
+    return match proc.exec_inherit(bm, fwd_args) {
+        .Ok(code) => code,
+        .Err(e) => { eprintln("error[E_BITMUNK_EXEC]: failed to run `" + bm + "`: " + e); yield 1; },
+    };
 }
 
 test "commands add store-backed deps install lock tree and handle missing registry" {
     let root = "/tmp/acorn_cmds_unit_test";
-    let lib_dir = root + "/kit_lib";
-    let app_dir = root + "/app_pkg";
-    let _ = fs.remove_file(app_dir + "/acorn.bm");
-    let _ = fs.remove_file(app_dir + "/acorn.lock.json");
-    let _ = fs.remove_file(lib_dir + "/acorn.bm");
-    let _ = fs.remove_file(lib_dir + "/acorn.lock.json");
+    let lib_dir = root + "/kit_lib"; let app_dir = root + "/app_pkg";
+    let _ = fs.remove_file(app_dir + "/acorn.bm"); let _ = fs.remove_file(app_dir + "/acorn.lock.json");
+    let _ = fs.remove_file(lib_dir + "/acorn.bm"); let _ = fs.remove_file(lib_dir + "/acorn.lock.json");
     assert_eq(scaffold_package(lib_dir, "lib", true, true, true), 0);
     assert_eq(scaffold_package(app_dir, "cli", false, true, true), 0);
-    let mut caps: List<Str> = [""];
-    caps.push("crypto");
+    var caps: List<Str> = [""]; caps.push("crypto");
     assert_eq(cmd_add(app_dir, "kit_lib", "../kit_lib", "", false, caps, true), 0);
     assert_eq(cmd_lock(app_dir, true), 0);
     assert_eq(cmd_install(app_dir, true), 0);
@@ -349,6 +305,6 @@ test "commands add store-backed deps install lock tree and handle missing regist
     assert_eq(cmd_add(app_dir, "remote_pkg", "", "", false, [""], true), 1);
     assert_eq(cmd_verify("/nonexistent/acorn", app_dir, true), 0);
     assert_eq(cmd_verify("/nonexistent/acorn", root + "/missing_app", true), 1);
-    let mut bad_args: List<Str> = ["--version"];
+    let bad_args: List<Str> = ["--version"];
     let _ = cmd_delegate_bitmunk("/nonexistent/acorn", bad_args);
 }

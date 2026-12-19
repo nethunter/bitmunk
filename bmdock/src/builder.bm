@@ -34,10 +34,10 @@ pub fn parse_provenance_json(map_json: Str) -> Provenance {
         "secret.expose",
     ];
     let sb = StrBuf.new();
-    let mut first = true;
-    let mut uses_ai = false;
-    let mut uses_proc = false;
-    let mut i = 0;
+    var first = true;
+    var uses_ai = false;
+    var uses_proc = false;
+    var i = 0;
     while i < known.len() {
         let cap = known[i];
         let token = "\"" + cap + "\"";
@@ -70,12 +70,12 @@ pub fn resolve_bitmunk_bin(override_bin: Str) -> Str {
         return override_bin;
     }
     match env.get("BITMUNK_BIN") {
-        Some(v) => {
+        .Some(v) => {
             if v != "" {
                 return v;
             }
         },
-        None => {},
+        .None => {},
     }
     return "bitmunk";
 }
@@ -89,7 +89,7 @@ pub fn infer_app_name(cfg: DockConfig) -> Str {
     if fs.exists(manifest_path) {
         let read_res = fs.read_to_str(manifest_path);
         match read_res {
-            Ok(src) => {
+            .Ok(src) => {
                 let idx = str_find(src, "name:");
                 if idx >= 0 {
                     let tail = src.slice(idx + 5, src.len());
@@ -103,7 +103,7 @@ pub fn infer_app_name(cfg: DockConfig) -> Str {
                     }
                 }
             },
-            Err(e) => {
+            .Err(e) => {
                 let _ignored = e.len();
             },
         }
@@ -183,7 +183,7 @@ fn resolve_provenance(cfg: DockConfig, bm_bin: Str) -> Result<Provenance, Str> {
             || cfg.capabilities.starts_with("proc,")
             || cfg.capabilities.ends_with(",proc")
             || cfg.capabilities.contains(",proc,");
-        return Ok(Provenance {
+        return .Ok(Provenance {
             merkle_root: cfg.merkle_root,
             capabilities: cfg.capabilities,
             uses_ai: cfg.uses_ai,
@@ -192,7 +192,7 @@ fn resolve_provenance(cfg: DockConfig, bm_bin: Str) -> Result<Provenance, Str> {
     }
     let map_args: List<Str> = ["map", cfg.project_path, "--json"];
     let map_out = proc.run_checked(bm_bin, map_args)?;
-    return Ok(parse_provenance_json(map_out));
+    return .Ok(parse_provenance_json(map_out));
 }
 
 @intent("Compile a Bitmunk project statically and package it as a scratch OCI container")
@@ -204,10 +204,10 @@ pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
 
     let prov = resolve_provenance(cfg, bm_bin)?;
     if prov.uses_proc && !cfg.allow_proc {
-        return Err("target uses capability `proc`, which requires external binaries absent in `scratch`; pass --allow-proc to override");
+        return .Err("target uses capability `proc`, which requires external binaries absent in `scratch`; pass --allow-proc to override");
     }
 
-    let mut bin_path = cfg.binary_path;
+    var bin_path = cfg.binary_path;
     if bin_path == "" {
         bin_path = cfg.project_path + "/target/.bmdock/" + app_name + ".static";
         let build_args: List<Str> = [
@@ -224,7 +224,7 @@ pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
 
     let elf_bytes = fs.read_bytes(bin_path)?;
     if elf_bytes.len() < 4 || elf_bytes.byte_at(0) != 127 || elf_bytes.slice(1, 4).to_str() != "ELF" {
-        return Err("compiled output is not a valid Linux ELF binary: " + bin_path);
+        return .Err("compiled output is not a valid Linux ELF binary: " + bin_path);
     }
 
     let bundle = build_oci_bundle(app_name, elf_bytes, img_ref, cfg.user, cfg.exposed_port, prov);
@@ -239,25 +239,25 @@ pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
         write_oci_layout(cfg.oci_layout, bundle)?;
     }
 
-    let mut loaded = false;
+    var loaded = false;
     if cfg.do_load {
         let load_args: List<Str> = ["load", "-i", out_tar];
         let _load_out = proc.run_checked("docker", load_args)?;
         loaded = true;
     }
 
-    let mut pushed_ref = "";
+    var pushed_ref = "";
     if cfg.do_push {
-        let mut raw_tok = "";
+        var raw_tok = "";
         match env.get("BMDOCK_TOKEN") {
-            Some(v) => { raw_tok = v; },
-            None => {},
+            .Some(v) => { raw_tok = v; },
+            .None => {},
         }
         let secret_tok: Secret<Str> = Secret.new(raw_tok);
         pushed_ref = push_oci_bundle(img_ref, bundle, cfg.insecure_http, secret_tok)?;
     }
 
-    return Ok(format_build_summary(
+    return .Ok(format_build_summary(
         img_ref,
         app_name,
         out_tar,
@@ -284,7 +284,7 @@ test "resolve_bitmunk_bin, infer_app_name, format_build_summary, and error paths
     assert_eq(resolve_bitmunk_bin("/custom/bitmunk"), "/custom/bitmunk");
     let def_bin = resolve_bitmunk_bin("");
     assert(def_bin.len() > 0);
-    let mut cfg = default_dock_config();
+    var cfg = default_dock_config();
     cfg.project_path = "/tmp/my_service";
     assert_eq(infer_app_name(cfg), "my_service");
     cfg.app_name = "override_bin";
@@ -298,7 +298,7 @@ test "resolve_bitmunk_bin, infer_app_name, format_build_summary, and error paths
     };
     let r = parse_image_ref("demo:v1");
     match r {
-        Ok(ir) => {
+        .Ok(ir) => {
             let b = build_oci_bundle("demo", Bytes.from_str("ELF"), ir, "65532:65532", "", prov);
             let txt = format_build_summary(ir, "demo", "demo.tar", b, prov, true, "", false);
             assert(txt.contains("built scratch container: demo:v1"));
@@ -308,34 +308,34 @@ test "resolve_bitmunk_bin, infer_app_name, format_build_summary, and error paths
             assert(js.contains("\"builder\":\"bmdock\""));
             assert(js.contains("\"base\":\"scratch\""));
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }
 
-    let mut pre_cfg = default_dock_config();
+    var pre_cfg = default_dock_config();
     pre_cfg.binary_path = "/tmp/nonexistent_elf";
     pre_cfg.merkle_root = "abc999";
     pre_cfg.capabilities = "io,proc";
     pre_cfg.uses_ai = true;
     let pre_res = resolve_provenance(pre_cfg, "bitmunk");
     match pre_res {
-        Ok(pp) => {
+        .Ok(pp) => {
             assert_eq(pp.merkle_root, "abc999");
             assert(pp.uses_ai);
             assert(pp.uses_proc);
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }
 
-    let mut bad_cfg = default_dock_config();
+    var bad_cfg = default_dock_config();
     bad_cfg.bitmunk_bin = "/nonexistent/bitmunk_missing";
     bad_cfg.project_path = "/nonexistent/proj";
     let err_res = run_bmdock_build(bad_cfg);
     match err_res {
-        Ok(_) => assert(false),
-        Err(msg) => assert(msg.len() > 0),
+        .Ok(_) => assert(false),
+        .Err(msg) => assert(msg.len() > 0),
     }
 }

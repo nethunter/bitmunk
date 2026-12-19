@@ -1,4 +1,4 @@
-module bitmunk::main uses { env, io, fs, proc }
+module bitmunk.main uses { env, io, fs, proc }
 
 import token
 import lexer
@@ -10,6 +10,7 @@ import parser_items
 import manifest_scan
 import manifest
 import sema_types
+import sema_flow
 import sema_arch
 import sema
 import emit_c_types
@@ -33,13 +34,13 @@ pub fn main() -> Int {
     if args.len() <= 1 {
         return drv_usage();
     }
-    drv_main(args)
+    return drv_main(args);
 }
 
 test "main module wires compiler pipeline end to end" {
-    let pr = parse_source("module s uses {}\npub fn sq(n: Int) -> Int { n * n }\ntest \"sq\" { assert_eq(sq(4), 16); }", "s.bm");
+    let pr = parse_source("module s uses {}\npub fn sq(n: Int) -> Int { return n * n; }\ntest \"sq\" { assert_eq(sq(4), 16); }", "s.bm");
     assert(pr.ok, "parse ok");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(pr.mod_val);
     let sr = sema_check_modules(mods, 500, 100);
     assert(sr.ok, "sema ok");

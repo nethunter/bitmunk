@@ -1,4 +1,4 @@
-module bitmunk::parser_core uses {}
+module bitmunk.parser_core uses {}
 
 import token
 import ast
@@ -55,216 +55,165 @@ pub struct PStmtsRes {
 
 @intent("Create a new parser starting at index 1 past the sentinel EOF token")
 pub fn p_new(tokens: List<Token>) -> Parser {
-    Parser {
+    return Parser {
         tokens: tokens, pos: 1, count: tokens.len(),
         ok: true, err_code: "", err_msg: "", err_line: 0, err_col: 0,
-    }
+    };
 }
 
 @intent("Peek the current token or EOF if past end")
 pub fn p_peek(p: Parser) -> Token {
-    if p.pos >= p.count {
-        return tok_eof(0, 0);
-    }
-    p.tokens[p.pos]
+    if p.pos >= p.count { return tok_eof(0, 0); }
+    return p.tokens[p.pos];
 }
 
 @intent("Peek a token at relative offset from current position")
 pub fn p_peek_at(p: Parser, off: Int) -> Token {
     let idx = p.pos + off;
-    if idx < 1 || idx >= p.count {
-        return tok_eof(0, 0);
-    }
-    p.tokens[idx]
+    if idx < 1 || idx >= p.count { return tok_eof(0, 0); }
+    return p.tokens[idx];
 }
 
 @intent("Return true if parser has reached EOF or recorded an error")
 pub fn p_done(p: Parser) -> Bool {
-    !p.ok || p_peek(p).kind == TokKind::Eof
+    return !p.ok || p_peek(p).kind == .Eof;
+}
+
+@intent("Record a parse error with an explicit diagnostic code if no earlier error is stored")
+pub fn p_fail_code(p: Parser, code: Str, msg: Str) -> Parser {
+    if !p.ok { return p; }
+    let t = p_peek(p);
+    return Parser {
+        tokens: p.tokens, pos: p.pos, count: p.count,
+        ok: false, err_code: code, err_msg: msg, err_line: t.line, err_col: t.col,
+    };
 }
 
 @intent("Record a parse error if no earlier error is stored")
 pub fn p_fail(p: Parser, msg: Str) -> Parser {
-    if !p.ok {
-        return p;
-    }
-    let t = p_peek(p);
-    Parser {
-        tokens: p.tokens, pos: p.pos, count: p.count,
-        ok: false, err_code: "E_PARSE_ERROR", err_msg: msg, err_line: t.line, err_col: t.col,
-    }
+    return p_fail_code(p, "E_PARSE_ERROR", msg);
 }
 
 @intent("Advance parser position by one token")
 pub fn p_bump(p: Parser) -> Parser {
-    if p.pos >= p.count {
-        return p;
-    }
-    Parser {
+    if p.pos >= p.count { return p; }
+    return Parser {
         tokens: p.tokens, pos: p.pos + 1, count: p.count,
         ok: p.ok, err_code: p.err_code, err_msg: p.err_msg, err_line: p.err_line, err_col: p.err_col,
-    }
+    };
 }
 
 @intent("Check if current token matches kind without consuming")
 pub fn p_at(p: Parser, kind: TokKind) -> Bool {
-    tok_is(p_peek(p), kind)
+    return tok_is(p_peek(p), kind);
 }
 
 @intent("Consume current token if it matches kind, returning updated parser")
 pub fn p_eat(p: Parser, kind: TokKind) -> Parser {
-    if p_at(p, kind) {
-        return p_bump(p);
-    }
-    p
+    if p_at(p, kind) { return p_bump(p); }
+    return p;
 }
 
 @intent("Require current token to match kind, advancing or setting parse error")
 pub fn p_expect(p: Parser, kind: TokKind, label: Str) -> Parser {
-    if !p.ok {
-        return p;
-    }
-    if p_at(p, kind) {
-        return p_bump(p);
-    }
+    if !p.ok { return p; }
+    if p_at(p, kind) { return p_bump(p); }
     let got = tok_kind_name(p_peek(p).kind);
-    p_fail(p, "expected " + label + ", found " + got)
+    return p_fail(p, "expected " + label + ", found " + got);
 }
 
 @intent("Consume an identifier or contextual keyword token and return its lexeme")
 pub fn p_expect_name(p: Parser, label: Str) -> PStrRes {
-    if !p.ok {
-        return PStrRes { p: p, val: "" };
-    }
+    if !p.ok { return PStrRes { p: p, val: "" }; }
     let t = p_peek(p);
-    if t.kind == TokKind::Ident || t.kind == TokKind::KwSelf || t.kind == TokKind::KwWith {
+    if t.kind == .Ident || t.kind == .KwSelf || t.kind == .KwWith {
         return PStrRes { p: p_bump(p), val: t.lexeme };
     }
-    if t.kind == TokKind::KwType || t.kind == TokKind::KwMock || t.kind == TokKind::KwLimit || t.kind == TokKind::KwTimeout || t.kind == TokKind::KwDecide || t.kind == TokKind::KwAnswer {
+    if t.kind == .KwType || t.kind == .KwMock || t.kind == .KwLimit || t.kind == .KwTimeout || t.kind == .KwDecide || t.kind == .KwAnswer {
         return PStrRes { p: p_bump(p), val: t.lexeme };
     }
-    PStrRes { p: p_fail(p, "expected " + label + ", found " + tok_kind_name(t.kind)), val: "" }
+    return PStrRes { p: p_fail(p, "expected " + label + ", found " + tok_kind_name(t.kind)), val: "" };
 }
 
 @intent("Parse zero or more @attr or @attr(...) annotations and extract desc, live_ai, allow_untested")
 pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
-    let mut p = p_in;
-    let mut desc = "";
-    let mut is_live_ai = false;
-    let mut allow_untested = false;
-    while p.ok && p_at(p, TokKind::At) {
+    var p = p_in;
+    var desc = "";
+    var is_live_ai = false;
+    var allow_untested = false;
+    while p.ok && p_at(p, .At) {
         p = p_bump(p);
         let nr = p_expect_name(p, "attribute name");
         p = nr.p;
-        if nr.val == "live_ai" { is_live_ai = true; };
-        if nr.val == "allow_untested" { allow_untested = true; };
-        if p_at(p, TokKind::LParen) {
+        if nr.val == "live_ai" { is_live_ai = true; }
+        if nr.val == "allow_untested" { allow_untested = true; }
+        if p_at(p, .LParen) {
             p = p_bump(p);
-            let mut depth = 1;
-            let mut first_arg = true;
-            while p.ok && depth > 0 && !p_at(p, TokKind::Eof) {
+            var depth = 1;
+            var first_arg = true;
+            while p.ok && depth > 0 && !p_at(p, .Eof) {
                 let t = p_peek(p);
-                if first_arg && nr.val == "desc" && t.kind == TokKind::StrLit {
+                if first_arg && nr.val == "desc" && t.kind == .StrLit {
                     desc = t.lexeme;
                 }
                 first_arg = false;
-                if t.kind == TokKind::LParen {
-                    depth = depth + 1;
-                } else if t.kind == TokKind::RParen {
-                    depth = depth - 1;
-                }
+                if t.kind == .LParen { depth = depth + 1; } else if t.kind == .RParen { depth = depth - 1; }
                 p = p_bump(p);
             }
         }
     }
-    PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested }
+    return PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested };
 }
 
 @intent("Skip zero or more @attr or @attr(...) annotations and return last @desc string")
 pub fn p_skip_attrs(p_in: Parser) -> PStrRes {
     let ar = p_parse_attrs(p_in);
-    PStrRes { p: ar.p, val: ar.desc }
+    return PStrRes { p: ar.p, val: ar.desc };
 }
 
 @intent("Skip optional generic parameter list <T, U>")
 pub fn p_skip_type_params(p_in: Parser) -> Parser {
-    if !p_at(p_in, TokKind::Lt) {
-        return p_in;
-    }
-    let mut p = p_bump(p_in);
-    let mut depth = 1;
-    while p.ok && depth > 0 && !p_at(p, TokKind::Eof) {
+    if !p_at(p_in, .Lt) { return p_in; }
+    var p = p_bump(p_in);
+    var depth = 1;
+    while p.ok && depth > 0 && !p_at(p, .Eof) {
         let k = p_peek(p).kind;
-        if k == TokKind::Lt {
-            depth = depth + 1;
-        } else if k == TokKind::Gt {
-            depth = depth - 1;
-        }
+        if k == .Lt { depth = depth + 1; } else if k == .Gt { depth = depth - 1; }
         p = p_bump(p);
     }
-    p
+    return p;
 }
 
 @intent("Check whether tokens starting at offset form a plausible generic argument list ending with (")
 pub fn p_looks_like_call_targs(p: Parser) -> Bool {
-    if !p_at(p, TokKind::Lt) {
-        return false;
-    }
-    let mut idx = p.pos + 1;
-    let mut depth = 1;
+    if !p_at(p, .Lt) { return false; }
+    var idx = p.pos + 1;
+    var depth = 1;
     while idx < p.count && depth > 0 {
         let k = p.tokens[idx].kind;
-        if k == TokKind::Lt {
-            depth = depth + 1;
-        } else if k == TokKind::Gt {
-            depth = depth - 1;
-        } else if k == TokKind::Semi || k == TokKind::LBrace || k == TokKind::RBrace || k == TokKind::Eof {
-            return false;
-        } else if k == TokKind::Eq || k == TokKind::EqEq || k == TokKind::BangEq || k == TokKind::LtEq || k == TokKind::GtEq {
-            return false;
-        } else if k == TokKind::AndAnd || k == TokKind::OrOr || k == TokKind::Plus || k == TokKind::Star || k == TokKind::Slash || k == TokKind::Percent || k == TokKind::Bang {
-            return false;
-        }
+        if k == .Lt { depth = depth + 1; }
+        else if k == .Gt { depth = depth - 1; }
+        else if k == .Semi || k == .LBrace || k == .RBrace || k == .Eof { return false; }
+        else if k == .Eq || k == .EqEq || k == .BangEq || k == .LtEq || k == .GtEq { return false; }
+        else if k == .AndAnd || k == .OrOr || k == .Plus || k == .Star || k == .Slash || k == .Percent || k == .Bang { return false; }
         idx = idx + 1;
     }
-    if depth != 0 || idx >= p.count {
-        return false;
-    }
-    p.tokens[idx].kind == TokKind::LParen
+    if depth != 0 || idx >= p.count { return false; }
+    return p.tokens[idx].kind == .LParen;
 }
 
 @intent("Parse a generic type argument list <T1, T2, ...> into a 1-indexed sentinel BmType list")
 pub fn p_parse_type_args(p_in: Parser) -> PTypeListRes {
-    let mut p = p_expect(p_in, TokKind::Lt, "`<`");
-    let mut tys: List<BmType> = [BmType::TyUnit];
-    while p.ok && !p_at(p, TokKind::Gt) && !p_at(p, TokKind::Eof) {
+    var p = p_expect(p_in, .Lt, "`<`");
+    var tys: List<BmType> = [.TyUnit];
+    while p.ok && !p_at(p, .Gt) && !p_at(p, .Eof) {
         let tr = p_parse_type(p);
         p = tr.p;
         tys.push(tr.ty);
-        if p_at(p, TokKind::Comma) {
-            p = p_bump(p);
-        } else {
-            break;
-        }
+        if p_at(p, .Comma) { p = p_bump(p); } else { break; }
     }
-    p = p_expect(p, TokKind::Gt, "`>`");
-    PTypeListRes { p: p, types: tys }
-}
-
-@intent("Parse a signed integer literal inside Score<min, max> type bounds")
-fn p_parse_signed_int(p_in: Parser) -> PIntRes {
-    let mut p = p_in;
-    let mut neg = false;
-    if p_at(p, TokKind::Minus) {
-        neg = true;
-        p = p_bump(p);
-    }
-    let val = p_peek(p).int_val;
-    p = p_expect(p, TokKind::IntLit, "integer bound");
-    if neg {
-        return PIntRes { p: p, val: 0 - val };
-    }
-    PIntRes { p: p, val: val }
+    p = p_expect(p, .Gt, "`>`");
+    return PTypeListRes { p: p, types: tys };
 }
 
 @desc("Parser paired with a parsed integer value")
@@ -273,108 +222,113 @@ struct PIntRes {
     val: Int,
 }
 
-@intent("Parse a tuple or parenthesized type expression starting at `(`")
+@intent("Parse a signed integer literal inside Score<min, max> type bounds")
+fn p_parse_signed_int(p_in: Parser) -> PIntRes {
+    var p = p_in;
+    var neg = false;
+    if p_at(p, .Minus) { neg = true; p = p_bump(p); }
+    let val = p_peek(p).int_val;
+    p = p_expect(p, .IntLit, "integer bound");
+    if neg { return PIntRes { p: p, val: 0 - val }; }
+    return PIntRes { p: p, val: val };
+}
+
+@intent("Parse parenthesized type while rejecting Rust unit () and positional tuples (A, B)")
 fn p_parse_paren_type(p_in: Parser) -> PTypeRes {
-    let mut p = p_bump(p_in);
-    if p_at(p, TokKind::RParen) {
-        return PTypeRes { p: p_bump(p), ty: BmType::TyUnit };
+    var p = p_bump(p_in);
+    if p_at(p, .RParen) {
+        return PTypeRes { p: p_fail_code(p, "E_RUST_SYNTAX", "Rust unit type '()' is not used in Bitmunk; use 'Unit'"), ty: .TyUnit };
     }
     let first = p_parse_type(p);
     p = first.p;
-    if !p_at(p, TokKind::Comma) {
-        p = p_expect(p, TokKind::RParen, "`)`");
-        return PTypeRes { p: p, ty: first.ty };
+    if p_at(p, .Comma) {
+        return PTypeRes { p: p_fail_code(p, "E_RUST_SYNTAX", "positional tuple types '(A, B)' are not supported; declare a named 'struct'"), ty: .TyUnit };
     }
-    let mut elems: List<BmType> = [BmType::TyUnit];
-    elems.push(first.ty);
-    while p.ok && p_at(p, TokKind::Comma) {
-        p = p_bump(p);
-        if p_at(p, TokKind::RParen) { break; };
-        let nxt = p_parse_type(p);
-        p = nxt.p;
-        elems.push(nxt.ty);
-    }
-    p = p_expect(p, TokKind::RParen, "`)`");
-    PTypeRes { p: p, ty: BmType::TyTuple(elems) }
+    p = p_expect(p, .RParen, "`)`");
+    return PTypeRes { p: p, ty: first.ty };
 }
 
 @intent("Parse a function type expression fn(A, B) -> R")
 fn p_parse_fn_type(p_in: Parser) -> PTypeRes {
-    let mut p = p_expect(p_bump(p_in), TokKind::LParen, "`(`");
-    let mut ps: List<BmType> = [BmType::TyUnit];
-    while p.ok && !p_at(p, TokKind::RParen) && !p_at(p, TokKind::Eof) {
+    var p = p_expect(p_bump(p_in), .LParen, "`(`");
+    var ps: List<BmType> = [.TyUnit];
+    while p.ok && !p_at(p, .RParen) && !p_at(p, .Eof) {
         let pt = p_parse_type(p);
         p = pt.p;
         ps.push(pt.ty);
-        if p_at(p, TokKind::Comma) { p = p_bump(p); } else { break; };
+        if p_at(p, .Comma) { p = p_bump(p); } else { break; }
     }
-    p = p_expect(p, TokKind::RParen, "`)`");
-    p = p_expect(p, TokKind::Arrow, "`->`");
+    p = p_expect(p, .RParen, "`)`");
+    p = p_expect(p, .Arrow, "`->`");
     let rt = p_parse_type(p);
-    PTypeRes { p: rt.p, ty: BmType::TyFn(ps, rt.ty) }
+    return PTypeRes { p: rt.p, ty: .TyFn(ps, rt.ty) };
 }
 
-@intent("Parse a Bitmunk type expression including wrappers, tuples, fn types, and Score")
+@intent("Parse a Bitmunk type expression rejecting Rust borrows, (), tuples, and :: paths")
 pub fn p_parse_type(p_in: Parser) -> PTypeRes {
-    if !p_in.ok { return PTypeRes { p: p_in, ty: BmType::TyUnit }; };
-    if p_at(p_in, TokKind::LParen) { return p_parse_paren_type(p_in); };
-    if p_at(p_in, TokKind::KwFn) { return p_parse_fn_type(p_in); };
-    if p_at(p_in, TokKind::LBracket) {
+    if !p_in.ok { return PTypeRes { p: p_in, ty: .TyUnit }; }
+    if p_at(p_in, .Amp) {
+        return PTypeRes { p: p_fail_code(p_in, "E_RUST_SYNTAX", "Bitmunk has no reference types ('&T'); pass values directly"), ty: .TyUnit };
+    }
+    if p_at(p_in, .LParen) { return p_parse_paren_type(p_in); }
+    if p_at(p_in, .KwFn) { return p_parse_fn_type(p_in); }
+    if p_at(p_in, .LBracket) {
         let inner = p_parse_type(p_bump(p_in));
-        let p = p_expect(inner.p, TokKind::RBracket, "`]`");
-        return PTypeRes { p: p, ty: BmType::TyList(inner.ty) };
+        let p = p_expect(inner.p, .RBracket, "`]`");
+        return PTypeRes { p: p, ty: .TyList(inner.ty) };
     }
     let nr = p_expect_name(p_in, "type name");
-    let mut p = nr.p;
-    let mut name = nr.val;
-    while p.ok && (p_at(p, TokKind::ColonColon) || p_at(p, TokKind::Dot)) {
+    var p = nr.p;
+    var name = nr.val;
+    while p.ok && (p_at(p, .Dot) || p_at(p, .ColonColon)) {
+        if p_at(p, .ColonColon) {
+            return PTypeRes { p: p_fail_code(p, "E_RUST_SYNTAX", "use '.' instead of '::' in type paths"), ty: .TyUnit };
+        }
         p = p_bump(p);
         let seg = p_expect_name(p, "type segment");
         p = seg.p;
         name = seg.val;
     }
-    if name == "StrBuf" { return PTypeRes { p: p, ty: BmType::TyStrBuf }; };
-    if name == "ByteBuf" { return PTypeRes { p: p, ty: BmType::TyByteBuf }; };
-    if name == "Unit" { return PTypeRes { p: p, ty: BmType::TyUnit }; };
-    if !p_at(p, TokKind::Lt) { return PTypeRes { p: p, ty: BmType::TyNamed(name) }; };
+    if name == "StrBuf" { return PTypeRes { p: p, ty: .TyStrBuf }; }
+    if name == "ByteBuf" { return PTypeRes { p: p, ty: .TyByteBuf }; }
+    if name == "Unit" { return PTypeRes { p: p, ty: .TyUnit }; }
+    if !p_at(p, .Lt) { return PTypeRes { p: p, ty: .TyNamed(name) }; }
     p = p_bump(p);
     if name == "Score" {
         let mn = p_parse_signed_int(p);
-        p = p_expect(mn.p, TokKind::Comma, "`,`");
+        p = p_expect(mn.p, .Comma, "`,`");
         let mx = p_parse_signed_int(p);
-        p = p_expect(mx.p, TokKind::Gt, "`>`");
-        return PTypeRes { p: p, ty: BmType::TyScore(mn.val, mx.val) };
+        p = p_expect(mx.p, .Gt, "`>`");
+        return PTypeRes { p: p, ty: .TyScore(mn.val, mx.val) };
     }
     let a1 = p_parse_type(p);
     p = a1.p;
-    if p_at(p, TokKind::Comma) {
+    if p_at(p, .Comma) {
         let a2 = p_parse_type(p_bump(p));
-        p = p_expect(a2.p, TokKind::Gt, "`>`");
-        if name == "Map" { return PTypeRes { p: p, ty: BmType::TyMap(a1.ty, a2.ty) }; };
-        if name == "Result" { return PTypeRes { p: p, ty: BmType::TyResult(a1.ty, a2.ty) }; };
-        return PTypeRes { p: p, ty: BmType::TyNamed(name) };
+        p = p_expect(a2.p, .Gt, "`>`");
+        if name == "Map" { return PTypeRes { p: p, ty: .TyMap(a1.ty, a2.ty) }; }
+        if name == "Result" { return PTypeRes { p: p, ty: .TyResult(a1.ty, a2.ty) }; }
+        return PTypeRes { p: p, ty: .TyNamed(name) };
     }
-    p = p_expect(p, TokKind::Gt, "`>`");
-    if name == "List" { return PTypeRes { p: p, ty: BmType::TyList(a1.ty) }; };
-    if name == "Set" { return PTypeRes { p: p, ty: BmType::TySet(a1.ty) }; };
-    if name == "Option" { return PTypeRes { p: p, ty: BmType::TyOption(a1.ty) }; };
-    if name == "Decision" { return PTypeRes { p: p, ty: BmType::TyDecision(a1.ty) }; };
-    if name == "Untrusted" { return PTypeRes { p: p, ty: BmType::TyUntrusted(a1.ty) }; };
-    if name == "Secret" { return PTypeRes { p: p, ty: BmType::TySecret(a1.ty) }; };
-    PTypeRes { p: p, ty: BmType::TyNamed(name) }
+    p = p_expect(p, .Gt, "`>`");
+    if name == "List" { return PTypeRes { p: p, ty: .TyList(a1.ty) }; }
+    if name == "Set" { return PTypeRes { p: p, ty: .TySet(a1.ty) }; }
+    if name == "Option" { return PTypeRes { p: p, ty: .TyOption(a1.ty) }; }
+    if name == "Decision" { return PTypeRes { p: p, ty: .TyDecision(a1.ty) }; }
+    if name == "Untrusted" { return PTypeRes { p: p, ty: .TyUntrusted(a1.ty) }; }
+    if name == "Secret" { return PTypeRes { p: p, ty: .TySecret(a1.ty) }; }
+    return PTypeRes { p: p, ty: .TyNamed(name) };
 }
 
 @intent("Check whether an identifier starts with an ASCII uppercase letter")
 pub fn p_is_upper_ident(s: Str) -> Bool {
-    if s.len() == 0 {
-        return false;
-    }
+    if s.len() == 0 { return false; }
     let first = s.slice(0, 1);
     let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    upper.contains(first)
+    return upper.contains(first);
 }
 
-test "parser_core parses generic types wrappers tuples fn types and attrs" {
+test "parser_core parses generic types wrappers fn types and rejects Rust syntax" {
     let lex = lex_source("@intent(\"demo\") @desc(\"hi\") @live_ai @allow_untested Result<List<Str>, Int>");
     assert(lex.ok, "lex ok");
     let ar = p_parse_attrs(p_new(lex.tokens));
@@ -383,7 +337,7 @@ test "parser_core parses generic types wrappers tuples fn types and attrs" {
     assert(ar.allow_untested, "allow_untested attr parsed");
     let ar2 = p_skip_attrs(p_new(lex_source("@desc(\"x\") Str").tokens));
     assert_eq(ar2.val, "x");
-    assert(p_peek_at(ar.p, 0).kind == TokKind::Ident, "type starts with ident");
+    assert(p_peek_at(ar.p, 0).kind == .Ident, "type starts with ident");
     assert(!p_done(ar.p), "not done");
     let tr = p_parse_type(ar.p);
     assert(tr.p.ok, "type parsed");
@@ -391,9 +345,12 @@ test "parser_core parses generic types wrappers tuples fn types and attrs" {
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("Untrusted<Str>").tokens)).ty), "Untrusted_Str");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("Secret<Str>").tokens)).ty), "Secret_Str");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("ByteBuf").tokens)).ty), "ByteBuf");
-    assert_eq(ast_type_key(p_parse_type(p_new(lex_source("(Int, Str)").tokens)).ty), "Tuple_Int_Str");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("fn(Str, Int) -> Bool").tokens)).ty), "Fn_Str_Int_Bool");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("Score<1, 5>").tokens)).ty), "Score_1_5");
+    assert_eq(p_parse_type(p_new(lex_source("()").tokens)).p.err_code, "E_RUST_SYNTAX");
+    assert_eq(p_parse_type(p_new(lex_source("(Int, Str)").tokens)).p.err_code, "E_RUST_SYNTAX");
+    assert_eq(p_parse_type(p_new(lex_source("&Str").tokens)).p.err_code, "E_RUST_SYNTAX");
+    assert_eq(p_parse_type(p_new(lex_source("pkg::Type").tokens)).p.err_code, "E_RUST_SYNTAX");
     let tas = p_parse_type_args(p_new(lex_source("<OrderRequest, Str>").tokens));
     assert(tas.p.ok && tas.types.len() == 3, "type args parsed");
     assert(p_is_upper_ident("Token"), "upper ident");

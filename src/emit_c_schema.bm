@@ -1,4 +1,4 @@
-module bitmunk::emit_c_schema uses {}
+module bitmunk.emit_c_schema uses {}
 
 import ast
 import parser_items
@@ -14,38 +14,38 @@ struct ScoreReg {
 @intent("Escape a string for valid JSON string literal content (without outer quotes)")
 fn sc_json_esc(s: Str) -> Str {
     let q = ec_c_str(s);
-    q.slice(1, q.len() - 1)
+    return q.slice(1, q.len() - 1);
 }
 
 @intent("Format a human-readable display name for a BmType (matching BmFieldInfo and mock names)")
 fn sc_display_name(ty: BmType) -> Str {
-    match ty {
-        BmType::TyNamed(n) => n,
-        BmType::TyList(a) => "List<" + sc_display_name(a) + ">",
-        BmType::TyMap(k, v) => "Map<" + sc_display_name(k) + ", " + sc_display_name(v) + ">",
-        BmType::TySet(a) => "Set<" + sc_display_name(a) + ">",
-        BmType::TyOption(a) => "Option<" + sc_display_name(a) + ">",
-        BmType::TyResult(o, e) => "Result<" + sc_display_name(o) + ", " + sc_display_name(e) + ">",
-        BmType::TyUntrusted(a) => "Untrusted<" + sc_display_name(a) + ">",
-        BmType::TySecret(a) => "Secret<" + sc_display_name(a) + ">",
-        BmType::TyScore(mn, mx) => "Score<" + Str.from_int(mn) + ", " + Str.from_int(mx) + ">",
-        BmType::TyDecision(a) => "Decision<" + sc_display_name(a) + ">",
-        BmType::TyStrBuf => "StrBuf",
-        BmType::TyByteBuf => "ByteBuf",
-        BmType::TyUnit => "Unit",
+    return match ty {
+        .TyNamed(n) => n,
+        .TyList(a) => "List<" + sc_display_name(a) + ">",
+        .TyMap(k, v) => "Map<" + sc_display_name(k) + ", " + sc_display_name(v) + ">",
+        .TySet(a) => "Set<" + sc_display_name(a) + ">",
+        .TyOption(a) => "Option<" + sc_display_name(a) + ">",
+        .TyResult(o, e) => "Result<" + sc_display_name(o) + ", " + sc_display_name(e) + ">",
+        .TyUntrusted(a) => "Untrusted<" + sc_display_name(a) + ">",
+        .TySecret(a) => "Secret<" + sc_display_name(a) + ">",
+        .TyScore(mn, mx) => "Score<" + Str.from_int(mn) + ", " + Str.from_int(mx) + ">",
+        .TyDecision(a) => "Decision<" + sc_display_name(a) + ">",
+        .TyStrBuf => "StrBuf",
+        .TyByteBuf => "ByteBuf",
+        .TyUnit => "Unit",
         _ => ast_type_key(ty),
-    }
+    };
 }
 
 @intent("Produce a compile-time JSON Schema fragment for a single BmType")
 fn sc_type_schema(st: SymTab, ty: BmType, depth: Int) -> Str {
-    if depth >= 6 { return "{\"type\":\"object\"}"; };
-    match ec_peel_alias(st, ty) {
-        BmType::TyNamed(n) => match n {
-            "Int" => "{\"type\":\"integer\"}", "i64" => "{\"type\":\"integer\"}",
-            "Byte" => "{\"type\":\"integer\"}", "u8" => "{\"type\":\"integer\"}",
+    if depth >= 6 { return "{\"type\":\"object\"}"; }
+    return match ec_peel_alias(st, ty) {
+        .TyNamed(n) => match n {
+            "Int" => "{\"type\":\"integer\"}",
+            "Byte" => "{\"type\":\"integer\"}",
             "Duration" => "{\"type\":\"integer\"}", "Instant" => "{\"type\":\"integer\"}",
-            "Float" => "{\"type\":\"number\"}", "f64" => "{\"type\":\"number\"}",
+            "Float" => "{\"type\":\"number\"}",
             "Bool" => "{\"type\":\"boolean\"}",
             "Str" => "{\"type\":\"string\"}", "Decimal" => "{\"type\":\"string\"}",
             "Char" => "{\"type\":\"string\"}", "Uuid" => "{\"type\":\"string\"}",
@@ -54,91 +54,91 @@ fn sc_type_schema(st: SymTab, ty: BmType, depth: Int) -> Str {
             "Unit" => "{\"type\":\"null\"}", "Json" => "{}",
             _ => {
                 if ec_is_enum_name(st, n) {
-                    let mut ei = 1;
+                    var ei = 1;
                     while ei < st.enums.len() {
-                        if st.enums[ei].name == n { return sc_enum_schema(st, st.enums[ei], depth + 1); };
+                        if st.enums[ei].name == n { return sc_enum_schema(st, st.enums[ei], depth + 1); }
                         ei = ei + 1;
                     }
                 }
                 if ec_is_struct_name(st, n) {
-                    let mut si = 1;
+                    var si = 1;
                     while si < st.structs.len() {
-                        if st.structs[si].name == n { return sc_struct_schema(st, st.structs[si], depth + 1); };
+                        if st.structs[si].name == n { return sc_struct_schema(st, st.structs[si], depth + 1); }
                         si = si + 1;
                     }
                 }
-                "{\"type\":\"object\"}"
+                yield "{\"type\":\"object\"}";
             },
         },
-        BmType::TyScore(mn, mx) => "{\"type\":\"integer\",\"minimum\":" + Str.from_int(mn) + ",\"maximum\":" + Str.from_int(mx) + "}",
-        BmType::TyList(a) => "{\"type\":\"array\",\"items\":" + sc_type_schema(st, a, depth + 1) + "}",
-        BmType::TySet(a) => "{\"type\":\"array\",\"items\":" + sc_type_schema(st, a, depth + 1) + "}",
-        BmType::TyMap(_, v) => "{\"type\":\"object\",\"additionalProperties\":" + sc_type_schema(st, v, depth + 1) + "}",
-        BmType::TyOption(a) => sc_type_schema(st, a, depth + 1),
-        BmType::TyUntrusted(a) => sc_type_schema(st, a, depth + 1),
-        BmType::TySecret(a) => sc_type_schema(st, a, depth + 1),
-        BmType::TyStrBuf => "{\"type\":\"string\"}",
-        BmType::TyByteBuf => "{\"type\":\"string\"}",
-        BmType::TyUnit => "{\"type\":\"null\"}",
+        .TyScore(mn, mx) => "{\"type\":\"integer\",\"minimum\":" + Str.from_int(mn) + ",\"maximum\":" + Str.from_int(mx) + "}",
+        .TyList(a) => "{\"type\":\"array\",\"items\":" + sc_type_schema(st, a, depth + 1) + "}",
+        .TySet(a) => "{\"type\":\"array\",\"items\":" + sc_type_schema(st, a, depth + 1) + "}",
+        .TyMap(_, v) => "{\"type\":\"object\",\"additionalProperties\":" + sc_type_schema(st, v, depth + 1) + "}",
+        .TyOption(a) => sc_type_schema(st, a, depth + 1),
+        .TyUntrusted(a) => sc_type_schema(st, a, depth + 1),
+        .TySecret(a) => sc_type_schema(st, a, depth + 1),
+        .TyStrBuf => "{\"type\":\"string\"}",
+        .TyByteBuf => "{\"type\":\"string\"}",
+        .TyUnit => "{\"type\":\"null\"}",
         _ => "{\"type\":\"object\"}",
-    }
+    };
 }
 
 @intent("Inject optional description key into a JSON Schema object string")
 fn sc_inject_desc(base_json: Str, desc: Str) -> Str {
-    if desc == "" || base_json.len() < 2 { return base_json; };
-    if base_json == "{}" { return "{\"description\":\"" + sc_json_esc(desc) + "\"}"; };
+    if desc == "" || base_json.len() < 2 { return base_json; }
+    if base_json == "{}" { return "{\"description\":\"" + sc_json_esc(desc) + "\"}"; }
     let head = base_json.slice(0, base_json.len() - 1);
-    head + ",\"description\":\"" + sc_json_esc(desc) + "\"}"
+    return head + ",\"description\":\"" + sc_json_esc(desc) + "\"}";
 }
 
 @intent("Produce a compile-time JSON Schema string for a struct declaration")
 fn sc_struct_schema(st: SymTab, sd: BmStructDecl, depth: Int) -> Str {
     let sb = StrBuf.new();
     sb.push("{\"title\":\"" + sc_json_esc(sd.name) + "\"");
-    if sd.desc != "" { sb.push(",\"description\":\"" + sc_json_esc(sd.desc) + "\""); };
+    if sd.desc != "" { sb.push(",\"description\":\"" + sc_json_esc(sd.desc) + "\""); }
     sb.push(",\"type\":\"object\",\"properties\":{");
-    let mut fi = 1;
+    var fi = 1;
     while fi < sd.fields.len() {
         let f = sd.fields[fi];
-        if fi > 1 { sb.push(","); };
+        if fi > 1 { sb.push(","); }
         let fsch = sc_inject_desc(sc_type_schema(st, f.ty, depth + 1), f.desc);
         sb.push("\"" + sc_json_esc(f.name) + "\":" + fsch);
         fi = fi + 1;
     }
     sb.push("},\"required\":[");
-    let mut first_req = true;
+    var first_req = true;
     fi = 1;
     while fi < sd.fields.len() {
         let f = sd.fields[fi];
-        let is_opt = match ec_peel_alias(st, f.ty) { BmType::TyOption(_) => true, _ => false };
+        let is_opt = match ec_peel_alias(st, f.ty) { .TyOption(_) => true, _ => false };
         if !is_opt {
-            if !first_req { sb.push(","); };
+            if !first_req { sb.push(","); }
             sb.push("\"" + sc_json_esc(f.name) + "\"");
             first_req = false;
         }
         fi = fi + 1;
     }
     sb.push("],\"additionalProperties\":false}");
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Produce a compile-time JSON Schema string for an enum declaration")
 fn sc_enum_schema(st: SymTab, en: BmEnumDecl, depth: Int) -> Str {
-    let mut all_unit = true;
-    let mut vi = 1;
+    var all_unit = true;
+    var vi = 1;
     while vi < en.variants.len() {
-        if en.variants[vi].fields.len() > 1 { all_unit = false; };
+        if en.variants[vi].fields.len() > 1 { all_unit = false; }
         vi = vi + 1;
     }
     let sb = StrBuf.new();
     sb.push("{\"title\":\"" + sc_json_esc(en.name) + "\"");
-    if en.desc != "" { sb.push(",\"description\":\"" + sc_json_esc(en.desc) + "\""); };
+    if en.desc != "" { sb.push(",\"description\":\"" + sc_json_esc(en.desc) + "\""); }
     if all_unit {
         sb.push(",\"type\":\"string\",\"enum\":[");
         vi = 1;
         while vi < en.variants.len() {
-            if vi > 1 { sb.push(","); };
+            if vi > 1 { sb.push(","); }
             sb.push("\"" + sc_json_esc(en.variants[vi].name) + "\"");
             vi = vi + 1;
         }
@@ -149,7 +149,7 @@ fn sc_enum_schema(st: SymTab, en: BmEnumDecl, depth: Int) -> Str {
     vi = 1;
     while vi < en.variants.len() {
         let v = en.variants[vi];
-        if vi > 1 { sb.push(","); };
+        if vi > 1 { sb.push(","); }
         if v.fields.len() <= 1 {
             sb.push("{\"type\":\"string\",\"const\":\"" + sc_json_esc(v.name) + "\"}");
         } else if v.fields.len() == 2 {
@@ -160,98 +160,99 @@ fn sc_enum_schema(st: SymTab, en: BmEnumDecl, depth: Int) -> Str {
         vi = vi + 1;
     }
     sb.push("]}");
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Register a Score<min, max> type in ScoreReg if not already present")
 fn sc_reg_score_ty(reg_in: ScoreReg, st: SymTab, ty: BmType) -> ScoreReg {
-    let mut reg = reg_in;
+    var reg = reg_in;
     match ec_peel_alias(st, ty) {
-        BmType::TyScore(mn, mx) => {
-            let k = ec_mangle(ast_type_key(BmType::TyScore(mn, mx)));
+        .TyScore(mn, mx) => {
+            let k = ec_mangle(ast_type_key(.TyScore(mn, mx)));
             if !ec_str_list_has(reg.keys, k) {
                 reg.keys.push(k); reg.mins.push(mn); reg.maxs.push(mx);
-            };
+            }
         },
-        BmType::TyList(a) => { reg = sc_reg_score_ty(reg, st, a); },
-        BmType::TyOption(a) => { reg = sc_reg_score_ty(reg, st, a); },
-        BmType::TyDecision(a) => { reg = sc_reg_score_ty(reg, st, a); },
-        BmType::TyUntrusted(a) => { reg = sc_reg_score_ty(reg, st, a); },
-        BmType::TySecret(a) => { reg = sc_reg_score_ty(reg, st, a); },
-        BmType::TyResult(o, e) => { reg = sc_reg_score_ty(sc_reg_score_ty(reg, st, o), st, e); },
+        .TyList(a) => { reg = sc_reg_score_ty(reg, st, a); },
+        .TyOption(a) => { reg = sc_reg_score_ty(reg, st, a); },
+        .TyDecision(a) => { reg = sc_reg_score_ty(reg, st, a); },
+        .TyUntrusted(a) => { reg = sc_reg_score_ty(reg, st, a); },
+        .TySecret(a) => { reg = sc_reg_score_ty(reg, st, a); },
+        .TyResult(o, e) => { reg = sc_reg_score_ty(sc_reg_score_ty(reg, st, o), st, e); },
         _ => {},
     }
-    reg
+    return reg;
 }
 
 @intent("Scan expressions and statements to discover Score<min, max> types used in decide/answer/mocks")
 fn sc_scan_expr_scores(reg_in: ScoreReg, st: SymTab, e: BmExpr) -> ScoreReg {
-    let mut reg = reg_in;
-    match e {
-        BmExpr::EDecide(ty, c, q) => sc_scan_expr_scores(sc_scan_expr_scores(sc_reg_score_ty(reg, st, ty), st, c), st, q),
-        BmExpr::EAnswer(ty, c, p) => sc_scan_expr_scores(sc_scan_expr_scores(sc_reg_score_ty(reg, st, ty), st, c), st, p),
-        BmExpr::EPar(fs, hto, to) => {
-            let mut i = 1;
+    var reg = reg_in;
+    return match e {
+        .EDecide(ty, c, q) => sc_scan_expr_scores(sc_scan_expr_scores(sc_reg_score_ty(reg, st, ty), st, c), st, q),
+        .EAnswer(ty, c, p) => sc_scan_expr_scores(sc_scan_expr_scores(sc_reg_score_ty(reg, st, ty), st, c), st, p),
+        .EPar(fs, hto, to) => {
+            var i = 1;
             while i < fs.len() { reg = sc_scan_expr_scores(reg, st, fs[i].expr); i = i + 1; }
-            match hto { true => sc_scan_expr_scores(reg, st, to), false => reg }
+            yield match hto { true => sc_scan_expr_scores(reg, st, to), false => reg };
         },
-        BmExpr::EParMap(ls, _, _, _, _, mp) => sc_scan_expr_scores(sc_scan_expr_scores(reg, st, ls), st, mp),
-        BmExpr::ERace(bs, _, _) => {
-            let mut i = 1;
+        .EParMap(ls, _, _, _, _, mp) => sc_scan_expr_scores(sc_scan_expr_scores(reg, st, ls), st, mp),
+        .ERace(bs, _, _) => {
+            var i = 1;
             while i < bs.len() { reg = sc_scan_expr_scores(reg, st, bs[i]); i = i + 1; }
-            reg
+            yield reg;
         },
-        BmExpr::EClosure(_, _, rt, body) => sc_scan_expr_scores(sc_reg_score_ty(reg, st, rt), st, body),
-        BmExpr::EIf(c, ts, he, es) => {
+        .EClosure(_, _, rt, body) => sc_scan_expr_scores(sc_reg_score_ty(reg, st, rt), st, body),
+        .EIf(c, ts, he, es) => {
             reg = sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, c), st, ts);
-            match he { true => sc_scan_stmt_scores(reg, st, es), false => reg }
+            yield match he { true => sc_scan_stmt_scores(reg, st, es), false => reg };
         },
-        BmExpr::EMatch(sc, arms) => {
+        .EMatch(sc, arms) => {
             reg = sc_scan_expr_scores(reg, st, sc);
-            let mut i = 1;
+            var i = 1;
             while i < arms.len() { reg = sc_scan_expr_scores(reg, st, arms[i].body); i = i + 1; }
-            reg
+            yield reg;
         },
-        BmExpr::EBlock(ss) => sc_scan_stmt_scores(reg, st, ss),
-        BmExpr::ETry(a) => sc_scan_expr_scores(reg, st, a),
-        BmExpr::EBinary(_, l, r) => sc_scan_expr_scores(sc_scan_expr_scores(reg, st, l), st, r),
+        .EBlock(ss) => sc_scan_stmt_scores(reg, st, ss),
+        .ETry(a) => sc_scan_expr_scores(reg, st, a),
+        .EBinary(_, l, r) => sc_scan_expr_scores(sc_scan_expr_scores(reg, st, l), st, r),
         _ => reg,
-    }
+    };
 }
 
 @intent("Scan a 1-indexed statement list for Score<min, max> types")
 fn sc_scan_stmt_scores(reg_in: ScoreReg, st: SymTab, ss: List<BmStmt>) -> ScoreReg {
-    let mut reg = reg_in;
-    let mut i = 1;
+    var reg = reg_in;
+    var i = 1;
     while i < ss.len() {
         reg = match ss[i] {
-            BmStmt::SLet(_, _, ht, ty, v) => {
-                let mut r2 = reg;
-                if ht { r2 = sc_reg_score_ty(r2, st, ty); };
-                sc_scan_expr_scores(r2, st, v)
+            .SLet(_, _, ht, ty, v) => {
+                var r2 = reg;
+                if ht { r2 = sc_reg_score_ty(r2, st, ty); }
+                yield sc_scan_expr_scores(r2, st, v);
             },
-            BmStmt::SAssign(_, v) => sc_scan_expr_scores(reg, st, v),
-            BmStmt::SReturn(hv, v) => match hv { true => sc_scan_expr_scores(reg, st, v), false => reg },
-            BmStmt::SWhile(c, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, c), st, b),
-            BmStmt::SFor(_, it, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, it), st, b),
-            BmStmt::SDefer(b) => sc_scan_stmt_scores(reg, st, b),
-            BmStmt::SExpr(ex, _) => sc_scan_expr_scores(reg, st, ex),
+            .SAssign(_, v) => sc_scan_expr_scores(reg, st, v),
+            .SReturn(hv, v) => match hv { true => sc_scan_expr_scores(reg, st, v), false => reg },
+            .SYield(v) => sc_scan_expr_scores(reg, st, v),
+            .SWhile(c, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, c), st, b),
+            .SFor(_, it, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, it), st, b),
+            .SDefer(b) => sc_scan_stmt_scores(reg, st, b),
+            .SExpr(ex, _) => sc_scan_expr_scores(reg, st, ex),
             _ => reg,
         };
         i = i + 1;
     }
-    reg
+    return reg;
 }
 
 @intent("Collect all Score<min, max> types across modules")
 fn sc_collect_scores(mods: List<BmModule>, st: SymTab) -> ScoreReg {
-    let mut reg = ScoreReg { keys: [""], mins: [0], maxs: [0] };
-    let mut mi = 1;
+    var reg = ScoreReg { keys: [""], mins: [0], maxs: [0] };
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut i = 1;
+        var i = 1;
         while i < m.structs.len() {
-            let mut fi = 1;
+            var fi = 1;
             while fi < m.structs[i].fields.len() { reg = sc_reg_score_ty(reg, st, m.structs[i].fields[fi].ty); fi = fi + 1; }
             i = i + 1;
         }
@@ -264,14 +265,14 @@ fn sc_collect_scores(mods: List<BmModule>, st: SymTab) -> ScoreReg {
         i = 1;
         while i < m.tests.len() {
             let td = m.tests[i];
-            let mut ki = 1;
+            var ki = 1;
             while ki < td.mocks.len() { reg = sc_reg_score_ty(reg, st, td.mocks[ki].ty); ki = ki + 1; }
             reg = sc_scan_stmt_scores(reg, st, td.body);
             i = i + 1;
         }
         mi = mi + 1;
     }
-    reg
+    return reg;
 }
 
 @intent("Emit one primitive BmTypeInfo static constant")
@@ -283,19 +284,19 @@ fn sc_emit_prim_info(sb: StrBuf, name: Str, schema: Str) {
 fn sc_emit_struct_info(sb: StrBuf, st: SymTab, sd: BmStructDecl) {
     let cn = ec_mangle(sd.name);
     let nfields = sd.fields.len() - 1;
-    let mut fptr = "NULL";
+    var fptr = "NULL";
     if nfields > 0 {
         sb.push("static const BmFieldInfo __bm_fields_" + cn + "[] = {\n");
-        let mut fi = 1;
+        var fi = 1;
         while fi < sd.fields.len() {
             let f = sd.fields[fi];
-            let mut hr = "0";
-            let mut rmin = "0.0";
-            let mut rmax = "0.0";
+            var hr = "0";
+            var rmin = "0.0";
+            var rmax = "0.0";
             match ec_peel_alias(st, f.ty) {
-                BmType::TyScore(mn, mx) => { hr = "1"; rmin = Str.from_int(mn) + ".0"; rmax = Str.from_int(mx) + ".0"; },
+                .TyScore(mn, mx) => { hr = "1"; rmin = Str.from_int(mn) + ".0"; rmax = Str.from_int(mx) + ".0"; },
                 _ => {},
-            };
+            }
             sb.push("    { " + ec_c_bm_str_const(f.name) + ", " + ec_c_bm_str_const(sc_display_name(f.ty)) + ", " + ec_c_bm_str_const(f.desc) + ", " + hr + ", " + rmin + ", " + rmax + ", (uint64_t)offsetof(" + cn + ", " + ec_mangle(f.name) + ") },\n");
             fi = fi + 1;
         }
@@ -310,14 +311,14 @@ fn sc_emit_struct_info(sb: StrBuf, st: SymTab, sd: BmStructDecl) {
 fn sc_emit_enum_info(sb: StrBuf, st: SymTab, en: BmEnumDecl) {
     let cn = ec_mangle(en.name);
     let nvars = en.variants.len() - 1;
-    let mut vi = 1;
+    var vi = 1;
     while vi < en.variants.len() {
         let v = en.variants[vi];
         if v.fields.len() > 1 {
             sb.push("static const BmStr __bm_vpayloads_" + cn + "_" + Str.from_int(vi - 1) + "[] = { ");
-            let mut fi = 1;
+            var fi = 1;
             while fi < v.fields.len() {
-                if fi > 1 { sb.push(", "); };
+                if fi > 1 { sb.push(", "); }
                 sb.push(ec_c_bm_str_const(sc_display_name(v.fields[fi])));
                 fi = fi + 1;
             }
@@ -325,15 +326,15 @@ fn sc_emit_enum_info(sb: StrBuf, st: SymTab, en: BmEnumDecl) {
         }
         vi = vi + 1;
     }
-    let mut vptr = "NULL";
+    var vptr = "NULL";
     if nvars > 0 {
         sb.push("static const BmVariantInfo __bm_variants_" + cn + "[] = {\n");
         vi = 1;
         while vi < en.variants.len() {
             let v = en.variants[vi];
             let arity = v.fields.len() - 1;
-            let mut pptr = "NULL";
-            if arity > 0 { pptr = "__bm_vpayloads_" + cn + "_" + Str.from_int(vi - 1); };
+            var pptr = "NULL";
+            if arity > 0 { pptr = "__bm_vpayloads_" + cn + "_" + Str.from_int(vi - 1); }
             sb.push("    { " + ec_c_bm_str_const(v.name) + ", " + ec_c_bm_str_const(v.desc) + ", " + Str.from_int(vi - 1) + "U, " + Str.from_int(arity) + "U, " + pptr + " },\n");
             vi = vi + 1;
         }
@@ -355,7 +356,7 @@ pub fn ec_emit_reflection_tables(mods: List<BmModule>, st: SymTab) -> Str {
     sc_emit_prim_info(sb, "Uuid", "{\"type\":\"string\"}");
     sc_emit_prim_info(sb, "Json", "{}");
     let scores = sc_collect_scores(mods, st);
-    let mut i = 1;
+    var i = 1;
     while i < scores.keys.len() {
         let k = scores.keys[i];
         let mn = scores.mins[i];
@@ -370,14 +371,14 @@ pub fn ec_emit_reflection_tables(mods: List<BmModule>, st: SymTab) -> Str {
     i = 1;
     while i < st.enums.len() { sc_emit_enum_info(sb, st, st.enums[i]); i = i + 1; }
     sb.push("\n");
-    sb.finish()
+    return sb.finish();
 }
 
 test "emit_c_schema emits BmTypeInfo tables and JSON schemas for primitives scores structs and enums" {
-    let src = "module s uses { ai.decide, ai.answer }\ntype Email = Str where self.contains(\"@\")\n@desc(\"Routing queue\") enum Queue { @desc(\"Billing\") Billing, @desc(\"Tech\") Tech }\n@desc(\"Reply\") struct DraftReply { @desc(\"Subj\") subject: Str, @desc(\"Email\") email: Email }\npub fn f(ctx: Str) -> Int { let _a = decide<Score<1, 5>>(ctx, \"rate\"); let _b = decide<Queue>(ctx, \"q\"); 0 }";
+    let src = "module s uses { ai.decide, ai.answer }\ntype Email = Str where self.contains(\"@\")\n@desc(\"Routing queue\") enum Queue { @desc(\"Billing\") Billing, @desc(\"Tech\") Tech }\n@desc(\"Reply\") struct DraftReply { @desc(\"Subj\") subject: Str, @desc(\"Email\") email: Email }\npub fn f(ctx: Str) -> Int { let _a = decide<Score<1, 5>>(ctx, \"rate\"); let _b = decide<Queue>(ctx, \"q\"); return 0; }";
     let pr = parse_source(src, "s.bm");
     assert(pr.ok, "schema sample parses");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(pr.mod_val);
     let st = ec_build_symtab(mods);
     let c = ec_emit_reflection_tables(mods, st);

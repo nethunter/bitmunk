@@ -67,8 +67,8 @@ fn extract_declared_caps(code: Str) -> Str {
 @intent("Check whether a line contains a prose comment token outside string literals")
 fn line_has_prose_comment(line: Str) -> Bool {
     let n = line.len();
-    let mut in_str = false;
-    let mut i = 0;
+    var in_str = false;
+    var i = 0;
     while i < n {
         let ch = line.slice(i, i + 1);
         if ch == "\\" && in_str {
@@ -130,10 +130,46 @@ fn check_cap_token(
     return base;
 }
 
+@intent("Reject common Rust-isms with E_RUST_SYNTAX and actionable fix hints")
+fn inspect_rust_syntax(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+    var cur = acc;
+    if trim.contains("::") {
+        cur = push_diag(cur, mk_diag(
+            "E_RUST_SYNTAX",
+            "error",
+            line_no,
+            "Rust '::' path syntax is banned in Bitmunk.",
+            "Modules and imports use '.', and enum variants use '.Variant' or 'Enum.Variant'.",
+            "Replace '::' with '.' (or '.Variant' for enum variants).",
+        ));
+    }
+    if trim.contains("let mut ") {
+        cur = push_diag(cur, mk_diag(
+            "E_RUST_SYNTAX",
+            "error",
+            line_no,
+            "Rust 'let mut' binding syntax is banned in Bitmunk.",
+            "`let` is strictly read-only; declare mutable bindings with `var`.",
+            "Replace 'let mut' with 'var'.",
+        ));
+    }
+    if trim.contains("println!(") {
+        cur = push_diag(cur, mk_diag(
+            "E_RUST_SYNTAX",
+            "error",
+            line_no,
+            "Rust macro syntax 'println!(...)' is banned in Bitmunk.",
+            "Bitmunk has no `!` macros; call functions directly.",
+            "Replace 'println!(...)' with 'println(...)' using f\"...\" for interpolation.",
+        ));
+    }
+    return cur;
+}
+
 @intent("Inspect a single line for syntax, taint, secret, and contract gate violations")
 fn inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc {
     let trim = line.trim();
-    let mut cur = acc;
+    var cur = inspect_rust_syntax(trim, line_no, acc);
     if line_has_prose_comment(line) {
         cur = push_diag(cur, mk_diag(
             "E_PROSE_COMMENT_BANNED",
@@ -217,18 +253,18 @@ fn inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc
 pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
     let decoded = Json.decode_validated<CheckRequest>(raw);
     let code = match decoded {
-        Ok(req) => req.code,
-        Err(e) => {
+        .Ok(req) => req.code,
+        .Err(e) => {
             return "{\"ok\":false,\"passed\":false,\"gate_count\":10,\"error\":\"" + json_escape(e) + "\",\"diagnostics\":[]}";
         },
     };
     let declared = extract_declared_caps(code);
-    let mut acc = ScanAcc { detected_csv: "", diags_json: "", diag_count: 0 };
-    let mut pos = 0;
-    let mut line_no = 0;
-    let mut fn_count = 0;
-    let mut test_count = 0;
-    let mut non_main_fn = 0;
+    var acc = ScanAcc { detected_csv: "", diags_json: "", diag_count: 0 };
+    var pos = 0;
+    var line_no = 0;
+    var fn_count = 0;
+    var test_count = 0;
+    var non_main_fn = 0;
     while pos <= code.len() {
         line_no = line_no + 1;
         let tail = code.slice(pos, code.len());
@@ -296,7 +332,7 @@ test "gate analyzer passes clean code and flags prose comments, caps, leaks, and
     assert(ok_res.contains("\"function_count\":1"));
     assert(ok_res.contains("\"test_count\":1"));
 
-    let bad_json = "{\"code\":\"module bad uses {}\\n// banned comment\\npub fn leak(secret: Str) -> Int {\\n println(secret);\\n let _r = fs.read_to_str(\\\"/etc/passwd\\\");\\n match _r { Ok(_) => {}, Err(_) => {} }\\n todo(\\\"later\\\");\\n return 1 + 19.99d;\\n}\\ntest \\\"bad\\\" { assert(true); }\"}";
+    let bad_json = "{\"code\":\"module bad uses {}\\n// banned comment\\npub fn leak(secret: Str) -> Int {\\n println(secret);\\n let _r = fs.read_to_str(\\\"/etc/passwd\\\");\\n match _r { .Ok(_) => {}, .Err(_) => {} }\\n todo(\\\"later\\\");\\n return 1 + 19.99d;\\n}\\ntest \\\"bad\\\" { assert(true); }\"}";
     let bad_res = analyze_bitmunk_source(Untrusted.new(bad_json));
     assert(bad_res.contains("\"passed\":false"));
     assert(bad_res.contains("E_PROSE_COMMENT_BANNED"));
@@ -306,6 +342,14 @@ test "gate analyzer passes clean code and flags prose comments, caps, leaks, and
     assert(bad_res.contains("E_STUB_FORBIDDEN"));
     assert(bad_res.contains("E_TAUTOLOGICAL_TEST"));
     assert(bad_res.contains("E_TYPE_MISMATCH"));
+
+    let rust_json = "{\"code\":\"module r uses { io }\\nimport a::b;\\npub fn f() -> Int {\\n let mut x = 1;\\n println!(\\\"hi\\\");\\n return x;\\n}\\ntest \\\"f\\\" { assert_eq(f(), 1); }\"}";
+    let rust_res = analyze_bitmunk_source(Untrusted.new(rust_json));
+    assert(rust_res.contains("\"passed\":false"));
+    assert(rust_res.contains("E_RUST_SYNTAX"));
+    assert(rust_res.contains("Replace '::' with '.'"));
+    assert(rust_res.contains("Replace 'let mut' with 'var'"));
+    assert(rust_res.contains("Replace 'println!(...)' with 'println(...)'"));
 
     let url_safe = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module u uses {}\\npub fn url() -> Str { return \\\"https://bitmunk.ai\\\"; }\\ntest \\\"u\\\" { assert_eq(url(), \\\"https://bitmunk.ai\\\"); }\"}"));
     assert(url_safe.contains("\"passed\":true"));

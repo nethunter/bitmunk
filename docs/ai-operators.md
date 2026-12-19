@@ -40,7 +40,7 @@ Bitmunk's semantic checker enforces at compile time (`E_TAINT_VIOLATION`) that t
 When `T` is a Bitmunk `struct` or `enum`:
 1. The compiler's code generator emits a compile-time **JSON Schema** string from `T`'s fields, types, and `@desc` annotations.
 2. `libbitmunk_ai.a` passes that schema as structured output (`responseJsonSchema` on Gemini, `response_format` / `format` on Qwen).
-3. Generated C11 decodes the JSON response and executes `T`'s native compiled **`where` refinement validator** before returning `Ok(T)`.
+3. Generated C11 decodes the JSON response and executes `T`'s native compiled **`where` refinement validator** before returning `.Ok(T)`.
 
 ---
 
@@ -89,18 +89,18 @@ Inline tests mock `decide<T>` and `answer<T>` deterministically in memory—incl
 
 ```bm
 test "routes confident billing ticket with mocks" with mock {
-    decide<Queue> => Queue::Billing,
+    decide<Queue> => .Billing,
     decide<Score<1, 5>> => 3,
     decide<Bool> => false,
     answer<DraftReply> => "{\"subject\":\"Re: Invoice\",\"body\":\"Refund processed.\"}",
 } {
     let out = triage_ticket(Untrusted.new(sample_json));
     match out {
-        Ok(o) => {
+        .Ok(o) => {
             assert_eq(o.escalated, false);
-            assert(o.queue == Queue::Billing);
+            assert(o.queue == .Billing);
         },
-        Err(e) => assert(false),
+        .Err(e) => assert(false),
     }
 }
 ```

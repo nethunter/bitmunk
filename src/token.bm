@@ -1,4 +1,4 @@
-module bitmunk::token uses {}
+module bitmunk.token uses {}
 
 @desc("Lexical token classification for the Bitmunk language")
 pub enum TokKind {
@@ -10,14 +10,14 @@ pub enum TokKind {
     @desc("where keyword") KwWhere,
     @desc("struct keyword") KwStruct,
     @desc("enum keyword") KwEnum,
-    @desc("trait keyword") KwTrait,
-    @desc("impl keyword") KwImpl,
     @desc("fn keyword") KwFn,
     @desc("requires keyword") KwRequires,
     @desc("ensures keyword") KwEnsures,
     @desc("let keyword") KwLet,
-    @desc("mut keyword") KwMut,
+    @desc("var keyword") KwVar,
+    @desc("mut keyword trap for Rust diagnostic") KwMut,
     @desc("return keyword") KwReturn,
+    @desc("yield keyword") KwYield,
     @desc("if keyword") KwIf,
     @desc("else keyword") KwElse,
     @desc("match keyword") KwMatch,
@@ -37,7 +37,6 @@ pub enum TokKind {
     @desc("test keyword") KwTest,
     @desc("with keyword") KwWith,
     @desc("mock keyword") KwMock,
-    @desc("extern keyword") KwExtern,
     @desc("true keyword") KwTrue,
     @desc("false keyword") KwFalse,
     @desc("self keyword") KwSelf,
@@ -51,8 +50,7 @@ pub enum TokKind {
     @desc("char literal") CharLit,
     @desc("arrow ->") Arrow,
     @desc("fat arrow =>") FatArrow,
-    @desc("path sep ::") ColonColon,
-    @desc("range ..") DotDot,
+    @desc("path sep :: trap for Rust diagnostic") ColonColon,
     @desc("equal ==") EqEq,
     @desc("not equal !=") BangEq,
     @desc("less equal <=") LtEq,
@@ -80,8 +78,8 @@ pub enum TokKind {
     @desc("assign =") Eq,
     @desc("less <") Lt,
     @desc("greater >") Gt,
-    @desc("amp &") Amp,
-    @desc("pipe |") Pipe,
+    @desc("amp & trap for Rust diagnostic") Amp,
+    @desc("pipe | trap for Rust diagnostic") Pipe,
     @desc("end of input") Eof,
 }
 
@@ -96,172 +94,173 @@ pub struct Token {
 
 @intent("Map a Bitmunk keyword string to its TokKind or Ident")
 pub fn tok_keyword(s: Str) -> TokKind {
-    match s {
-        "module" => TokKind::KwModule,
-        "import" => TokKind::KwImport,
-        "uses" => TokKind::KwUses,
-        "pub" => TokKind::KwPub,
-        "type" => TokKind::KwType,
-        "where" => TokKind::KwWhere,
-        "struct" => TokKind::KwStruct,
-        "enum" => TokKind::KwEnum,
-        "trait" => TokKind::KwTrait,
-        "impl" => TokKind::KwImpl,
-        "fn" => TokKind::KwFn,
-        "requires" => TokKind::KwRequires,
-        "ensures" => TokKind::KwEnsures,
-        "let" => TokKind::KwLet,
-        "mut" => TokKind::KwMut,
-        "return" => TokKind::KwReturn,
-        "if" => TokKind::KwIf,
-        "else" => TokKind::KwElse,
-        "match" => TokKind::KwMatch,
-        "while" => TokKind::KwWhile,
-        "for" => TokKind::KwFor,
-        "in" => TokKind::KwIn,
-        "break" => TokKind::KwBreak,
-        "continue" => TokKind::KwContinue,
-        "defer" => TokKind::KwDefer,
-        "par" => TokKind::KwPar,
-        "par_map" => TokKind::KwParMap,
-        "race" => TokKind::KwRace,
-        "timeout" => TokKind::KwTimeout,
-        "limit" => TokKind::KwLimit,
-        "decide" => TokKind::KwDecide,
-        "answer" => TokKind::KwAnswer,
-        "test" => TokKind::KwTest,
-        "with" => TokKind::KwWith,
-        "mock" => TokKind::KwMock,
-        "extern" => TokKind::KwExtern,
-        "true" => TokKind::KwTrue,
-        "false" => TokKind::KwFalse,
-        "self" => TokKind::KwSelf,
-        _ => TokKind::Ident,
-    }
+    return match s {
+        "module" => .KwModule,
+        "import" => .KwImport,
+        "uses" => .KwUses,
+        "pub" => .KwPub,
+        "type" => .KwType,
+        "where" => .KwWhere,
+        "struct" => .KwStruct,
+        "enum" => .KwEnum,
+        "fn" => .KwFn,
+        "requires" => .KwRequires,
+        "ensures" => .KwEnsures,
+        "let" => .KwLet,
+        "var" => .KwVar,
+        "mut" => .KwMut,
+        "return" => .KwReturn,
+        "yield" => .KwYield,
+        "if" => .KwIf,
+        "else" => .KwElse,
+        "match" => .KwMatch,
+        "while" => .KwWhile,
+        "for" => .KwFor,
+        "in" => .KwIn,
+        "break" => .KwBreak,
+        "continue" => .KwContinue,
+        "defer" => .KwDefer,
+        "par" => .KwPar,
+        "par_map" => .KwParMap,
+        "race" => .KwRace,
+        "timeout" => .KwTimeout,
+        "limit" => .KwLimit,
+        "decide" => .KwDecide,
+        "answer" => .KwAnswer,
+        "test" => .KwTest,
+        "with" => .KwWith,
+        "mock" => .KwMock,
+        "true" => .KwTrue,
+        "false" => .KwFalse,
+        "self" => .KwSelf,
+        _ => .Ident,
+    };
 }
 
 @intent("Construct a token with explicit kind, lexeme, integer payload, and location")
 pub fn tok_make(kind: TokKind, lexeme: Str, int_val: Int, line: Int, col: Int) -> Token {
-    Token { kind: kind, lexeme: lexeme, int_val: int_val, line: line, col: col }
+    return Token { kind: kind, lexeme: lexeme, int_val: int_val, line: line, col: col };
 }
 
 @intent("Construct a synthetic EOF token at the given position")
 pub fn tok_eof(line: Int, col: Int) -> Token {
-    Token { kind: TokKind::Eof, lexeme: "", int_val: 0, line: line, col: col }
+    return Token { kind: .Eof, lexeme: "", int_val: 0, line: line, col: col };
 }
 
 @intent("Return a stable human-readable name for a TokKind")
 pub fn tok_kind_name(kind: TokKind) -> Str {
-    match kind {
-        TokKind::KwModule => "module",
-        TokKind::KwImport => "import",
-        TokKind::KwUses => "uses",
-        TokKind::KwPub => "pub",
-        TokKind::KwType => "type",
-        TokKind::KwWhere => "where",
-        TokKind::KwStruct => "struct",
-        TokKind::KwEnum => "enum",
-        TokKind::KwTrait => "trait",
-        TokKind::KwImpl => "impl",
-        TokKind::KwFn => "fn",
-        TokKind::KwRequires => "requires",
-        TokKind::KwEnsures => "ensures",
-        TokKind::KwLet => "let",
-        TokKind::KwMut => "mut",
-        TokKind::KwReturn => "return",
-        TokKind::KwIf => "if",
-        TokKind::KwElse => "else",
-        TokKind::KwMatch => "match",
-        TokKind::KwWhile => "while",
-        TokKind::KwFor => "for",
-        TokKind::KwIn => "in",
-        TokKind::KwBreak => "break",
-        TokKind::KwContinue => "continue",
-        TokKind::KwDefer => "defer",
-        TokKind::KwPar => "par",
-        TokKind::KwParMap => "par_map",
-        TokKind::KwRace => "race",
-        TokKind::KwTimeout => "timeout",
-        TokKind::KwLimit => "limit",
-        TokKind::KwDecide => "decide",
-        TokKind::KwAnswer => "answer",
-        TokKind::KwTest => "test",
-        TokKind::KwWith => "with",
-        TokKind::KwMock => "mock",
-        TokKind::KwExtern => "extern",
-        TokKind::KwTrue => "true",
-        TokKind::KwFalse => "false",
-        TokKind::KwSelf => "self",
-        TokKind::Ident => "ident",
-        TokKind::IntLit => "int",
-        TokKind::FloatLit => "float",
-        TokKind::DecLit => "decimal",
-        TokKind::DurLit => "duration",
-        TokKind::StrLit => "string",
-        TokKind::TaggedStr => "TaggedStr",
-        TokKind::CharLit => "char",
-        TokKind::Arrow => "->",
-        TokKind::FatArrow => "=>",
-        TokKind::ColonColon => "::",
-        TokKind::DotDot => "..",
-        TokKind::EqEq => "==",
-        TokKind::BangEq => "!=",
-        TokKind::LtEq => "<=",
-        TokKind::GtEq => ">=",
-        TokKind::AndAnd => "&&",
-        TokKind::OrOr => "||",
-        TokKind::Question => "?",
-        TokKind::At => "@",
-        TokKind::Dot => ".",
-        TokKind::Comma => ",",
-        TokKind::Colon => ":",
-        TokKind::Semi => ";",
-        TokKind::LParen => "(",
-        TokKind::RParen => ")",
-        TokKind::LBrace => "{",
-        TokKind::RBrace => "}",
-        TokKind::LBracket => "[",
-        TokKind::RBracket => "]",
-        TokKind::Bang => "!",
-        TokKind::Plus => "+",
-        TokKind::Minus => "-",
-        TokKind::Star => "*",
-        TokKind::Slash => "/",
-        TokKind::Percent => "%",
-        TokKind::Eq => "=",
-        TokKind::Lt => "<",
-        TokKind::Gt => ">",
-        TokKind::Amp => "&",
-        TokKind::Pipe => "|",
-        TokKind::Eof => "EOF",
-    }
+    return match kind {
+        .KwModule => "module",
+        .KwImport => "import",
+        .KwUses => "uses",
+        .KwPub => "pub",
+        .KwType => "type",
+        .KwWhere => "where",
+        .KwStruct => "struct",
+        .KwEnum => "enum",
+        .KwFn => "fn",
+        .KwRequires => "requires",
+        .KwEnsures => "ensures",
+        .KwLet => "let",
+        .KwVar => "var",
+        .KwMut => "mut",
+        .KwReturn => "return",
+        .KwYield => "yield",
+        .KwIf => "if",
+        .KwElse => "else",
+        .KwMatch => "match",
+        .KwWhile => "while",
+        .KwFor => "for",
+        .KwIn => "in",
+        .KwBreak => "break",
+        .KwContinue => "continue",
+        .KwDefer => "defer",
+        .KwPar => "par",
+        .KwParMap => "par_map",
+        .KwRace => "race",
+        .KwTimeout => "timeout",
+        .KwLimit => "limit",
+        .KwDecide => "decide",
+        .KwAnswer => "answer",
+        .KwTest => "test",
+        .KwWith => "with",
+        .KwMock => "mock",
+        .KwTrue => "true",
+        .KwFalse => "false",
+        .KwSelf => "self",
+        .Ident => "ident",
+        .IntLit => "int",
+        .FloatLit => "float",
+        .DecLit => "decimal",
+        .DurLit => "duration",
+        .StrLit => "string",
+        .TaggedStr => "TaggedStr",
+        .CharLit => "char",
+        .Arrow => "->",
+        .FatArrow => "=>",
+        .ColonColon => "::",
+        .EqEq => "==",
+        .BangEq => "!=",
+        .LtEq => "<=",
+        .GtEq => ">=",
+        .AndAnd => "&&",
+        .OrOr => "||",
+        .Question => "?",
+        .At => "@",
+        .Dot => ".",
+        .Comma => ",",
+        .Colon => ":",
+        .Semi => ";",
+        .LParen => "(",
+        .RParen => ")",
+        .LBrace => "{",
+        .RBrace => "}",
+        .LBracket => "[",
+        .RBracket => "]",
+        .Bang => "!",
+        .Plus => "+",
+        .Minus => "-",
+        .Star => "*",
+        .Slash => "/",
+        .Percent => "%",
+        .Eq => "=",
+        .Lt => "<",
+        .Gt => ">",
+        .Amp => "&",
+        .Pipe => "|",
+        .Eof => "EOF",
+    };
 }
 
 @intent("Check whether a token kind matches the expected kind")
 pub fn tok_is(tok: Token, kind: TokKind) -> Bool {
-    tok.kind == kind
+    return tok.kind == kind;
 }
 
 test "keyword lookup covers core keywords and identifiers" {
-    assert(tok_keyword("fn") == TokKind::KwFn, "fn keyword");
-    assert(tok_keyword("struct") == TokKind::KwStruct, "struct keyword");
-    assert(tok_keyword("match") == TokKind::KwMatch, "match keyword");
-    assert(tok_keyword("par") == TokKind::KwPar, "par keyword");
-    assert(tok_keyword("par_map") == TokKind::KwParMap, "par_map keyword");
-    assert(tok_keyword("race") == TokKind::KwRace, "race keyword");
-    assert(tok_keyword("timeout") == TokKind::KwTimeout, "timeout keyword");
-    assert(tok_keyword("limit") == TokKind::KwLimit, "limit keyword");
-    assert(tok_keyword("decide") == TokKind::KwDecide, "decide keyword");
-    assert(tok_keyword("answer") == TokKind::KwAnswer, "answer keyword");
-    assert(tok_keyword("widget") == TokKind::Ident, "regular identifier");
-    assert_eq(tok_kind_name(TokKind::KwPar), "par");
-    assert_eq(tok_kind_name(TokKind::KwParMap), "par_map");
-    assert_eq(tok_kind_name(TokKind::KwRace), "race");
-    assert_eq(tok_kind_name(TokKind::KwTimeout), "timeout");
-    assert_eq(tok_kind_name(TokKind::KwLimit), "limit");
-    assert_eq(tok_kind_name(TokKind::TaggedStr), "TaggedStr");
-    let t = tok_make(TokKind::Arrow, "->", 0, 1, 5);
-    assert(tok_is(t, TokKind::Arrow), "tok_is arrow");
+    assert(tok_keyword("fn") == .KwFn, "fn keyword");
+    assert(tok_keyword("struct") == .KwStruct, "struct keyword");
+    assert(tok_keyword("match") == .KwMatch, "match keyword");
+    assert(tok_keyword("var") == .KwVar, "var keyword");
+    assert(tok_keyword("yield") == .KwYield, "yield keyword");
+    assert(tok_keyword("par") == .KwPar, "par keyword");
+    assert(tok_keyword("par_map") == .KwParMap, "par_map keyword");
+    assert(tok_keyword("race") == .KwRace, "race keyword");
+    assert(tok_keyword("timeout") == .KwTimeout, "timeout keyword");
+    assert(tok_keyword("limit") == .KwLimit, "limit keyword");
+    assert(tok_keyword("decide") == .KwDecide, "decide keyword");
+    assert(tok_keyword("answer") == .KwAnswer, "answer keyword");
+    assert(tok_keyword("widget") == .Ident, "regular identifier");
+    assert_eq(tok_kind_name(.KwVar), "var");
+    assert_eq(tok_kind_name(.KwYield), "yield");
+    assert_eq(tok_kind_name(.KwPar), "par");
+    assert_eq(tok_kind_name(.KwParMap), "par_map");
+    assert_eq(tok_kind_name(.KwRace), "race");
+    assert_eq(tok_kind_name(.KwTimeout), "timeout");
+    assert_eq(tok_kind_name(.KwLimit), "limit");
+    assert_eq(tok_kind_name(.TaggedStr), "TaggedStr");
+    let t = tok_make(.Arrow, "->", 0, 1, 5);
+    assert(tok_is(t, .Arrow), "tok_is arrow");
     assert_eq(tok_kind_name(t.kind), "->");
     let e = tok_eof(3, 1);
     assert_eq(tok_kind_name(e.kind), "EOF");

@@ -4,7 +4,7 @@ module html
 pub fn escape_html(raw: Str) -> Str {
     let sb = StrBuf.new();
     let n = raw.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         let ch = raw.slice(i, i + 1);
         if ch == "&" {

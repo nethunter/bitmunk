@@ -1,7 +1,7 @@
 module site.triage_demo uses { env, crypto, secret.expose, ai.decide, ai.answer }
 import types;
-import bm_web_kit::html;
-import bm_web_kit::security;
+import bm_web_kit.html;
+import bm_web_kit.security;
 
 @intent("Build sanitized prompt context from a validated TriageRequest")
 pub fn build_triage_context(req: TriageRequest) -> Str {
@@ -30,20 +30,20 @@ pub fn min_conf_pair(a: Float, b: Float) -> Float {
 @intent("Detect whether live Gemini credentials are configured in the environment")
 pub fn has_live_ai_key() -> Bool {
     match env.get("GEMINI_API_KEY") {
-        Some(v) => {
+        .Some(v) => {
             if v.trim() != "" {
                 return true;
             }
         },
-        None => {},
+        .None => {},
     }
     match env.get("BITMUNK_GEMINI_API_KEY") {
-        Some(v) => {
+        .Some(v) => {
             if v.trim() != "" {
                 return true;
             }
         },
-        None => {},
+        .None => {},
     }
     return false;
 }
@@ -259,7 +259,7 @@ pub fn run_live_ai_triage(req: TriageRequest, signing_key: Secret<Str>) -> Resul
     let probs = queue_probs_json(q_str);
 
     if must_escalate {
-        return Ok(format_triage_json(
+        return .Ok(format_triage_json(
             req,
             "live-gemini",
             q_str,
@@ -275,7 +275,7 @@ pub fn run_live_ai_triage(req: TriageRequest, signing_key: Secret<Str>) -> Resul
     }
 
     let draft = answer<DraftReply>(ctx, "Write a concise, helpful reply JSON with subject and body.")?;
-    return Ok(format_triage_json(
+    return .Ok(format_triage_json(
         req,
         "live-gemini",
         q_str,
@@ -294,32 +294,32 @@ pub fn run_live_ai_triage(req: TriageRequest, signing_key: Secret<Str>) -> Resul
 pub fn run_triage_demo(raw: Untrusted<Str>, signing_key: Secret<Str>) -> Str {
     let clean_res = Untrusted.validate(raw);
     let clean = match clean_res {
-        Ok(s) => s,
-        Err(e) => {
+        .Ok(s) => s,
+        .Err(e) => {
             return "{\"ok\":false,\"code\":\"E_TAINT_VALIDATION\",\"error\":\"" + json_escape(e) + "\"}";
         },
     };
     let obj_res = ensure_json_object(clean);
     let checked_json = match obj_res {
-        Ok(s) => s,
-        Err(e) => {
+        .Ok(s) => s,
+        .Err(e) => {
             return "{\"ok\":false,\"code\":\"E_INVALID_JSON\",\"error\":\"" + json_escape(e) + "\"}";
         },
     };
     let decoded = Json.decode_validated<TriageRequest>(checked_json);
     let req = match decoded {
-        Ok(v) => v,
-        Err(e) => {
+        .Ok(v) => v,
+        .Err(e) => {
             return "{\"ok\":false,\"code\":\"E_WHERE_VALIDATION\",\"error\":\"" + json_escape(e) + "\"}";
         },
     };
     if req.mode == "live" && has_live_ai_key() {
         let live_res = run_live_ai_triage(req, signing_key);
         match live_res {
-            Ok(payload) => {
+            .Ok(payload) => {
                 return payload;
             },
-            Err(e) => {
+            .Err(e) => {
                 return "{\"ok\":false,\"code\":\"E_LIVE_AI_ERROR\",\"error\":\"" + json_escape(e) + "\"}";
             },
         }
@@ -360,7 +360,7 @@ test "sandbox triage validates where invariants, escapes XSS, and redacts secret
 }
 
 test "live AI triage path executes par decide and answer deterministically with mocks" with mock {
-    decide<SupportQueue> => SupportQueue::Billing,
+    decide<SupportQueue> => .Billing,
     decide<Score<1, 5>> => 2,
     decide<Bool> => false,
     answer<DraftReply> => "{\"subject\":\"Re: Invoice 42\",\"body\":\"Refund queued.\"}",
@@ -376,12 +376,12 @@ test "live AI triage path executes par decide and answer deterministically with 
     };
     let res = run_live_ai_triage(req, key);
     match res {
-        Ok(json_out) => {
+        .Ok(json_out) => {
             assert(json_out.contains("\"execution_mode\":\"live-gemini\""));
             assert(json_out.contains("\"queue\":\"billing\""));
             assert(json_out.contains("Refund queued."));
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }

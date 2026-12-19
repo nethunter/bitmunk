@@ -1,5 +1,5 @@
 module main uses { io, crypto }
-import bm_web_kit::security;
+import bm_web_kit.security;
 import orders;
 
 @intent("Build sample request payloads including an XSS attempt for verification")
@@ -18,7 +18,7 @@ pub fn main() -> Int {
     let payloads = sample_payloads();
     let results = handle_batch(payloads, api_key, "");
     let n = results.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         println(results[i]);
         i = i + 1;
@@ -39,13 +39,13 @@ test "process_order escapes XSS, redacts secrets, and accepts DI fake signature"
     let raw: Untrusted<Str> = Untrusted.new("{\"order_id\":\"ord-9\",\"customer_name\":\"<img src=x onerror=alert(1)>\",\"customer_email\":\"eve@example.com\",\"unit_price\":\"10.00\",\"quantity\":1}");
     let res = process_order(raw, key, "mock-sig-di");
     match res {
-        Ok(receipt) => {
+        .Ok(receipt) => {
             assert_eq(receipt.order_id, "ord-9");
             assert_eq(receipt.signature, "mock-sig-di");
             assert(receipt.rendered_html.contains("&lt;img"));
             assert(!receipt.rendered_html.contains("<img"));
         },
-        Err(e) => {
+        .Err(e) => {
             eprintln(e);
             assert(false);
         },

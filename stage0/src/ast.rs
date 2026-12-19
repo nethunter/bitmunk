@@ -121,6 +121,7 @@ pub enum Stmt {
         value: Expr,
     },
     Return(Option<Expr>),
+    Yield(Expr),
     While {
         cond: Expr,
         body: Block,

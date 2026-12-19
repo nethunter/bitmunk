@@ -23,10 +23,10 @@ pub enum Expr {
 
 @intent("Evaluate expression tree")
 fn eval(e: Expr) -> Int {
-    match e {
-        Expr::Num(n) => n,
-        Expr::Add(l, r) => eval(l) + eval(r),
-    }
+    return match e {
+        .Num(n) => n,
+        .Add(l, r) => eval(l) + eval(r),
+    };
 }
 
 @intent("Side-effecting Unit helper")
@@ -36,15 +36,15 @@ fn log_val(n: Int) {
 
 @intent("Entry")
 pub fn main() -> Int {
-    let mut xs: List<Str> = [];
+    var xs: List<Str> = [];
     xs.push(crypto.sha256_hex("abc"));
-    let t = Expr::Add(Expr::Num(20), Expr::Num(22));
+    let t = Expr.Add(.Num(20), .Num(22));
     log_val(eval(t));
-    0
+    return 0;
 }
 
 test "skipped by stage0" {
-    assert_eq(eval(Expr::Num(1)), 1);
+    assert_eq(eval(Expr.Num(1)), 1);
 }
 "#;
     let prog = load_source(src, "demo.bm").expect("load_source");
@@ -78,12 +78,12 @@ fn loads_multi_module_temp_project() {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(
         dir.join("src/helper.bm"),
-        "module helper uses {}\npub fn twice(x: Int) -> Int { x * 2 }\n",
+        "module helper uses {}\npub fn twice(x: Int) -> Int { return x * 2; }\n",
     )
     .unwrap();
     fs::write(
         dir.join("src/main.bm"),
-        "module main uses {}\nimport helper\npub fn main() -> Int { twice(21) }\n",
+        "module main uses {}\nimport helper\npub fn main() -> Int { return twice(21); }\n",
     )
     .unwrap();
     let prog = load_program(&dir).expect("load temp project");

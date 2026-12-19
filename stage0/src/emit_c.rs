@@ -30,6 +30,7 @@ struct Emitter<'a> {
     scopes: Vec<HashMap<String, (String, Ty)>>,
     tmp_id: u64,
     cur_ret: Ty,
+    yield_stack: Vec<(String, String, Option<Ty>, Option<Ty>)>,
 }
 
 impl<'a> Emitter<'a> {
@@ -47,6 +48,7 @@ impl<'a> Emitter<'a> {
             scopes: Vec::new(),
             tmp_id: 0,
             cur_ret: Ty::Unit,
+            yield_stack: Vec::new(),
         }
     }
 
@@ -176,6 +178,7 @@ impl<'a> Emitter<'a> {
                     self.scan_expr(value);
                 }
                 Stmt::Return(Some(e)) => self.scan_expr(e),
+                Stmt::Yield(e) => self.scan_expr(e),
                 Stmt::While { cond, body } => {
                     self.scan_expr(cond);
                     self.scan_block(body);
@@ -494,13 +497,101 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_block(&mut self, w: &mut String, b: &Block, want_val: bool) -> Option<CVal> {
+        self.emit_block_exp(w, b, want_val, None)
+    }
+
+    fn block_has_yield(b: &Block) -> bool {
+        let multi = b.stmts.len() > 1;
+        for s in &b.stmts {
+            match s {
+                Stmt::Yield(_) => return true,
+                Stmt::While { body, .. } => {
+                    if Self::block_has_yield(body) {
+                        return true;
+                    }
+                }
+                Stmt::Expr { expr, has_semi } => match expr {
+                    Expr::If {
+                        then_branch,
+                        else_branch,
+                        ..
+                    } if else_branch.is_none() || multi || *has_semi => {
+                        if Self::block_has_yield(then_branch) {
+                            return true;
+                        }
+                        if let Some(el) = else_branch {
+                            if let Expr::Block(eb) = el.as_ref() {
+                                if Self::block_has_yield(eb) {
+                                    return true;
+                                }
+                            } else if let Expr::If { then_branch: t2, else_branch: e2, .. } = el.as_ref() {
+                                if Self::block_has_yield(t2)
+                                    || matches!(e2.as_deref(), Some(Expr::Block(eb2)) if Self::block_has_yield(eb2))
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    Expr::Block(ib) if multi || *has_semi => {
+                        if Self::block_has_yield(ib) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn emit_block_exp(
+        &mut self,
+        w: &mut String,
+        b: &Block,
+        want_val: bool,
+        expected: Option<&Ty>,
+    ) -> Option<CVal> {
+        if want_val && Self::block_has_yield(b) {
+            let bres = self.fresh("bres");
+            let ylbl = format!("__bm_yend_{bres}");
+            self.yield_stack
+                .push((bres.clone(), ylbl.clone(), expected.cloned(), None));
+            self.push_scope();
+            let mut body_buf = String::new();
+            for s in &b.stmts {
+                self.emit_stmt(&mut body_buf, s);
+            }
+            self.pop_scope();
+            let (_, _, exp_opt, inf_opt) = self.yield_stack.pop().unwrap();
+            let res_ty = exp_opt
+                .filter(|t| *t != Ty::Unit)
+                .or(inf_opt)
+                .unwrap_or(Ty::Unit);
+            if res_ty == Ty::Unit {
+                w.push_str(&body_buf);
+                let _ = writeln!(w, "    {ylbl}: ;");
+                return Some(CVal {
+                    code: "BM_UNIT".into(),
+                    ty: Ty::Unit,
+                });
+            }
+            let _ = writeln!(w, "    {} {bres} = {};", self.c_ty(&res_ty), self.zero_val(&res_ty));
+            w.push_str(&body_buf);
+            let _ = writeln!(w, "    {ylbl}: ;");
+            return Some(CVal {
+                code: bres,
+                ty: res_ty,
+            });
+        }
         self.push_scope();
         for s in &b.stmts {
             self.emit_stmt(w, s);
         }
         let res = if let Some(t) = &b.tail {
             if want_val {
-                Some(self.emit_expr(w, t))
+                Some(self.emit_expr_exp(w, t, expected))
             } else {
                 self.emit_expr_stmt(w, t);
                 None
@@ -552,7 +643,7 @@ impl<'a> Emitter<'a> {
                     (Some(Ty::List(elem)), Expr::List(elems)) if elems.is_empty() => {
                         self.emit_list_with_elem_ty(w, elems, Some(elem))
                     }
-                    _ => self.emit_expr(w, value),
+                    _ => self.emit_expr_exp(w, value, ann_ty.as_ref()),
                 };
                 if name == "_" {
                     if val.code != "BM_UNIT" && !val.code.is_empty() {
@@ -570,7 +661,7 @@ impl<'a> Emitter<'a> {
                     (Ty::List(elem), Expr::List(elems)) if elems.is_empty() => {
                         self.emit_list_with_elem_ty(w, elems, Some(elem))
                     }
-                    _ => self.emit_expr(w, value),
+                    _ => self.emit_expr_exp(w, value, Some(&lhs.ty)),
                 };
                 let _ = writeln!(w, "    {} = {};", lhs.code, rhs.code);
             }
@@ -583,9 +674,26 @@ impl<'a> Emitter<'a> {
                     (Ty::List(elem), Expr::List(elems)) if elems.is_empty() => {
                         self.emit_list_with_elem_ty(w, elems, Some(elem))
                     }
-                    _ => self.emit_expr(w, e),
+                    _ => self.emit_expr_exp(w, e, Some(&cur_ret)),
                 };
                 let _ = writeln!(w, "    return {};", ev.code);
+            }
+            Stmt::Yield(e) => {
+                let exp_ty = self.yield_stack.last().and_then(|(_, _, exp, inf)| {
+                    inf.clone().or_else(|| exp.clone().filter(|t| *t != Ty::Unit))
+                });
+                let ev = self.emit_expr_exp(w, e, exp_ty.as_ref());
+                if let Some((bres, ylbl, _, inf)) = self.yield_stack.last_mut() {
+                    if inf.is_none() && ev.ty != Ty::Unit && ev.ty != Ty::Never {
+                        *inf = Some(ev.ty.clone());
+                    }
+                    let bres = bres.clone();
+                    let ylbl = ylbl.clone();
+                    if ev.ty != Ty::Unit && ev.ty != Ty::Never && ev.code != "BM_UNIT" && !ev.code.is_empty() {
+                        let _ = writeln!(w, "    {bres} = {};", ev.code);
+                    }
+                    let _ = writeln!(w, "    goto {ylbl};");
+                }
             }
             Stmt::While { cond, body } => {
                 w.push_str("    while (1) {\n");
@@ -640,7 +748,41 @@ impl<'a> Emitter<'a> {
         Ty::Int
     }
 
+    fn resolve_enum_for_variant(&self, vname: &str, expected: Option<&Ty>) -> String {
+        if let Some(Ty::Enum(en)) = expected {
+            if let Some(&idx) = self.prog.enum_idx.get(en) {
+                if self.prog.enums[idx].variants.iter().any(|v| v.name == vname) {
+                    return en.clone();
+                }
+            }
+        }
+        let matches: Vec<&str> = self
+            .prog
+            .enums
+            .iter()
+            .filter(|e| e.variants.iter().any(|v| v.name == vname))
+            .map(|e| e.name.as_str())
+            .collect();
+        if matches.len() == 1 {
+            return matches[0].to_string();
+        }
+        panic!("cannot uniquely resolve enum variant `.{vname}` (expected={expected:?}, matches={matches:?})");
+    }
+
+    fn variant_field_tys(&self, en: &str, vn: &str) -> Vec<Ty> {
+        if let Some(&idx) = self.prog.enum_idx.get(en) {
+            if let Some(v) = self.prog.enums[idx].variants.iter().find(|v| v.name == vn) {
+                return v.fields.iter().map(|f| f.ty.clone()).collect();
+            }
+        }
+        Vec::new()
+    }
+
     fn emit_expr(&mut self, w: &mut String, expr: &Expr) -> CVal {
+        self.emit_expr_exp(w, expr, None)
+    }
+
+    fn emit_expr_exp(&mut self, w: &mut String, expr: &Expr, expected: Option<&Ty>) -> CVal {
         match expr {
             Expr::Int(v) => CVal {
                 code: format!("((int64_t){v}LL)"),
@@ -655,11 +797,17 @@ impl<'a> Emitter<'a> {
                 ty: Ty::Str,
             },
             Expr::Ident(n) => {
+                if n == "Unit" {
+                    return CVal {
+                        code: "BM_UNIT".into(),
+                        ty: Ty::Unit,
+                    };
+                }
                 if n == "None" {
-                    let k = self.cur_ret.mangled_key();
+                    let k = expected.unwrap_or(&self.cur_ret).mangled_key();
                     return CVal {
                         code: format!("__bm_none_{k}()"),
-                        ty: self.cur_ret.clone(),
+                        ty: expected.unwrap_or(&self.cur_ret).clone(),
                     };
                 }
                 if let Some((cn, ty)) = self.lookup_var(n) {
@@ -671,10 +819,17 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
-            Expr::Path(en, vn) => CVal {
-                code: format!("__bm_mk_{}_{}()", mangle_ident(en), mangle_ident(vn)),
-                ty: Ty::Enum(en.clone()),
-            },
+            Expr::Path(en, vn) => {
+                let eff_en = if en.is_empty() {
+                    self.resolve_enum_for_variant(vn, expected)
+                } else {
+                    en.clone()
+                };
+                CVal {
+                    code: format!("__bm_mk_{}_{}()", mangle_ident(&eff_en), mangle_ident(vn)),
+                    ty: Ty::Enum(eff_en),
+                }
+            }
             Expr::Unary(op, inner) => {
                 let v = self.emit_expr(w, inner);
                 match op {
@@ -689,9 +844,17 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Binary(op, l, r) => self.emit_binary(w, *op, l, r),
-            Expr::Call { callee, args } => self.emit_call(w, callee, args),
+            Expr::Call { callee, args } => self.emit_call(w, callee, args, expected),
             Expr::MethodCall { recv, method, args } => self.emit_method(w, recv, method, args),
             Expr::Field { obj, field } => {
+                if let Expr::Ident(ns) = obj.as_ref() {
+                    if self.lookup_var(ns).is_none() && self.prog.enum_idx.contains_key(ns) {
+                        return CVal {
+                            code: format!("__bm_mk_{}_{}()", mangle_ident(ns), mangle_ident(field)),
+                            ty: Ty::Enum(ns.clone()),
+                        };
+                    }
+                }
                 let ov = self.emit_expr(w, obj);
                 let fty = self.lookup_field_ty(&ov.ty, field);
                 CVal {
@@ -715,24 +878,37 @@ impl<'a> Emitter<'a> {
                 let t = self.fresh("st");
                 let cn = mangle_ident(name);
                 let _ = writeln!(w, "    {cn} {t} = {{0}};");
+                let struct_ty = Ty::Struct(name.clone());
                 for (fname, fexpr) in fields {
-                    let fv = self.emit_expr(w, fexpr);
+                    let fty = self.lookup_field_ty(&struct_ty, fname);
+                    let fv = match (&fty, fexpr) {
+                        (Ty::List(elem), Expr::List(elems)) if elems.is_empty() => {
+                            self.emit_list_with_elem_ty(w, elems, Some(elem))
+                        }
+                        _ => self.emit_expr_exp(w, fexpr, Some(&fty)),
+                    };
                     let _ = writeln!(w, "    {t}.{} = {};", mangle_ident(fname), fv.code);
                 }
                 CVal {
                     code: t,
-                    ty: Ty::Struct(name.clone()),
+                    ty: struct_ty,
                 }
             }
-            Expr::List(elems) => self.emit_list_with_elem_ty(w, elems, None),
+            Expr::List(elems) => {
+                let elem_exp = match expected {
+                    Some(Ty::List(inner)) => Some(inner.as_ref()),
+                    _ => None,
+                };
+                self.emit_list_with_elem_ty(w, elems, elem_exp)
+            }
             Expr::If {
                 cond,
                 then_branch,
                 else_branch,
-            } => self.emit_if_expr(w, cond, then_branch, else_branch.as_deref()),
-            Expr::Match { scrutinee, arms } => self.emit_match(w, scrutinee, arms),
+            } => self.emit_if_expr(w, cond, then_branch, else_branch.as_deref(), expected),
+            Expr::Match { scrutinee, arms } => self.emit_match(w, scrutinee, arms, expected),
             Expr::Block(b) => self
-                .emit_block(w, b, true)
+                .emit_block_exp(w, b, true, expected)
                 .unwrap_or(CVal {
                     code: "BM_UNIT".into(),
                     ty: Ty::Unit,
@@ -746,7 +922,10 @@ impl<'a> Emitter<'a> {
         elems: &[Expr],
         expected_elem: Option<&Ty>,
     ) -> CVal {
-        let evaled: Vec<CVal> = elems.iter().map(|e| self.emit_expr(w, e)).collect();
+        let evaled: Vec<CVal> = elems
+            .iter()
+            .map(|e| self.emit_expr_exp(w, e, expected_elem))
+            .collect();
         let ety = expected_elem
             .cloned()
             .or_else(|| evaled.first().map(|v| v.ty.clone()))
@@ -765,8 +944,19 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_binary(&mut self, w: &mut String, op: BinOp, lhs: &Expr, rhs: &Expr) -> CVal {
-        let l = self.emit_expr(w, lhs);
-        let r = self.emit_expr(w, rhs);
+        let l_is_dot = matches!(lhs, Expr::Path(en, _) if en.is_empty());
+        let r_is_dot = matches!(rhs, Expr::Path(en, _) if en.is_empty());
+        let (l, r) = if (op == BinOp::Eq || op == BinOp::Neq) && l_is_dot && !r_is_dot {
+            let rv = self.emit_expr(w, rhs);
+            let lv = self.emit_expr_exp(w, lhs, Some(&rv.ty));
+            (lv, rv)
+        } else if (op == BinOp::Eq || op == BinOp::Neq) && r_is_dot && !l_is_dot {
+            let lv = self.emit_expr(w, lhs);
+            let rv = self.emit_expr_exp(w, rhs, Some(&lv.ty));
+            (lv, rv)
+        } else {
+            (self.emit_expr(w, lhs), self.emit_expr(w, rhs))
+        };
         if l.ty == Ty::Str || r.ty == Ty::Str {
             return match op {
                 BinOp::Add => CVal {
@@ -831,8 +1021,67 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn emit_call(&mut self, w: &mut String, callee: &str, args: &[Expr]) -> CVal {
-        let vals: Vec<CVal> = args.iter().map(|a| self.emit_expr(w, a)).collect();
+    fn emit_call(
+        &mut self,
+        w: &mut String,
+        callee: &str,
+        args: &[Expr],
+        expected: Option<&Ty>,
+    ) -> CVal {
+        if let Some(vn) = callee.strip_prefix('.') {
+            let en = self.resolve_enum_for_variant(vn, expected);
+            let ftys = self.variant_field_tys(&en, vn);
+            let vals: Vec<CVal> = args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| self.emit_expr_exp(w, a, ftys.get(i)))
+                .collect();
+            let joined = vals.iter().map(|v| v.code.as_str()).collect::<Vec<_>>().join(", ");
+            return CVal {
+                code: format!("__bm_mk_{}_{}({joined})", mangle_ident(&en), mangle_ident(vn)),
+                ty: Ty::Enum(en),
+            };
+        }
+        let target_wrap = match expected {
+            Some(t @ (Ty::Result(_, _) | Ty::Option(_))) => t.clone(),
+            _ => self.cur_ret.clone(),
+        };
+        let param_tys: Vec<Ty> = self
+            .prog
+            .fn_idx
+            .get(callee)
+            .map(|&i| self.prog.fns[i].params.iter().map(|(_, t)| t.clone()).collect())
+            .unwrap_or_default();
+        let vals: Vec<CVal> = if callee == "assert_eq" && args.len() >= 2 {
+            let l_is_dot = matches!(args[0], Expr::Path(ref en, _) if en.is_empty());
+            let r_is_dot = matches!(args[1], Expr::Path(ref en, _) if en.is_empty());
+            if l_is_dot && !r_is_dot {
+                let rv = self.emit_expr(w, &args[1]);
+                let lv = self.emit_expr_exp(w, &args[0], Some(&rv.ty));
+                vec![lv, rv]
+            } else {
+                let lv = self.emit_expr(w, &args[0]);
+                let rv = self.emit_expr_exp(w, &args[1], Some(&lv.ty));
+                vec![lv, rv]
+            }
+        } else {
+            args.iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let inner_exp = if i == 0 {
+                        match (callee, &target_wrap) {
+                            ("Ok", Ty::Result(ok, _)) => Some(ok.as_ref()),
+                            ("Err", Ty::Result(_, er)) => Some(er.as_ref()),
+                            ("Some", Ty::Option(inner)) => Some(inner.as_ref()),
+                            _ => param_tys.get(i),
+                        }
+                    } else {
+                        param_tys.get(i)
+                    };
+                    self.emit_expr_exp(w, a, inner_exp)
+                })
+                .collect()
+        };
         match callee {
             "println" if !vals.is_empty() => {
                 let _ = writeln!(w, "    bm_io_println({});", vals[0].code);
@@ -857,28 +1106,30 @@ impl<'a> Emitter<'a> {
                 let _ = writeln!(w, "    bm_assert({cond}, \"assert_eq failed\", __FILE__, __LINE__);");
                 return CVal { code: "BM_UNIT".into(), ty: Ty::Unit };
             }
+            "Ok" if vals.is_empty() => {
+                let eff_t = match &target_wrap {
+                    Ty::Result(_, _) => target_wrap.clone(),
+                    _ => Ty::Result(Box::new(Ty::Unit), Box::new(Ty::Str)),
+                };
+                let k = eff_t.mangled_key();
+                return CVal { code: format!("__bm_ok_{k}(BM_UNIT)"), ty: eff_t };
+            }
             "Ok" if !vals.is_empty() => {
-                let k = self.cur_ret.mangled_key();
-                return CVal { code: format!("__bm_ok_{k}({})", vals[0].code), ty: self.cur_ret.clone() };
+                let k = target_wrap.mangled_key();
+                return CVal { code: format!("__bm_ok_{k}({})", vals[0].code), ty: target_wrap };
             }
             "Err" if !vals.is_empty() => {
-                let k = self.cur_ret.mangled_key();
-                return CVal { code: format!("__bm_err_{k}({})", vals[0].code), ty: self.cur_ret.clone() };
+                let k = target_wrap.mangled_key();
+                return CVal { code: format!("__bm_err_{k}({})", vals[0].code), ty: target_wrap };
             }
             "Some" if !vals.is_empty() => {
-                let k = self.cur_ret.mangled_key();
-                return CVal { code: format!("__bm_some_{k}({})", vals[0].code), ty: self.cur_ret.clone() };
+                let k = target_wrap.mangled_key();
+                return CVal { code: format!("__bm_some_{k}({})", vals[0].code), ty: target_wrap };
             }
             _ => {}
         }
 
         let joined = vals.iter().map(|v| v.code.as_str()).collect::<Vec<_>>().join(", ");
-        if let Some((en, vn)) = callee.split_once("::") {
-            return CVal {
-                code: format!("__bm_mk_{}_{}({joined})", mangle_ident(en), mangle_ident(vn)),
-                ty: Ty::Enum(en.to_string()),
-            };
-        }
         let ret_ty = self
             .prog
             .fn_idx
@@ -892,9 +1143,22 @@ impl<'a> Emitter<'a> {
     }
 
     fn emit_method(&mut self, w: &mut String, recv: &Expr, meth: &str, args: &[Expr]) -> CVal {
-        // Static stdlib calls ONLY when receiver is an unbound namespace identifier
+        // Static stdlib calls or Enum.Variant(args) ONLY when receiver is an unbound identifier
         if let Expr::Ident(ns) = recv {
             if self.lookup_var(ns).is_none() {
+                if self.prog.enum_idx.contains_key(ns) {
+                    let ftys = self.variant_field_tys(ns, meth);
+                    let vals: Vec<CVal> = args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| self.emit_expr_exp(w, a, ftys.get(i)))
+                        .collect();
+                    let joined = vals.iter().map(|v| v.code.as_str()).collect::<Vec<_>>().join(", ");
+                    return CVal {
+                        code: format!("__bm_mk_{}_{}({joined})", mangle_ident(ns), mangle_ident(meth)),
+                        ty: Ty::Enum(ns.clone()),
+                    };
+                }
                 let vals: Vec<CVal> = args.iter().map(|a| self.emit_expr(w, a)).collect();
                 if let Some(res) = self.try_static_stdlib(w, ns, meth, &vals) {
                     return res;
@@ -903,7 +1167,14 @@ impl<'a> Emitter<'a> {
         }
 
         let rv = self.emit_expr(w, recv);
-        let vals: Vec<CVal> = args.iter().map(|a| self.emit_expr(w, a)).collect();
+        let push_exp = match &rv.ty {
+            Ty::List(inner) if meth == "push" => Some(inner.as_ref().clone()),
+            _ => None,
+        };
+        let vals: Vec<CVal> = args
+            .iter()
+            .map(|a| self.emit_expr_exp(w, a, push_exp.as_ref()))
+            .collect();
         match &rv.ty {
             Ty::Str => match meth {
                 "len" => CVal { code: format!("((int64_t)bm_str_len({}))", rv.code), ty: Ty::Int },
@@ -1038,19 +1309,24 @@ impl<'a> Emitter<'a> {
         cond: &Expr,
         then_b: &Block,
         else_e: Option<&Expr>,
+        expected: Option<&Ty>,
     ) -> CVal {
+        let want_val = else_e.is_some() && !matches!(expected, Some(Ty::Unit));
         let cv = self.emit_expr(w, cond);
         let mut tbuf = String::new();
-        let tv = self.emit_block(&mut tbuf, then_b, true);
+        let tv = self.emit_block_exp(&mut tbuf, then_b, want_val, expected);
         let mut ebuf = String::new();
-        let ev = else_e.map(|el| self.emit_expr(&mut ebuf, el));
+        let ev = else_e.map(|el| self.emit_expr_exp(&mut ebuf, el, expected));
 
-        let res_ty = tv
-            .as_ref()
-            .filter(|v| v.ty != Ty::Unit && v.ty != Ty::Never)
-            .or_else(|| ev.as_ref().filter(|v| v.ty != Ty::Unit && v.ty != Ty::Never))
-            .map(|v| v.ty.clone())
-            .unwrap_or(Ty::Unit);
+        let res_ty = if !want_val {
+            Ty::Unit
+        } else {
+            tv.as_ref()
+                .filter(|v| v.ty != Ty::Unit && v.ty != Ty::Never)
+                .or_else(|| ev.as_ref().filter(|v| v.ty != Ty::Unit && v.ty != Ty::Never))
+                .map(|v| v.ty.clone())
+                .unwrap_or(Ty::Unit)
+        };
 
         if res_ty == Ty::Unit {
             let _ = write!(w, "    if ({}) {{\n{tbuf}", cv.code);
@@ -1093,7 +1369,13 @@ impl<'a> Emitter<'a> {
         CVal { code: r, ty: res_ty }
     }
 
-    fn emit_match(&mut self, w: &mut String, scrut: &Expr, arms: &[MatchArm]) -> CVal {
+    fn emit_match(
+        &mut self,
+        w: &mut String,
+        scrut: &Expr,
+        arms: &[MatchArm],
+        expected: Option<&Ty>,
+    ) -> CVal {
         let sv = self.emit_expr(w, scrut);
         let scr = self.fresh("scr");
         let _ = writeln!(w, "    {} {scr} = {};", self.c_ty(&sv.ty), sv.code);
@@ -1105,7 +1387,7 @@ impl<'a> Emitter<'a> {
             let mut abuf = String::new();
             self.push_scope();
             self.bind_pat(&mut abuf, &scr, &sv.ty, &arm.pat);
-            let bv = self.emit_expr(&mut abuf, &arm.body);
+            let bv = self.emit_expr_exp(&mut abuf, &arm.body, expected);
             self.pop_scope();
             if res_ty == Ty::Unit && bv.ty != Ty::Unit && bv.ty != Ty::Never {
                 res_ty = bv.ty.clone();
@@ -1151,6 +1433,9 @@ impl<'a> Emitter<'a> {
                         (Ty::Result(_, _), "Err") => format!("!{scr}.is_ok"),
                         (Ty::Option(_), "Some") => format!("{scr}.is_some"),
                         (Ty::Option(_), "None") => format!("!{scr}.is_some"),
+                        (Ty::Enum(en), vn) => {
+                            format!("({scr}.tag == {}_TAG_{})", mangle_ident(en), mangle_ident(vn))
+                        }
                         _ => "true".into(),
                     }
                 }
@@ -1169,7 +1454,11 @@ impl<'a> Emitter<'a> {
                 variant,
                 binds,
             } => {
-                if let Some(en) = enum_name {
+                let user_en = enum_name.as_deref().or(match scr_ty {
+                    Ty::Enum(en) => Some(en.as_str()),
+                    _ => None,
+                });
+                if let Some(en) = user_en {
                     if let Some(&eidx) = self.prog.enum_idx.get(en) {
                         if let Some(var) = self.prog.enums[eidx]
                             .variants

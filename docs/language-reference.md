@@ -11,11 +11,12 @@ Every `.bm` file starts with a `module` declaration listing the capabilities it 
 ```bm
 module orders uses { io, crypto, ai.decide }
 import types;
-import bm_web_kit::sql;
+import bm_web_kit.sql;
 ```
 
 - **Intra-package imports**: `import foo;` resolves to `src/foo.bm`.
-- **Cross-package imports**: `import pkg::mod_name;` resolves to `<dep.path>/src/mod_name.bm` declared in `acorn.bm`.
+- **Cross-package imports**: `import pkg.mod_name;` resolves to `<dep.path>/src/mod_name.bm` declared in `acorn.bm`.
+- **Dot-only paths**: `::` is banned everywhere (`E_RUST_SYNTAX`); modules, imports, and enum variants use `.` exclusively.
 - **Supported capabilities**: `io`, `fs`, `env`, `net`, `crypto`, `proc`, `ffi`, `ai.decide`, `ai.answer`, `secret.expose`.
 - **No prose comments**: `//` and `/* ... */` are lex errors (`E_PROSE_COMMENT_BANNED`). Use structured attributes instead:
   - `@intent("...")` on functions, structs, and enums
@@ -27,21 +28,24 @@ import bm_web_kit::sql;
 
 ## 2. The 7-Pillar Data Type System
 
-Bitmunk enforces strict static typing with **zero implicit coercions** (`Int`, `Float`, and `Decimal` never mix implicitly).
+Bitmunk enforces strict static typing with **zero implicit coercions** (`Int`, `Float`, and `Decimal` never mix implicitly) and **one canonical name per type** (`i64`, `i32`, `u8`, `usize`, `f64`, `str`, `String`, `bool`, `char`, `Vec`, `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `Box`, `Arc`, `Rc` are rejected with `E_NONCANONICAL_TYPE`).
 
 | Pillar | Types | Semantics & Representation |
 |---|---|---|
-| **1. Fixed-Width Scalars** | `Int`, `Float`, `Decimal`, `Bool`, `Byte`, `Char`, `Unit`, `Duration`, `Instant`, `Uuid` | `Int` is checked 64-bit signed (`i64` trapping on overflow/div-zero); `Decimal` (`19.99d`) is 128-bit exact fixed-point; `Duration` literals (`100ms`, `5s`, `2m`). |
-| **2. Unified Text & Binary** | `Str`, `Bytes`, `StrBuf`, `Interp` | Immutable ARC-managed UTF-8 `Str` and `Bytes` (zero-alloc for static literals, zero `'a` lifetimes); mutable `StrBuf` for lexing/codegen; `Interp` for tagged safe interpolation (`sql"..."`, `html"..."`). |
-| **3. Deterministic CoW Collections** | `List<T>`, `Map<K, V>`, `Set<T>`, `(A, B)` | Copy-on-Write dynamic arrays and **insertion-ordered** hash maps/sets (`IndexMap`/`IndexSet`), guaranteeing deterministic iteration across tests and self-hosting builds. |
+| **1. Fixed-Width Scalars** | `Int`, `Float`, `Decimal`, `Bool`, `Byte`, `Char`, `Unit`, `Duration`, `Instant`, `Uuid` | `Int` is checked 64-bit signed (trapping on overflow/div-zero); `Decimal` (`19.99d`) is 128-bit exact fixed-point; `Duration` literals (`100ms`, `5s`, `2m`). |
+| **2. Unified Text & Binary** | `Str`, `Bytes`, `StrBuf`, `ByteBuf`, `Interp` | Immutable ARC-managed UTF-8 `Str` and `Bytes` (zero-alloc for static literals, zero `'a` lifetimes); `f"hello {x}"` returns `Str` (auto-formatting `Int`, `Float`, `Decimal`, `Bool`, `Char`, `Uuid`, `Str`); mutable `StrBuf`/`ByteBuf` builders; `Interp` for tagged safe interpolation (`sql"..."`, `html"..."`). |
+| **3. Deterministic CoW Collections** | `List<T>`, `Map<K, V>`, `Set<T>` | Copy-on-Write dynamic arrays and **insertion-ordered** hash maps/sets (`IndexMap`/`IndexSet`), guaranteeing deterministic iteration. Positional tuples `()` and `(A, B)` are removed (`E_RUST_SYNTAX`) — use named `struct` types. |
 | **4. Algebraic Data Types** | `struct`, `enum` | Zero-macro compile-time `BmTypeInfo` reflection + JSON Schema; recursive `enum` variants automatically ARC-box cyclic fields without manual `Box<T>`. |
 | **5. Explicit Absence & Errors** | `Option<T>`, `Result<T, E>` | No `null`, no exceptions. All `Option`/`Result` and non-`Unit` values are `must_use`. Propagate cleanly with `?`. |
-| **6. Trust & Security Wrappers** | `Untrusted<T>`, `Secret<T>` | Compiler-enforced taint tracking and secret redaction across external I/O, sinks, logs, JSON, and AI prompt slots. |
+| **6. Trust & Security Wrappers** | `Untrusted<T>`, `Secret<T>` | Compiler-enforced taint tracking and secret redaction across external I/O, sinks, logs, JSON, `f"..."`, tagged strings, and AI prompt slots. |
 | **7. AI & Dynamic Data** | `Score<MIN, MAX>`, `Decision<T>`, `Json` | Compile-time bounded rubric scores (`2..=255` levels), calibrated decision results, and lossless dynamic `Json`. |
 
 ---
 
-## 3. Executable `where` Refinement Clauses
+## 3. Bindings, Mutability & Executable `where` Clauses
+
+- **Strict read-only `let` vs explicit `var`**: `let` bindings are strictly read-only (`E_IMMUTABLE_BINDING` rejects reassignment, field writes, and mutating methods). Declare mutable bindings with `var`. `let mut`, `var mut`, and `mut` parameters are rejected with `E_RUST_SYNTAX`.
+- Function/closure parameters, `for` variables, and `match` pattern bindings are always read-only. Builder handles (`StrBuf`, `ByteBuf`) remain appendable via `let`; reassigning the variable itself requires `var`.
 
 Both `type` aliases and `struct` declarations accept pure, side-effect-free `where` invariants compiled directly into native C11 validators (`__bm_validate_<Type>`):
 
@@ -58,12 +62,12 @@ pub struct OrderRequest {
 ```
 
 - `where` clauses are checked for purity (`E_IMPURE_WHERE` rejects I/O, mutation, or AI calls).
-- `Json.decode_validated<OrderRequest>(raw_untrusted)` parses JSON, decodes every field, and runs the compiled `where` validator before returning `Ok(OrderRequest)`.
-- `answer<DraftReply>(ctx, prompt)` automatically validates model output against `DraftReply`'s `where` clause before returning `Ok(DraftReply)`.
+- `Json.decode_validated<OrderRequest>(raw_untrusted)` parses JSON, decodes every field, and runs the compiled `where` validator before returning `.Ok(OrderRequest)`.
+- `answer<DraftReply>(ctx, prompt)` automatically validates model output against `DraftReply`'s `where` clause before returning `.Ok(DraftReply)`.
 
 ---
 
-## 4. Functions, Contracts & `defer`
+## 4. Functions, Explicit `return`, Contracts & `defer`
 
 ```bm
 @intent("Compute discounted order total safely")
@@ -75,34 +79,46 @@ pub fn apply_discount(subtotal: Decimal, discount: Decimal) -> Result<Decimal, S
         println("tx_guard: commit_or_rollback_complete");
     }
     if discount > subtotal {
-        return Err("discount exceeds subtotal");
+        return .Err(f"discount {discount} exceeds subtotal {subtotal}");
     }
-    return Ok(subtotal - discount);
+    return .Ok(subtotal - discount);
 }
 ```
 
-- Explicit parameter types, explicit return types, and explicit `return` statements are required.
+- Explicit parameter types, explicit return types, and explicit `return <expr>;` on all paths are required for non-`Unit` functions and `-> R` typed closures (`E_MISSING_RETURN`).
+- Single-expression `match` arms (`.Pat => expr,`) and single-expression `{ expr }` branches (`if c { a } else { b }`) omit `yield`.
+- Multi-statement (`>= 2` statements) value blocks (`if`/`else` value branches, `match` value arms, `{ ... }` value blocks) require explicit `yield <expr>;` (`E_MISSING_YIELD`). `yield` outside a value block is rejected (`E_YIELD_OUTSIDE_BLOCK`), and `return` always exits the enclosing function.
+- Unreachable statements after unconditional `return`/`yield`/`break`/`continue`, or bindings whose RHS returns on all branches, are rejected (`E_UNREACHABLE_CODE`).
+- Unparenthesized `if c { a } else { b }.method()` and `match x { ... }.method()` work for lowercase (`snake_case`) field/method chains while stopping before `.PascalCase` enum variants.
 - `requires` executes at function entry; `ensures` checks the return value (`result`).
-- `defer { ... }` blocks execute deterministically in **LIFO** order before every `return`, `?` early exit, `break`, `continue`, and normal scope exit.
+- `defer { ... }` blocks execute deterministically in **LIFO** order before every `return`, `yield`, `?` early exit, `break`, `continue`, and normal scope exit.
 
 ---
 
-## 5. Generics, Traits & Recursive Enums
+## 5. Generics, Enum Variants & Recursive Enums
 
-Bitmunk supports statically monomorphized generic structs, enums, functions, and `trait`/`impl` blocks:
+Bitmunk supports statically monomorphized generic structs, enums, and functions. Unimplemented Rust keywords (`trait`, `impl`, `extern`, `use`, `mod`, `const`) and syntax (`name!(...)`, `vec![...]`, `&`, `'a`, `|x|`, `.unwrap()`, `.expect()`) are rejected with `E_RUST_SYNTAX`.
+
+Enum variants must use **PascalCase** (`E_INVALID_VARIANT_NAME`) and **Swift/Zig dot syntax** in both expressions and `match` patterns:
 
 ```bm
-pub trait Summarizable {
-    fn summarize(self) -> Str;
-}
-
 pub enum Expr {
     Lit(Int),
     Add(Expr, Expr),
 }
+
+pub fn eval_expr(e: Expr) -> Int {
+    return match e {
+        .Lit(n) => n,
+        .Add(l, r) => eval_expr(l) + eval_expr(r),
+    };
+}
 ```
 
-Cyclic fields inside `Expr::Add(Expr, Expr)` are automatically detected by Bitmunk's semantic checker and lowered to ARC heap pointers (`bm_arc_alloc` / `bm_arc_retain` / `bm_arc_release`), so recursive ASTs require zero manual boxing.
+- Use `.Variant` / `.Variant(args)` when expected type context names the enum (returns, typed `let`/`var`, struct fields, call args, `list[i]`, `list.push(.Variant)`, `for x in list`, `expr?`, `match` payload bindings, `.Variant(args)` / `Enum.Variant(args)`, `Ok`/`Err`/`Some`, `==`/`!=`, `match` arms, `with mock`).
+- Use `Enum.Variant` / `Enum.Variant(args)` when disambiguating across enums (`E_AMBIGUOUS_VARIANT`).
+- Built-in `Ok`/`Err`/`Some`/`None` work bare or with leading `.` (e.g., `.Ok(v)` or `Ok(v)`). For `Result<Unit, E>`, use `.Ok()` / `Ok()` / `.Ok` (or `.Ok(Unit)`). Passing zero arguments to `.Ok()` on non-`Unit` `Result<T, E>` raises `E_TYPE_MISMATCH`.
+- Cyclic fields inside `Expr.Add(Expr, Expr)` are automatically detected and lowered to ARC heap pointers (`bm_arc_alloc` / `bm_arc_retain` / `bm_arc_release`).
 
 ---
 
@@ -144,14 +160,14 @@ Bounded typed message passing is also available via `BmChannel` in the runtime.
 
 ### Taint Tracking (`Untrusted<T>`)
 
-- External inputs (and untrusted strings wrapped with `Untrusted.new(s)` / `Untrusted.wrap(s)`) cannot flow into `fs.*` paths, `proc.*` commands, raw SQL/shell concatenation, or the instruction/question slot of `decide<T>` / `answer<T>` (`E_TAINT_VIOLATION`).
+- External inputs (and untrusted strings wrapped with `Untrusted.new(s)` / `Untrusted.wrap(s)`) cannot flow into `fs.*` paths, `proc.*` commands, raw SQL/shell concatenation, `f"..."` interpolation, or the instruction/question slot of `decide<T>` / `answer<T>` (`E_TAINT_VIOLATION`).
 - Sanitize explicitly via:
   - `Json.decode_validated<T>(untrusted_str)?`
   - `Untrusted.validate(x)?` or `Untrusted.validate(x, fn(v: Str) -> Bool { ... })?`
 
 ### Secret Redaction (`Secret<T>`)
 
-- `Secret.new(api_key)` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into tagged strings (`E_SECRET_LEAK`).
+- `Secret.new(api_key)` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into `f"..."` or tagged strings (`E_SECRET_LEAK`).
 - Unwrap strictly inside a scoped callback under `uses { secret.expose }`:
 
 ```bm
@@ -167,10 +183,10 @@ let sig = Secret.expose(signing_key, fn(raw: Str) -> Str {
 Bitmunk intentionally keeps full web frameworks out of the core compiler while providing the **8 generic primitives** needed to build a Laravel-class framework cleanly in userland (demonstrated in [`examples/bm_web_kit`](../examples/bm_web_kit) and [`examples/web_primitives_poc`](../examples/web_primitives_poc)):
 
 1. **Zero-macro compile-time struct reflection (`BmTypeInfo`)** for JSON DTO validation and OpenAPI schema generation.
-2. **Monomorphized generics & traits** for zero-cost `Handler`, `Middleware`, `Model`, and `Policy` abstractions.
-3. **Tagged safe interpolation (`sql"..."`, `html"..."`)** lowering into `BmInterp` with separated static literal `parts`, runtime `args`, and per-argument `arg_tainted` flags—preventing SQLi and XSS by construction.
+2. **Monomorphized generics** for zero-cost `Handler`, `Middleware`, `Model`, and `Policy` abstractions.
+3. **Tagged safe interpolation (`sql"..."`, `html"..."`)** lowering into `BmInterp` with separated static literal `parts`, runtime `args`, and per-argument `arg_tainted` flags—preventing SQLi and XSS by construction. (General `f"..."` strings return `Str`.)
 4. **`Untrusted<T>` & `Secret<T>` wrappers** at I/O and config boundaries.
 5. **`uses { ... }` capability headers** for auditable dependency injection and test mocking.
 6. **LIFO `defer`** for deterministic DB transaction rollback and connection pool release.
 7. **Backend-ready stdlib types** (`Decimal`, `Uuid`, `Duration`/`Instant`, `Json`, SHA-256, HMAC, Argon2id).
-8. **Event-loop networking (`http.get`, `http.post_json`, `bm_http_serve_once`) + capability-gated `extern "C"` FFI** (`uses { ffi }`) for wrapping `libpq`, `libsqlite3`, or Redis natively.
+8. **Event-loop networking (`http.get`, `http.post_json`, `http.serve`)** built directly into `libbitmunk_rt.a`.

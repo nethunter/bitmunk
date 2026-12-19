@@ -15,18 +15,18 @@ Bitmunk is a statically typed, compiled, native-ELF language designed to be writ
    - `@live_ai` on tests that call live AI endpoints
    - `@allow_untested` on rare functions exempt from `E_UNTESTED_FUNCTION`
 2. **Hard size budgets (`E_BUDGET_EXCEEDED`)**: Default limits (overridable in `acorn.bm` `arch`): 500 lines/file, 3500 AST nodes/file, 100 lines/function, 8 clone statements.
-3. **Strict DAG imports & zero orphans (`E_IMPORT_CYCLE`, `E_ORPHAN_MODULE`)**: Every `.bm` file in `src/` must be reachable from `src/main.bm` (or `src/lib.bm`) with no circular imports. Import syntax: `import types;` (`src/types.bm`) or `import pkg_name::mod_name;` (`<dep.path>/src/mod_name.bm`).
+3. **Strict DAG imports & zero orphans (`E_IMPORT_CYCLE`, `E_ORPHAN_MODULE`)**: Every `.bm` file in `src/` must be reachable from `src/main.bm` (or `src/lib.bm`) with no circular imports. Use `.` exclusively: `import types;` (`src/types.bm`) or `import pkg_name.mod_name;` (`<dep.path>/src/mod_name.bm`).
 4. **AST clone rejection (`E_DUPLICATE_AST_CLONE`)**: Functions are hashed with alpha-renamed local identifiers; near-duplicate copy-paste blocks (>= `max_clone_stmts` statements) fail compilation.
 5. **Zero stubs (`E_STUB_FORBIDDEN`)**: Empty bodies (`{}`), `todo(...)`, and `unimplemented(...)` are rejected.
 6. **Taint & secret tracking (`E_TAINT_VIOLATION`, `E_SECRET_LEAK`)**:
-   - `Untrusted<T>` cannot enter SQL/shell string concat, `fs.*`, `proc.*`, or the question/prompt slot of `decide<T>`/`answer<T>`. Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(raw)?`.
-   - `Secret<T>` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into tagged strings. Unwrap only with `Secret.expose(tok, fn(raw: Str) -> R { ... })` under `uses { secret.expose }`.
-7. **`must_use` & no silent error swallows (`E_UNUSED_MUST_USE`, `E_SILENT_ERROR_SWALLOW`)**: Non-`Unit` return values must be bound or used. `Err(_) => {}` arms are rejected.
+   - `Untrusted<T>` cannot enter SQL/shell string concat, `f"..."`, `fs.*`, `proc.*`, or the question/prompt slot of `decide<T>`/`answer<T>`. Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(raw)?`.
+   - `Secret<T>` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into `f"..."` or tagged strings. Unwrap only with `Secret.expose(tok, fn(raw: Str) -> R { ... })` under `uses { secret.expose }`.
+7. **`must_use`, explicit `return`/`yield`, & no silent error swallows (`E_UNUSED_MUST_USE`, `E_MISSING_RETURN`, `E_MISSING_YIELD`, `E_YIELD_OUTSIDE_BLOCK`, `E_UNREACHABLE_CODE`, `E_SILENT_ERROR_SWALLOW`)**: Non-`Unit` return values must be bound or used. Non-`Unit` functions and `-> R` typed closures require explicit `return <expr>;` on all paths. Single-expression `match` arms and `{ expr }` branches omit `yield`, while multi-statement (`>= 2` stmts) value blocks require explicit `yield <expr>;` (`return` exits the enclosing `fn`). Unreachable statements or `let`/`var`/assign RHS expressions that `return` on all branches fail with `E_UNREACHABLE_CODE`. `.Err(_) => {}` arms are rejected.
 8. **Capability declarations (`E_MISSING_CAPABILITY`, `E_DEP_CAPABILITY_VIOLATION`)**: Modules declare side effects in their header:
    `module app.triage uses { io, fs, env, net, crypto, proc, ai.decide, ai.answer, secret.expose }`
    Dependencies cannot use capabilities outside the consumer's `allow_uses: [...]` list.
 9. **Mandatory TDD (`E_UNTESTED_FUNCTION`, `E_TAUTOLOGICAL_TEST`, `E_STATIC_DEAD_CODE`)**: Every non-`main` function must be called by at least one non-tautological `test "..." { ... }` block (empty tests, `assert(true)`, and `assert_eq(x, x)` are rejected). Pure `where` clauses cannot call I/O or AI (`E_IMPURE_WHERE`).
-10. **Zero implicit coercions (`E_TYPE_MISMATCH`)**: `Int`, `Float`, and `Decimal` never coerce implicitly (e.g. `1 + 2.5` is a type error).
+10. **Zero implicit coercions & zero Rustisms (`E_TYPE_MISMATCH`, `E_RUST_SYNTAX`, `E_NONCANONICAL_TYPE`, `E_IMMUTABLE_BINDING`)**: `Int`, `Float`, and `Decimal` never coerce implicitly. Use strictly read-only `let` vs mutable `var` (never `let mut`). Use `PascalCase` `.Variant`/`Enum.Variant` (`E_INVALID_VARIANT_NAME`) and `.` module paths (never `::`). Unparenthesized `if c { a } else { b }.method()` and `match x { ... }.method()` work for lowercase fields/methods. Avoid Rust macros (`println!`, `vec!`), `&`, `'a`, `|x|`, `.unwrap()`/`.expect()`, positional tuples `()`/`(A, B)`, unimplemented `trait`/`impl`/`extern`/`use`/`mod`/`const`, and Rust type aliases (`i64`, `f64`, `u8`, `String`, `Vec`, `HashMap`, etc.).
 
 ### Minimal Valid Module Skeleton
 
@@ -37,7 +37,7 @@ import helper;
 @intent("Run demo")
 pub fn main() -> Int {
     let out = double_val(21);
-    println(out);
+    println(f"result={out}");
     return 0;
 }
 
@@ -48,7 +48,8 @@ test "double_val computes twice input" {
 
 ## 2. 7-Pillar Data Types & Executable `where` Refinements
 
-- **Primitives**: `Int` (checked `i64`), `Float` (`f64`), `Bool`, `Str`, `Bytes`, `Char`, `Byte`, `Unit`, `Decimal` (exact 128-bit, literal `19.99d`), `Uuid`, `Duration` (`100ms`, `5s`, `2m`), `Instant`.
+- **Primitives**: `Int` (checked 64-bit signed), `Float`, `Bool`, `Str`, `Bytes`, `Char`, `Byte`, `Unit`, `Decimal` (exact 128-bit, literal `19.99d`), `Uuid`, `Duration` (`100ms`, `5s`, `2m`), `Instant`.
+- **Bindings**: `let` is strictly read-only (`E_IMMUTABLE_BINDING`); declare mutable bindings with `var`. Function/closure params, `for` vars, and `match` bindings are always read-only. Builder handles (`StrBuf`, `ByteBuf`) remain appendable via `let`.
 - **Refinement aliases**: `pub type Email = Str where self.contains("@")`
 - **Structs with invariants**:
   ```bm
@@ -59,7 +60,7 @@ test "double_val computes twice input" {
       pub subject: Str,
   } where self.amount >= 0.00d && self.subject != ""
   ```
-- **Enums & recursive ADTs** (automatically ARC-boxed when recursive):
+- **Enums & recursive ADTs** (automatically ARC-boxed when recursive; variants must be `PascalCase` [`E_INVALID_VARIANT_NAME`]; use `.Variant` / `.Variant(args)` or `Enum.Variant` / `Enum.Variant(args)` — `E_BARE_VARIANT_PATTERN`/`E_UNKNOWN_VARIANT`/`E_AMBIGUOUS_VARIANT` enforce clarity):
   ```bm
   pub enum Queue {
       @desc("Billing, invoices, and refunds")
@@ -70,9 +71,10 @@ test "double_val computes twice input" {
       Other,
   }
   ```
-- **Collections & wrappers**: `List<T>`, `Map<K, V>`, `Set<T>`, `StrBuf`, `Option<T>`, `Result<T, E>`, `Tuple`, `Decision<T>`, `Untrusted<T>`, `Secret<T>`, `Score<MIN, MAX>`, `Json`, `Interp`.
-- **Contracts & cleanup**: `requires <pure_expr>`, `ensures <pure_expr>` (using `result`), and LIFO `defer { ... }` blocks executed on `return`, `?`, `break`, `continue`, and scope exit.
-- **Traits & generics**: Static monomorphization via `struct Pair<A, B>`, `fn id<T>(x: T) -> T`, `trait Show { fn show(self) -> Str; }`, `impl Show for Item { ... }`.
+- **Strings & interpolation**: `f"hello {x}"` returns `Str` (auto-formatting `Int`, `Float`, `Decimal`, `Bool`, `Char`, `Uuid`, `Str`). `sql"..."` and `html"..."` return `Interp`.
+- **Collections & wrappers**: `List<T>`, `Map<K, V>`, `Set<T>`, `StrBuf`, `ByteBuf`, `Option<T>`, `Result<T, E>` (bare or `.Ok`/`.Err`/`.Some`/`.None`; use `.Ok()` / `Ok()` / `.Ok(Unit)` for `Result<Unit, E>`), `Decision<T>`, `Untrusted<T>`, `Secret<T>`, `Score<MIN, MAX>`, `Json`, `Interp`. No positional tuples — use named `struct` types.
+- **Contracts & cleanup**: `requires <pure_expr>`, `ensures <pure_expr>` (using `result`), and LIFO `defer { ... }` blocks executed on `return`, `yield`, `?`, `break`, `continue`, and scope exit.
+- **Generics**: Static monomorphization via `struct Pair<A, B>` and `fn id<T>(x: T) -> T` (no `trait`/`impl`/`extern`).
 
 ## 3. First-Party AI Primitives: `decide<T>` vs `answer<T>`
 
@@ -87,15 +89,15 @@ Both return `Result<..., Str>` and require the matching capability (`ai.decide`,
 - **Offline deterministic mocking**:
   ```bm
   test "mocked triage" with mock {
-      decide<Queue> => Queue::Billing,
+      decide<Queue> => .Billing,
       decide<Score<1, 5>> => 4,
       decide<Bool> => false,
       answer<DraftReply> => "{\"subject\":\"Re: Invoice\",\"body\":\"Refund queued.\"}",
   } {
       let res = triage_ticket(Untrusted.new(sample));
       match res {
-          Ok(o) => assert(o.queue == Queue::Billing),
-          Err(e) => assert(false),
+          .Ok(o) => assert(o.queue == .Billing),
+          .Err(e) => assert(false),
       }
   }
   ```

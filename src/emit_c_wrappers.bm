@@ -1,4 +1,4 @@
-module bitmunk::emit_c_wrappers uses {}
+module bitmunk.emit_c_wrappers uses {}
 
 import ast
 import parser_items
@@ -10,271 +10,245 @@ struct WrapReg {
     kinds: List<Str>,
     ty_a: List<BmType>,
     ty_b: List<BmType>,
-    tup_tys: List<BmType>,
 }
 
 @intent("Return the C11 struct name for Result<ok, err>")
 pub fn ec_res_c_name(st: SymTab, ok_ty: BmType, err_ty: BmType) -> Str {
     let po = ec_peel_alias(st, ok_ty);
     let pe = ec_peel_alias(st, err_ty);
-    "BmResult_" + ec_mangle(ast_type_key(BmType::TyResult(po, pe)))
+    return "BmResult_" + ec_mangle(ast_type_key(.TyResult(po, pe)));
 }
 
 @intent("Return the C11 struct name for Decision<inner>")
 pub fn ec_decision_c_name(st: SymTab, ty: BmType) -> Str {
     let p = ec_peel_alias(st, ty);
-    "BmDecision_" + ec_mangle(ast_type_key(BmType::TyDecision(p)))
+    return "BmDecision_" + ec_mangle(ast_type_key(.TyDecision(p)));
 }
 
 @intent("Return the C11 struct name for Untrusted<inner>")
 pub fn ec_untrusted_c_name(st: SymTab, ty: BmType) -> Str {
     let p = ec_peel_alias(st, ty);
-    "BmUntrusted_" + ec_mangle(ast_type_key(BmType::TyUntrusted(p)))
+    return "BmUntrusted_" + ec_mangle(ast_type_key(.TyUntrusted(p)));
 }
 
 @intent("Return the C11 struct name for Secret<inner>")
 pub fn ec_secret_c_name(st: SymTab, ty: BmType) -> Str {
     let p = ec_peel_alias(st, ty);
-    "BmSecret_" + ec_mangle(ast_type_key(BmType::TySecret(p)))
-}
-
-@intent("Return the C11 struct name for Tuple (t1, t2, ...)")
-pub fn ec_tuple_c_name(st: SymTab, tys: List<BmType>) -> Str {
-    let p = ec_peel_alias(st, BmType::TyTuple(tys));
-    "BmTuple_" + ec_mangle(ast_type_key(p))
+    return "BmSecret_" + ec_mangle(ast_type_key(.TySecret(p)));
 }
 
 @intent("Create an empty sentinel-seeded WrapReg")
 fn wr_new() -> WrapReg {
-    WrapReg {
-        keys: [""], kinds: [""],
-        ty_a: [BmType::TyUnit], ty_b: [BmType::TyUnit],
-        tup_tys: [BmType::TyUnit],
-    }
+    return WrapReg { keys: [""], kinds: [""], ty_a: [.TyUnit], ty_b: [.TyUnit] };
 }
 
 @intent("Register a BmType and all nested wrapper types in post-order dependency order")
 fn wr_reg_type(reg_in: WrapReg, st: SymTab, ty: BmType) -> WrapReg {
-    let mut reg = reg_in;
+    var reg = reg_in;
     let p = ec_peel_alias(st, ty);
     let key = ec_mangle(ast_type_key(p));
     match p {
-        BmType::TyOption(inner) => {
+        .TyOption(inner) => {
             reg = wr_reg_type(reg, st, inner);
             if !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("opt");
-                reg.ty_a.push(inner); reg.ty_b.push(BmType::TyUnit); reg.tup_tys.push(p);
-            };
+                reg.keys.push(key); reg.kinds.push("opt"); reg.ty_a.push(inner); reg.ty_b.push(.TyUnit);
+            }
         },
-        BmType::TyResult(o, e) => {
+        .TyResult(o, e) => {
             reg = wr_reg_type(reg, st, o);
             reg = wr_reg_type(reg, st, e);
             if !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("res");
-                reg.ty_a.push(o); reg.ty_b.push(e); reg.tup_tys.push(p);
-            };
+                reg.keys.push(key); reg.kinds.push("res"); reg.ty_a.push(o); reg.ty_b.push(e);
+            }
         },
-        BmType::TyDecision(inner) => {
+        .TyDecision(inner) => {
             reg = wr_reg_type(reg, st, inner);
             if !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("dec");
-                reg.ty_a.push(inner); reg.ty_b.push(BmType::TyUnit); reg.tup_tys.push(p);
-            };
+                reg.keys.push(key); reg.kinds.push("dec"); reg.ty_a.push(inner); reg.ty_b.push(.TyUnit);
+            }
         },
-        BmType::TyUntrusted(inner) => {
+        .TyUntrusted(inner) => {
             reg = wr_reg_type(reg, st, inner);
             if !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("unt");
-                reg.ty_a.push(inner); reg.ty_b.push(BmType::TyUnit); reg.tup_tys.push(p);
-            };
+                reg.keys.push(key); reg.kinds.push("unt"); reg.ty_a.push(inner); reg.ty_b.push(.TyUnit);
+            }
         },
-        BmType::TySecret(inner) => {
+        .TySecret(inner) => {
             reg = wr_reg_type(reg, st, inner);
             if !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("sec");
-                reg.ty_a.push(inner); reg.ty_b.push(BmType::TyUnit); reg.tup_tys.push(p);
-            };
+                reg.keys.push(key); reg.kinds.push("sec"); reg.ty_a.push(inner); reg.ty_b.push(.TyUnit);
+            }
         },
-        BmType::TyTuple(es) => {
-            let mut i = 1;
-            while i < es.len() { reg = wr_reg_type(reg, st, es[i]); i = i + 1; }
-            if es.len() > 1 && !ec_str_list_has(reg.keys, key) {
-                reg.keys.push(key); reg.kinds.push("tup");
-                reg.ty_a.push(BmType::TyUnit); reg.ty_b.push(BmType::TyUnit); reg.tup_tys.push(p);
-            };
-        },
-        BmType::TyList(a) => { reg = wr_reg_type(reg, st, a); },
-        BmType::TySet(a) => { reg = wr_reg_type(reg, st, a); },
-        BmType::TyMap(k, v) => { reg = wr_reg_type(wr_reg_type(reg, st, k), st, v); },
-        BmType::TyFn(ps, r) => {
-            let mut i = 1;
+        .TyList(a) => { reg = wr_reg_type(reg, st, a); },
+        .TySet(a) => { reg = wr_reg_type(reg, st, a); },
+        .TyMap(k, v) => { reg = wr_reg_type(wr_reg_type(reg, st, k), st, v); },
+        .TyFn(ps, r) => {
+            var i = 1;
             while i < ps.len() { reg = wr_reg_type(reg, st, ps[i]); i = i + 1; }
             reg = wr_reg_type(reg, st, r);
         },
         _ => {},
     }
-    reg
+    return reg;
 }
 
 @intent("Scan a 1-indexed expression list for wrapper types")
 fn wr_scan_exprs(reg_in: WrapReg, st: SymTab, xs: List<BmExpr>) -> WrapReg {
-    let mut reg = reg_in;
-    let mut i = 1;
+    var reg = reg_in;
+    var i = 1;
     while i < xs.len() { reg = wr_scan_expr(reg, st, xs[i]); i = i + 1; }
-    reg
+    return reg;
 }
 
 @intent("Scan a 1-indexed statement list for wrapper types")
 fn wr_scan_stmts(reg_in: WrapReg, st: SymTab, ss: List<BmStmt>) -> WrapReg {
-    let mut reg = reg_in;
-    let mut i = 1;
+    var reg = reg_in;
+    var i = 1;
     while i < ss.len() {
         reg = match ss[i] {
-            BmStmt::SLet(_, _, has_ty, ty, v) => {
-                let mut r2 = reg;
-                if has_ty { r2 = wr_reg_type(r2, st, ty); };
-                wr_scan_expr(r2, st, v)
+            .SLet(_, _, has_ty, ty, v) => {
+                var r2 = reg;
+                if has_ty { r2 = wr_reg_type(r2, st, ty); }
+                yield wr_scan_expr(r2, st, v);
             },
-            BmStmt::SAssign(t, v) => wr_scan_expr(wr_scan_expr(reg, st, t), st, v),
-            BmStmt::SReturn(hv, v) => match hv { true => wr_scan_expr(reg, st, v), false => reg },
-            BmStmt::SWhile(c, b) => wr_scan_stmts(wr_scan_expr(reg, st, c), st, b),
-            BmStmt::SFor(_, it, b) => wr_scan_stmts(wr_scan_expr(reg, st, it), st, b),
-            BmStmt::SDefer(b) => wr_scan_stmts(reg, st, b),
-            BmStmt::SExpr(ex, _) => wr_scan_expr(reg, st, ex),
+            .SAssign(t, v) => wr_scan_expr(wr_scan_expr(reg, st, t), st, v),
+            .SReturn(hv, v) => match hv { true => wr_scan_expr(reg, st, v), false => reg },
+            .SYield(v) => wr_scan_expr(reg, st, v),
+            .SWhile(c, b) => wr_scan_stmts(wr_scan_expr(reg, st, c), st, b),
+            .SFor(_, it, b) => wr_scan_stmts(wr_scan_expr(reg, st, it), st, b),
+            .SDefer(b) => wr_scan_stmts(reg, st, b),
+            .SExpr(ex, _) => wr_scan_expr(reg, st, ex),
             _ => reg,
         };
         i = i + 1;
     }
-    reg
+    return reg;
 }
 
 @intent("Scan a single BmExpr recursively to discover all wrapper types used in bodies")
 fn wr_scan_expr(reg_in: WrapReg, st: SymTab, e: BmExpr) -> WrapReg {
-    let mut reg = reg_in;
-    let str_ty = BmType::TyNamed("Str");
+    var reg = reg_in;
+    let str_ty: BmType = .TyNamed("Str");
     match e {
-        BmExpr::EDecide(ty, c, q) => {
-            reg = wr_reg_type(reg, st, BmType::TyResult(BmType::TyDecision(ty), str_ty));
-            wr_scan_expr(wr_scan_expr(reg, st, c), st, q)
+        .EDecide(ty, c, q) => {
+            reg = wr_reg_type(reg, st, .TyResult(.TyDecision(ty), str_ty));
+            reg = wr_scan_expr(wr_scan_expr(reg, st, c), st, q);
         },
-        BmExpr::EAnswer(ty, c, p) => {
-            reg = wr_reg_type(reg, st, BmType::TyResult(ty, str_ty));
-            wr_scan_expr(wr_scan_expr(reg, st, c), st, p)
+        .EAnswer(ty, c, p) => {
+            reg = wr_reg_type(reg, st, .TyResult(ty, str_ty));
+            reg = wr_scan_expr(wr_scan_expr(reg, st, c), st, p);
         },
-        BmExpr::EMethodGen(recv, meth, targs, args) => {
-            let mut ti = 1;
+        .EMethodGen(recv, meth, targs, args) => {
+            var ti = 1;
             while ti < targs.len() {
                 reg = wr_reg_type(reg, st, targs[ti]);
-                if meth == "decode_validated" { reg = wr_reg_type(reg, st, BmType::TyResult(targs[ti], str_ty)); };
+                if meth == "decode_validated" { reg = wr_reg_type(reg, st, .TyResult(targs[ti], str_ty)); }
                 ti = ti + 1;
             }
-            wr_scan_exprs(wr_scan_expr(reg, st, recv), st, args)
+            reg = wr_scan_exprs(wr_scan_expr(reg, st, recv), st, args);
         },
-        BmExpr::ECallGen(_, targs, args) => {
-            let mut ti = 1;
+        .ECallGen(_, targs, args) => {
+            var ti = 1;
             while ti < targs.len() { reg = wr_reg_type(reg, st, targs[ti]); ti = ti + 1; }
-            wr_scan_exprs(reg, st, args)
+            reg = wr_scan_exprs(reg, st, args);
         },
-        BmExpr::EMethod(recv, _, args) => wr_scan_exprs(wr_scan_expr(reg, st, recv), st, args),
-        BmExpr::ECall(_, args) => wr_scan_exprs(reg, st, args),
-        BmExpr::EUnary(_, a) => wr_scan_expr(reg, st, a),
-        BmExpr::ETry(a) => wr_scan_expr(reg, st, a),
-        BmExpr::EField(a, _) => wr_scan_expr(reg, st, a),
-        BmExpr::EBinary(_, l, r) => wr_scan_expr(wr_scan_expr(reg, st, l), st, r),
-        BmExpr::EIndex(a, b) => wr_scan_expr(wr_scan_expr(reg, st, a), st, b),
-        BmExpr::EStructLit(_, fs) => {
-            let mut i = 1;
+        .EMethod(recv, _, args) => { reg = wr_scan_exprs(wr_scan_expr(reg, st, recv), st, args); },
+        .ECall(_, args) => { reg = wr_scan_exprs(reg, st, args); },
+        .EUnary(_, a) => { reg = wr_scan_expr(reg, st, a); },
+        .ETry(a) => { reg = wr_scan_expr(reg, st, a); },
+        .EField(a, _) => { reg = wr_scan_expr(reg, st, a); },
+        .EBinary(_, l, r) => { reg = wr_scan_expr(wr_scan_expr(reg, st, l), st, r); },
+        .EIndex(a, b) => { reg = wr_scan_expr(wr_scan_expr(reg, st, a), st, b); },
+        .EStructLit(_, fs) => {
+            var i = 1;
             while i < fs.len() { reg = wr_scan_expr(reg, st, fs[i].value); i = i + 1; }
-            reg
         },
-        BmExpr::EList(es) => wr_scan_exprs(reg, st, es),
-        BmExpr::ETuple(es) => wr_scan_exprs(reg, st, es),
-        BmExpr::ETaggedStr(_, parts) => {
-            let mut i = 1;
+        .EList(es) => { reg = wr_scan_exprs(reg, st, es); },
+        .ETaggedStr(_, parts) => {
+            var i = 1;
             while i < parts.len() {
-                if parts[i].is_expr { reg = wr_scan_expr(reg, st, parts[i].expr); };
+                if parts[i].is_expr { reg = wr_scan_expr(reg, st, parts[i].expr); }
                 i = i + 1;
             }
-            reg
         },
-        BmExpr::EClosure(ps, hr, rt, body) => {
-            let mut i = 1;
+        .EClosure(ps, hr, rt, body) => {
+            var i = 1;
             while i < ps.len() { reg = wr_reg_type(reg, st, ps[i].ty); i = i + 1; }
-            if hr { reg = wr_reg_type(reg, st, rt); };
-            wr_scan_expr(reg, st, body)
+            if hr { reg = wr_reg_type(reg, st, rt); }
+            reg = wr_scan_expr(reg, st, body);
         },
-        BmExpr::EPar(fs, hto, to) => {
-            let mut i = 1;
+        .EPar(fs, hto, to) => {
+            var i = 1;
             while i < fs.len() { reg = wr_scan_expr(reg, st, fs[i].expr); i = i + 1; }
-            match hto { true => wr_scan_expr(reg, st, to), false => reg }
+            if hto { reg = wr_scan_expr(reg, st, to); }
         },
-        BmExpr::EParMap(ls, hl, lm, ht, to, mp) => {
+        .EParMap(ls, hl, lm, ht, to, mp) => {
             reg = wr_scan_expr(reg, st, ls);
-            if hl { reg = wr_scan_expr(reg, st, lm); };
-            if ht { reg = wr_scan_expr(reg, st, to); };
-            wr_scan_expr(reg, st, mp)
+            if hl { reg = wr_scan_expr(reg, st, lm); }
+            if ht { reg = wr_scan_expr(reg, st, to); }
+            reg = wr_scan_expr(reg, st, mp);
         },
-        BmExpr::ERace(bs, ht, to) => {
+        .ERace(bs, ht, to) => {
             reg = wr_scan_exprs(reg, st, bs);
-            match ht { true => wr_scan_expr(reg, st, to), false => reg }
+            if ht { reg = wr_scan_expr(reg, st, to); }
         },
-        BmExpr::EIf(c, ts, he, es) => {
+        .EIf(c, ts, he, es) => {
             reg = wr_scan_stmts(wr_scan_expr(reg, st, c), st, ts);
-            match he { true => wr_scan_stmts(reg, st, es), false => reg }
+            if he { reg = wr_scan_stmts(reg, st, es); }
         },
-        BmExpr::EMatch(sc, arms) => {
+        .EMatch(sc, arms) => {
             reg = wr_scan_expr(reg, st, sc);
-            let mut i = 1;
+            var i = 1;
             while i < arms.len() { reg = wr_scan_expr(reg, st, arms[i].body); i = i + 1; }
-            reg
         },
-        BmExpr::EBlock(ss) => wr_scan_stmts(reg, st, ss),
-        _ => reg,
+        .EBlock(ss) => { reg = wr_scan_stmts(reg, st, ss); },
+        _ => {},
     }
+    return reg;
 }
 
 @intent("Register common stdlib wrapper types always needed by generated runtime calls")
 fn wr_reg_builtins(reg_in: WrapReg, st: SymTab) -> WrapReg {
-    let s = BmType::TyNamed("Str");
-    let mut r = wr_reg_type(reg_in, st, BmType::TyOption(s));
-    r = wr_reg_type(r, st, BmType::TyResult(s, s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyUnit, s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed("Int"), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyList(s), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed("Bytes"), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TySecret(s), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed("Json"), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed("Decimal"), s));
-    r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed("Uuid"), s));
-    r = wr_reg_type(r, st, BmType::TyUntrusted(s));
-    r = wr_reg_type(r, st, BmType::TySecret(s));
-    r
+    let s: BmType = .TyNamed("Str");
+    var r = wr_reg_type(reg_in, st, .TyOption(s));
+    r = wr_reg_type(r, st, .TyResult(s, s));
+    r = wr_reg_type(r, st, .TyResult(.TyUnit, s));
+    r = wr_reg_type(r, st, .TyResult(.TyNamed("Int"), s));
+    r = wr_reg_type(r, st, .TyResult(.TyList(s), s));
+    r = wr_reg_type(r, st, .TyResult(.TyNamed("Bytes"), s));
+    r = wr_reg_type(r, st, .TyResult(.TySecret(s), s));
+    r = wr_reg_type(r, st, .TyResult(.TyNamed("Json"), s));
+    r = wr_reg_type(r, st, .TyResult(.TyNamed("Decimal"), s));
+    r = wr_reg_type(r, st, .TyResult(.TyNamed("Uuid"), s));
+    r = wr_reg_type(r, st, .TyUntrusted(s));
+    r = wr_reg_type(r, st, .TySecret(s));
+    return r;
 }
 
 @intent("Scan all modules (decls, bodies, tests, mocks) to collect every wrapper type")
 fn wr_collect_all(mods: List<BmModule>, st: SymTab) -> WrapReg {
-    let mut r = wr_reg_builtins(wr_new(), st);
-    let str_ty = BmType::TyNamed("Str");
-    let mut mi = 1;
+    var r = wr_reg_builtins(wr_new(), st);
+    let str_ty: BmType = .TyNamed("Str");
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut i = 1;
+        var i = 1;
         while i < m.aliases.len() { r = wr_reg_type(r, st, m.aliases[i].target); i = i + 1; }
         i = 1;
         while i < m.structs.len() {
             let sd = m.structs[i];
-            r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed(sd.name), str_ty));
-            let mut fi = 1;
+            r = wr_reg_type(r, st, .TyResult(.TyNamed(sd.name), str_ty));
+            var fi = 1;
             while fi < sd.fields.len() { r = wr_reg_type(r, st, sd.fields[fi].ty); fi = fi + 1; }
             i = i + 1;
         }
         i = 1;
         while i < m.enums.len() {
             let en = m.enums[i];
-            r = wr_reg_type(r, st, BmType::TyResult(BmType::TyNamed(en.name), str_ty));
-            let mut vi = 1;
+            r = wr_reg_type(r, st, .TyResult(.TyNamed(en.name), str_ty));
+            var vi = 1;
             while vi < en.variants.len() {
-                let mut fi = 1;
+                var fi = 1;
                 while fi < en.variants[vi].fields.len() { r = wr_reg_type(r, st, en.variants[vi].fields[fi]); fi = fi + 1; }
                 vi = vi + 1;
             }
@@ -284,7 +258,7 @@ fn wr_collect_all(mods: List<BmModule>, st: SymTab) -> WrapReg {
         while i < m.fns.len() {
             let fd = m.fns[i];
             r = wr_reg_type(r, st, fd.ret_ty);
-            let mut pi = 1;
+            var pi = 1;
             while pi < fd.params.len() { r = wr_reg_type(r, st, fd.params[pi].ty); pi = pi + 1; }
             r = wr_scan_stmts(r, st, fd.body);
             i = i + 1;
@@ -292,11 +266,11 @@ fn wr_collect_all(mods: List<BmModule>, st: SymTab) -> WrapReg {
         i = 1;
         while i < m.tests.len() {
             let td = m.tests[i];
-            let mut ki = 1;
+            var ki = 1;
             while ki < td.mocks.len() {
                 let mk = td.mocks[ki];
-                if mk.is_answer { r = wr_reg_type(r, st, BmType::TyResult(mk.ty, str_ty)); }
-                else { r = wr_reg_type(r, st, BmType::TyResult(BmType::TyDecision(mk.ty), str_ty)); };
+                if mk.is_answer { r = wr_reg_type(r, st, .TyResult(mk.ty, str_ty)); }
+                else { r = wr_reg_type(r, st, .TyResult(.TyDecision(mk.ty), str_ty)); }
                 r = wr_scan_expr(r, st, mk.expr);
                 ki = ki + 1;
             }
@@ -305,11 +279,11 @@ fn wr_collect_all(mods: List<BmModule>, st: SymTab) -> WrapReg {
         }
         mi = mi + 1;
     }
-    r
+    return r;
 }
 
 @intent("Emit one wrapper C11 struct and inline constructors into sb")
-fn wr_emit_one(sb: StrBuf, st: SymTab, kind: Str, k: Str, ta: BmType, tb: BmType, tup: BmType) {
+fn wr_emit_one(sb: StrBuf, st: SymTab, kind: Str, k: Str, ta: BmType, tb: BmType) {
     let ca = ec_c_type_st(st, ta);
     let cb = ec_c_type_st(st, tb);
     if kind == "opt" {
@@ -328,19 +302,6 @@ fn wr_emit_one(sb: StrBuf, st: SymTab, kind: Str, k: Str, ta: BmType, tb: BmType
     } else if kind == "sec" {
         sb.push("typedef struct BmSecret_" + k + " { " + ca + " value; } BmSecret_" + k + ";\n");
         sb.push("static inline BmSecret_" + k + " __bm_secret_" + k + "(" + ca + " _v) { BmSecret_" + k + " _s={_v}; return _s; }\n");
-    } else if kind == "tup" {
-        sb.push("typedef struct BmTuple_" + k + " { ");
-        match tup {
-            BmType::TyTuple(es) => {
-                let mut i = 1;
-                while i < es.len() {
-                    sb.push(ec_c_type_st(st, es[i]) + " f" + Str.from_int(i - 1) + "; ");
-                    i = i + 1;
-                }
-            },
-            _ => {},
-        };
-        sb.push("} BmTuple_" + k + ";\n");
     }
 }
 
@@ -348,35 +309,31 @@ fn wr_emit_one(sb: StrBuf, st: SymTab, kind: Str, k: Str, ta: BmType, tb: BmType
 pub fn ec_collect_and_emit_wrappers(mods: List<BmModule>, st: SymTab) -> Str {
     let reg = wr_collect_all(mods, st);
     let sb = StrBuf.new();
-    let mut i = 1;
+    var i = 1;
     while i < reg.keys.len() {
-        wr_emit_one(sb, st, reg.kinds[i], reg.keys[i], reg.ty_a[i], reg.ty_b[i], reg.tup_tys[i]);
+        wr_emit_one(sb, st, reg.kinds[i], reg.keys[i], reg.ty_a[i], reg.ty_b[i]);
         i = i + 1;
     }
     sb.push("\n");
-    sb.finish()
+    return sb.finish();
 }
 
 test "emit_c_wrappers collects and emits nested wrappers in topological order" {
-    let src = "module w uses { ai.decide, ai.answer }\nenum Queue { Billing, Tech }\nstruct Reply { body: Str }\npub fn run(raw: Untrusted<Str>, key: Secret<Str>) -> (Int, Str) {\n  let _d = decide<Queue>(raw, \"q\");\n  let _a = answer<Reply>(raw, \"p\");\n  (1, \"ok\")\n}\ntest \"m\" with mock { decide<Score<1, 5>> => 3 } { assert(true); }";
+    let src = "module w uses { ai.decide, ai.answer }\nenum Queue { Billing, Tech }\nstruct Reply { body: Str }\nstruct Pair { code: Int, msg: Str }\npub fn run(raw: Untrusted<Str>, key: Secret<Str>) -> Pair {\n  let _d = decide<Queue>(raw, \"q\");\n  let _a = answer<Reply>(raw, \"p\");\n  return Pair { code: 1, msg: \"ok\" };\n}\ntest \"m\" with mock { decide<Score<1, 5>> => 3 } { assert(true); }";
     let pr = parse_source(src, "w.bm");
     assert(pr.ok, "sample parses");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(pr.mod_val);
     let st = ec_build_symtab(mods);
-    assert_eq(ec_res_c_name(st, BmType::TyNamed("Reply"), BmType::TyNamed("Str")), "BmResult_Result_Reply_Str");
-    assert_eq(ec_decision_c_name(st, BmType::TyNamed("Queue")), "BmDecision_Decision_Queue");
-    assert_eq(ec_untrusted_c_name(st, BmType::TyNamed("Str")), "BmUntrusted_Untrusted_Str");
-    assert_eq(ec_secret_c_name(st, BmType::TyNamed("Str")), "BmSecret_Secret_Str");
-    let mut ts: List<BmType> = [BmType::TyUnit];
-    ts.push(BmType::TyNamed("Int")); ts.push(BmType::TyNamed("Str"));
-    assert_eq(ec_tuple_c_name(st, ts), "BmTuple_Tuple_Int_Str");
+    assert_eq(ec_res_c_name(st, .TyNamed("Reply"), .TyNamed("Str")), "BmResult_Result_Reply_Str");
+    assert_eq(ec_decision_c_name(st, .TyNamed("Queue")), "BmDecision_Decision_Queue");
+    assert_eq(ec_untrusted_c_name(st, .TyNamed("Str")), "BmUntrusted_Untrusted_Str");
+    assert_eq(ec_secret_c_name(st, .TyNamed("Str")), "BmSecret_Secret_Str");
     let c = ec_collect_and_emit_wrappers(mods, st);
     assert(c.contains("BmDecision_Decision_Queue"), "decision wrapper emitted");
     assert(c.contains("BmResult_Result_Decision_Queue_Str"), "result-of-decision emitted");
     assert(c.contains("BmDecision_Decision_Score_1_5"), "mock score decision emitted");
     assert(c.contains("BmUntrusted_Untrusted_Str"), "untrusted wrapper emitted");
     assert(c.contains("BmSecret_Secret_Str"), "secret wrapper emitted");
-    assert(c.contains("BmTuple_Tuple_Int_Str"), "tuple wrapper emitted");
     assert(c.contains("BmResult_Result_Bytes_Str"), "builtin bytes result emitted");
 }

@@ -47,8 +47,8 @@ fn mk_dep_manifest(name: Str, caps: Str) -> Str {
     sb.push_str(name);
     sb.push_str("\", allow_uses: [");
     if caps != "" {
-        let mut pos = 0;
-        let mut first = true;
+        var pos = 0;
+        var first = true;
         while pos <= caps.len() {
             let tail = caps.slice(pos, caps.len());
             let c = str_find(tail, ",");
@@ -239,9 +239,9 @@ fn ecosystem_packages() -> List<AcornPkg> {
 
 @intent("Return the combined Acorn package catalog covering core and ecosystem packages")
 pub fn catalog_packages() -> List<AcornPkg> {
-    let mut out = core_packages();
+    var out = core_packages();
     let eco = ecosystem_packages();
-    let mut i = 0;
+    var i = 0;
     while i < eco.len() {
         out.push(eco[i]);
         i = i + 1;
@@ -301,8 +301,8 @@ pub fn search_packages_json(query: Str, cap_filter: Str, ai_free_only: Bool) -> 
     sb.push_str("{\"ok\":true,\"total_catalog\":");
     sb.push_str(Str.from_int(pkgs.len()));
     sb.push_str(",\"packages\":[");
-    let mut matched = 0;
-    let mut i = 0;
+    var matched = 0;
+    var i = 0;
     while i < pkgs.len() {
         let p = pkgs[i];
         let hay = to_lower(p.name + " " + p.summary + " " + p.category + " " + p.capabilities);
@@ -328,36 +328,36 @@ pub fn search_packages_json(query: Str, cap_filter: Str, ai_free_only: Bool) -> 
 pub fn package_detail_json(name: Str) -> Result<Str, Str> {
     let target = name.trim();
     let pkgs = catalog_packages();
-    let mut i = 0;
+    var i = 0;
     while i < pkgs.len() {
         let p = pkgs[i];
         if p.name == target {
-            return Ok("{\"ok\":true,\"package\":" + pkg_to_json(p, true) + "}");
+            return .Ok("{\"ok\":true,\"package\":" + pkg_to_json(p, true) + "}");
         }
         i = i + 1;
     }
-    return Err("unknown package: " + target);
+    return .Err("unknown package: " + target);
 }
 
 @intent("Verify consumer allow_uses capability ceiling and SHA-256 Merkle lockfile integrity")
 pub fn verify_policy_json(raw: Untrusted<Str>) -> Str {
     let decoded = Json.decode_validated<VerifyRequest>(raw);
     let req = match decoded {
-        Ok(v) => v,
-        Err(e) => {
+        .Ok(v) => v,
+        .Err(e) => {
             return "{\"ok\":false,\"code\":\"E_WHERE_VALIDATION\",\"error\":\"" + json_escape(e) + "\"}";
         },
     };
     let pkgs = catalog_packages();
-    let mut i = 0;
+    var i = 0;
     while i < pkgs.len() {
         let p = pkgs[i];
         if p.name == req.package_name {
             let expected_hash = pkg_merkle(p);
             let hash_ok = req.lock_hash.trim() == "" || req.lock_hash.trim() == expected_hash;
-            let mut violations = "";
+            var violations = "";
             if p.capabilities.trim() != "" {
-                let mut pos = 0;
+                var pos = 0;
                 while pos <= p.capabilities.len() {
                     let tail = p.capabilities.slice(pos, p.capabilities.len());
                     let c = str_find(tail, ",");
@@ -413,11 +413,11 @@ test "acorn catalog searches, filters, computes merkle, and verifies policy ceil
     assert(ai_only.contains("ai_triage_engine"));
 
     match package_detail_json("bm_web_kit") {
-        Ok(detail) => {
+        .Ok(detail) => {
             assert(detail.contains("greeting_template"));
             assert(detail.contains("sha256_merkle"));
         },
-        Err(e) => assert_eq(e, ""),
+        .Err(e) => assert_eq(e, ""),
     }
 
     let pkgs = catalog_packages();

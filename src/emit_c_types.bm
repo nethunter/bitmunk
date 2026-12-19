@@ -1,4 +1,4 @@
-module bitmunk::emit_c_types uses {}
+module bitmunk.emit_c_types uses {}
 
 import ast
 import parser_items
@@ -15,34 +15,34 @@ pub struct SymTab {
 
 @intent("Check whether a Str list already contains target starting at index 1")
 pub fn ec_str_list_has(xs: List<Str>, target: Str) -> Bool {
-    let mut i = 1;
+    var i = 1;
     let n = xs.len();
     while i < n {
-        if xs[i] == target { return true; };
+        if xs[i] == target { return true; }
         i = i + 1;
     }
-    false
+    return false;
 }
 
 @intent("Escape a string as a valid C11 double-quoted string literal preserving UTF-8")
 pub fn ec_c_str(s: Str) -> Str {
-    "\"" + man_escape_str(s) + "\""
+    return "\"" + man_escape_str(s) + "\"";
 }
 
 @intent("Emit a C11 BmStr literal expression")
 pub fn ec_bm_str(s: Str) -> Str {
-    "bm_str_lit(" + ec_c_str(s) + ")"
+    return "bm_str_lit(" + ec_c_str(s) + ")";
 }
 
 @intent("Emit a C11 constant-expression BmStr initializer safe for static globals")
 pub fn ec_c_bm_str_const(s: Str) -> Str {
-    "{(const uint8_t*)" + ec_c_str(s) + ", " + Str.from_int(s.len()) + "ULL, NULL}"
+    return "{(const uint8_t*)" + ec_c_str(s) + ", " + Str.from_int(s.len()) + "ULL, NULL}";
 }
 
 @intent("Mangle a Bitmunk identifier or name to a C-safe identifier")
 pub fn ec_mangle(s: Str) -> Str {
     let sb = StrBuf.new();
-    let mut i = 0;
+    var i = 0;
     let n = s.len();
     while i < n {
         let ch = s.slice(i, i + 1);
@@ -53,74 +53,68 @@ pub fn ec_mangle(s: Str) -> Str {
         }
         i = i + 1;
     }
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Check whether name is a declared type alias in SymTab")
 pub fn ec_has_alias(st: SymTab, name: Str) -> Bool {
-    let mut i = 1;
+    var i = 1;
     while i < st.aliases.len() {
-        if st.aliases[i].name == name { return true; };
+        if st.aliases[i].name == name { return true; }
         i = i + 1;
     }
-    false
+    return false;
 }
 
 @intent("Look up target type of a named alias in SymTab or return TyNamed(name)")
 fn ec_alias_target(st: SymTab, name: Str) -> BmType {
-    let mut i = 1;
+    var i = 1;
     while i < st.aliases.len() {
-        if st.aliases[i].name == name { return st.aliases[i].target; };
+        if st.aliases[i].name == name { return st.aliases[i].target; }
         i = i + 1;
     }
-    BmType::TyNamed(name)
+    return .TyNamed(name);
 }
 
 @intent("Recursively resolve type aliases with depth cycle guard")
 fn ec_peel_alias_depth(st: SymTab, ty: BmType, depth: Int) -> BmType {
-    if depth >= 16 { return ty; };
-    match ty {
-        BmType::TyNamed(n) => {
-            if ec_has_alias(st, n) { return ec_peel_alias_depth(st, ec_alias_target(st, n), depth + 1); };
-            BmType::TyNamed(n)
+    if depth >= 16 { return ty; }
+    return match ty {
+        .TyNamed(n) => {
+            if ec_has_alias(st, n) { return ec_peel_alias_depth(st, ec_alias_target(st, n), depth + 1); }
+            yield .TyNamed(n);
         },
-        BmType::TyList(a) => BmType::TyList(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TyMap(k, v) => BmType::TyMap(ec_peel_alias_depth(st, k, depth + 1), ec_peel_alias_depth(st, v, depth + 1)),
-        BmType::TySet(a) => BmType::TySet(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TyOption(a) => BmType::TyOption(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TyResult(o, e) => BmType::TyResult(ec_peel_alias_depth(st, o, depth + 1), ec_peel_alias_depth(st, e, depth + 1)),
-        BmType::TyUntrusted(a) => BmType::TyUntrusted(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TySecret(a) => BmType::TySecret(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TyDecision(a) => BmType::TyDecision(ec_peel_alias_depth(st, a, depth + 1)),
-        BmType::TyTuple(es) => {
-            let mut out: List<BmType> = [BmType::TyUnit];
-            let mut i = 1;
-            while i < es.len() { out.push(ec_peel_alias_depth(st, es[i], depth + 1)); i = i + 1; }
-            BmType::TyTuple(out)
-        },
-        BmType::TyFn(ps, r) => {
-            let mut out: List<BmType> = [BmType::TyUnit];
-            let mut i = 1;
+        .TyList(a) => .TyList(ec_peel_alias_depth(st, a, depth + 1)),
+        .TyMap(k, v) => .TyMap(ec_peel_alias_depth(st, k, depth + 1), ec_peel_alias_depth(st, v, depth + 1)),
+        .TySet(a) => .TySet(ec_peel_alias_depth(st, a, depth + 1)),
+        .TyOption(a) => .TyOption(ec_peel_alias_depth(st, a, depth + 1)),
+        .TyResult(o, e) => .TyResult(ec_peel_alias_depth(st, o, depth + 1), ec_peel_alias_depth(st, e, depth + 1)),
+        .TyUntrusted(a) => .TyUntrusted(ec_peel_alias_depth(st, a, depth + 1)),
+        .TySecret(a) => .TySecret(ec_peel_alias_depth(st, a, depth + 1)),
+        .TyDecision(a) => .TyDecision(ec_peel_alias_depth(st, a, depth + 1)),
+        .TyFn(ps, r) => {
+            var out: List<BmType> = [.TyUnit];
+            var i = 1;
             while i < ps.len() { out.push(ec_peel_alias_depth(st, ps[i], depth + 1)); i = i + 1; }
-            BmType::TyFn(out, ec_peel_alias_depth(st, r, depth + 1))
+            yield .TyFn(out, ec_peel_alias_depth(st, r, depth + 1));
         },
         _ => ty,
-    }
+    };
 }
 
 @intent("Resolve type aliases recursively in a BmType using SymTab")
 pub fn ec_peel_alias(st: SymTab, ty: BmType) -> BmType {
-    ec_peel_alias_depth(st, ty, 0)
+    return ec_peel_alias_depth(st, ty, 0);
 }
 
 @intent("Map a BmType to its C11 ABI type name")
 pub fn ec_c_type(ty: BmType) -> Str {
-    match ty {
-        BmType::TyNamed(n) => match n {
-            "Int" => "int64_t", "i64" => "int64_t",
-            "Float" => "double", "f64" => "double",
+    return match ty {
+        .TyNamed(n) => match n {
+            "Int" => "int64_t",
+            "Float" => "double",
             "Decimal" => "BmDecimal", "Bool" => "bool",
-            "Byte" => "uint8_t", "u8" => "uint8_t",
+            "Byte" => "uint8_t",
             "Char" => "uint32_t", "Unit" => "BmUnit",
             "Duration" => "BmDuration", "Instant" => "BmInstant",
             "Uuid" => "BmUuid", "Str" => "BmStr",
@@ -128,67 +122,66 @@ pub fn ec_c_type(ty: BmType) -> Str {
             "ByteBuf" => "BmByteBuf*", "Json" => "BmJson*", "Interp" => "BmInterp",
             _ => ec_mangle(n),
         },
-        BmType::TyList(_) => "BmList*",
-        BmType::TyMap(_, _) => "BmMap*",
-        BmType::TySet(_) => "BmSet*",
-        BmType::TyOption(_) => "BmOption_" + ec_mangle(ast_type_key(ty)),
-        BmType::TyResult(_, _) => "BmResult_" + ec_mangle(ast_type_key(ty)),
-        BmType::TyUntrusted(_) => "BmUntrusted_" + ec_mangle(ast_type_key(ty)),
-        BmType::TySecret(_) => "BmSecret_" + ec_mangle(ast_type_key(ty)),
-        BmType::TyScore(_, _) => "int64_t",
-        BmType::TyDecision(_) => "BmDecision_" + ec_mangle(ast_type_key(ty)),
-        BmType::TyTuple(_) => "BmTuple_" + ec_mangle(ast_type_key(ty)),
-        BmType::TyFn(_, _) => "void*",
-        BmType::TyStrBuf => "BmStrBuf*",
-        BmType::TyByteBuf => "BmByteBuf*",
-        BmType::TyUnit => "BmUnit",
-    }
+        .TyList(_) => "BmList*",
+        .TyMap(_, _) => "BmMap*",
+        .TySet(_) => "BmSet*",
+        .TyOption(_) => "BmOption_" + ec_mangle(ast_type_key(ty)),
+        .TyResult(_, _) => "BmResult_" + ec_mangle(ast_type_key(ty)),
+        .TyUntrusted(_) => "BmUntrusted_" + ec_mangle(ast_type_key(ty)),
+        .TySecret(_) => "BmSecret_" + ec_mangle(ast_type_key(ty)),
+        .TyScore(_, _) => "int64_t",
+        .TyDecision(_) => "BmDecision_" + ec_mangle(ast_type_key(ty)),
+        .TyFn(_, _) => "void*",
+        .TyStrBuf => "BmStrBuf*",
+        .TyByteBuf => "BmByteBuf*",
+        .TyUnit => "BmUnit",
+    };
 }
 
 @intent("Map a BmType to its C11 ABI type name after peeling aliases in SymTab")
 pub fn ec_c_type_st(st: SymTab, ty: BmType) -> Str {
-    ec_c_type(ec_peel_alias(st, ty))
+    return ec_c_type(ec_peel_alias(st, ty));
 }
 
 @intent("Return the C11 zero initializer for a given BmType")
 pub fn ec_zero_val(ty: BmType) -> Str {
-    match ty {
-        BmType::TyNamed(n) => match n {
-            "Int" => "0", "i64" => "0", "Byte" => "0", "u8" => "0",
-            "Char" => "0", "Unit" => "0", "Float" => "0.0", "f64" => "0.0",
+    return match ty {
+        .TyNamed(n) => match n {
+            "Int" => "0", "Byte" => "0",
+            "Char" => "0", "Unit" => "0", "Float" => "0.0",
             "Bool" => "false", "StrBuf" => "NULL", "ByteBuf" => "NULL", "Json" => "NULL",
             _ => "((" + ec_c_type(ty) + "){0})",
         },
-        BmType::TyList(_) => "NULL",
-        BmType::TyMap(_, _) => "NULL",
-        BmType::TySet(_) => "NULL",
-        BmType::TyFn(_, _) => "NULL",
-        BmType::TyStrBuf => "NULL",
-        BmType::TyByteBuf => "NULL",
-        BmType::TyUnit => "0",
-        BmType::TyScore(_, _) => "0",
+        .TyList(_) => "NULL",
+        .TyMap(_, _) => "NULL",
+        .TySet(_) => "NULL",
+        .TyFn(_, _) => "NULL",
+        .TyStrBuf => "NULL",
+        .TyByteBuf => "NULL",
+        .TyUnit => "0",
+        .TyScore(_, _) => "0",
         _ => "((" + ec_c_type(ty) + "){0})",
-    }
+    };
 }
 
 @intent("Return the C11 zero initializer after peeling aliases in SymTab")
 pub fn ec_zero_val_st(st: SymTab, ty: BmType) -> Str {
-    ec_zero_val(ec_peel_alias(st, ty))
+    return ec_zero_val(ec_peel_alias(st, ty));
 }
 
 @intent("Build a deterministic SymTab from all loaded modules including aliases")
 pub fn ec_build_symtab(mods: List<BmModule>) -> SymTab {
-    let mut tab = SymTab {
+    var tab = SymTab {
         aliases: [ast_seed_alias()],
         structs: [ast_seed_struct()],
         enums: [ast_seed_enum()],
         fns: [ast_seed_fn()],
         tests: [ast_seed_test()],
     };
-    let mut mi = 1;
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut i = 1;
+        var i = 1;
         while i < m.aliases.len() { tab.aliases.push(m.aliases[i]); i = i + 1; }
         i = 1;
         while i < m.structs.len() { tab.structs.push(m.structs[i]); i = i + 1; }
@@ -200,32 +193,32 @@ pub fn ec_build_symtab(mods: List<BmModule>) -> SymTab {
         while i < m.tests.len() { tab.tests.push(m.tests[i]); i = i + 1; }
         mi = mi + 1;
     }
-    tab
+    return tab;
 }
 
 @intent("Check whether a BmType directly references the named enum (triggers ARC boxing)")
 fn ec_is_rec_field(ty: BmType, enum_name: Str) -> Bool {
-    match ty { BmType::TyNamed(n) => n == enum_name, _ => false }
+    return match ty { .TyNamed(n) => n == enum_name, _ => false };
 }
 
 @intent("Check whether a named type is a known enum in SymTab")
 pub fn ec_is_enum_name(tab: SymTab, name: Str) -> Bool {
-    let mut i = 1;
+    var i = 1;
     while i < tab.enums.len() {
-        if tab.enums[i].name == name { return true; };
+        if tab.enums[i].name == name { return true; }
         i = i + 1;
     }
-    false
+    return false;
 }
 
 @intent("Check whether a named type is a known struct in SymTab")
 pub fn ec_is_struct_name(tab: SymTab, name: Str) -> Bool {
-    let mut i = 1;
+    var i = 1;
     while i < tab.structs.len() {
-        if tab.structs[i].name == name { return true; };
+        if tab.structs[i].name == name { return true; }
         i = i + 1;
     }
-    false
+    return false;
 }
 
 @intent("Emit C11 headers and runtime preamble helpers")
@@ -237,7 +230,7 @@ pub fn ec_emit_preamble(sb: StrBuf, uses_ai: Bool, is_test: Bool) {
         sb.push("extern void bm_ai_set_compiled_profile(BmStr profile);\n");
     }
     sb.push("#include <stdio.h>\n#include <inttypes.h>\n#include <math.h>\n");
-    if is_test { sb.push("#include <setjmp.h>\n"); };
+    if is_test { sb.push("#include <setjmp.h>\n"); }
     sb.push("\ntypedef uint8_t BmUnit;\nstatic const BmUnit BM_UNIT = 0;\n");
     sb.push("static inline bool __bm_str_neq(BmStr a, BmStr b) { return !bm_str_eq(a, b); }\n");
     sb.push("static inline BmDecimal __bm_dec_lit(const char* l) { BmDecimal d={{0}}; bm_dec_from_str(bm_str_lit(l),&d); return d; }\n");
@@ -255,22 +248,22 @@ pub fn ec_emit_preamble(sb: StrBuf, uses_ai: Bool, is_test: Bool) {
 
 @intent("Emit inline constructors for one enum's variants")
 fn ec_emit_enum_ctors(sb: StrBuf, tab: SymTab, en: BmEnumDecl, cname: Str) {
-    let mut vi = 1;
+    var vi = 1;
     while vi < en.variants.len() {
         let v = en.variants[vi];
         let vn = ec_mangle(v.name);
         sb.push("static inline " + cname + " __bm_mk_" + cname + "_" + vn + "(");
         if v.fields.len() <= 1 { sb.push("void"); }
         else {
-            let mut fi = 1;
+            var fi = 1;
             while fi < v.fields.len() {
-                if fi > 1 { sb.push(", "); };
+                if fi > 1 { sb.push(", "); }
                 sb.push(ec_c_type_st(tab, v.fields[fi]) + " _a" + Str.from_int(fi - 1));
                 fi = fi + 1;
             }
         }
         sb.push(") {\n    " + cname + " _o = {0}; _o.tag = " + cname + "_TAG_" + vn + ";\n");
-        let mut fi = 1;
+        var fi = 1;
         while fi < v.fields.len() {
             let fty = ec_peel_alias(tab, v.fields[fi]);
             let fsuf = Str.from_int(fi - 1);
@@ -292,9 +285,9 @@ fn ec_emit_enum_ctors(sb: StrBuf, tab: SymTab, en: BmEnumDecl, cname: Str) {
 @intent("Emit one C11 tagged-union enum with ARC drop and variant constructors")
 fn ec_emit_one_enum(sb: StrBuf, tab: SymTab, en: BmEnumDecl) {
     let cname = ec_mangle(en.name);
-    let mut has_payload = false;
-    let mut vi = 1;
-    while vi < en.variants.len() { if en.variants[vi].fields.len() > 1 { has_payload = true; }; vi = vi + 1; }
+    var has_payload = false;
+    var vi = 1;
+    while vi < en.variants.len() { if en.variants[vi].fields.len() > 1 { has_payload = true; } vi = vi + 1; }
     sb.push("struct " + cname + " {\n    " + cname + "_Tag tag;\n");
     if has_payload {
         sb.push("    union {\n");
@@ -303,7 +296,7 @@ fn ec_emit_one_enum(sb: StrBuf, tab: SymTab, en: BmEnumDecl) {
             let v = en.variants[vi];
             if v.fields.len() > 1 {
                 sb.push("        struct {\n");
-                let mut fi = 1;
+                var fi = 1;
                 while fi < v.fields.len() {
                     let fty = ec_peel_alias(tab, v.fields[fi]);
                     let ptr = match ec_is_rec_field(fty, en.name) { true => "*", false => "" };
@@ -323,9 +316,9 @@ fn ec_emit_one_enum(sb: StrBuf, tab: SymTab, en: BmEnumDecl) {
         while vi < en.variants.len() {
             let v = en.variants[vi];
             let vn = ec_mangle(v.name);
-            let mut fi = 1;
-            let mut any = false;
-            while fi < v.fields.len() { if ec_is_rec_field(ec_peel_alias(tab, v.fields[fi]), en.name) { any = true; }; fi = fi + 1; }
+            var fi = 1;
+            var any = false;
+            while fi < v.fields.len() { if ec_is_rec_field(ec_peel_alias(tab, v.fields[fi]), en.name) { any = true; } fi = fi + 1; }
             if any {
                 sb.push("    case " + cname + "_TAG_" + vn + ":\n");
                 fi = 1;
@@ -347,25 +340,25 @@ fn ec_emit_one_enum(sb: StrBuf, tab: SymTab, en: BmEnumDecl) {
 
 @intent("Check whether a field type's non-boxed struct/enum dependencies are already emitted")
 fn ec_ty_ready(tab: SymTab, ty: BmType, done: List<Str>, self_name: Str) -> Bool {
-    match ec_peel_alias(tab, ty) {
-        BmType::TyNamed(n) => {
-            if n == self_name { return true; };
-            match n {
-                "Int" => true, "i64" => true, "Float" => true, "f64" => true,
-                "Decimal" => true, "Bool" => true, "Byte" => true, "u8" => true,
+    return match ec_peel_alias(tab, ty) {
+        .TyNamed(n) => {
+            if n == self_name { return true; }
+            yield match n {
+                "Int" => true, "Float" => true,
+                "Decimal" => true, "Bool" => true, "Byte" => true,
                 "Char" => true, "Unit" => true, "Duration" => true, "Instant" => true,
                 "Uuid" => true, "Str" => true, "Bytes" => true, "StrBuf" => true,
                 "ByteBuf" => true, "Json" => true, "Interp" => true,
                 _ => ec_str_list_has(done, n),
-            }
+            };
         },
         _ => true,
-    }
+    };
 }
 
 @intent("Emit forward typedefs, enum tags, and topologically ordered struct and enum definitions")
 pub fn ec_emit_structs_and_enums(sb: StrBuf, tab: SymTab) {
-    let mut i = 1;
+    var i = 1;
     while i < tab.structs.len() {
         let cn = ec_mangle(tab.structs[i].name);
         sb.push("typedef struct " + cn + " " + cn + ";\n");
@@ -375,9 +368,9 @@ pub fn ec_emit_structs_and_enums(sb: StrBuf, tab: SymTab) {
     while i < tab.enums.len() {
         let cn = ec_mangle(tab.enums[i].name);
         sb.push("typedef struct " + cn + " " + cn + ";\ntypedef enum " + cn + "_Tag { ");
-        let mut vi = 1;
+        var vi = 1;
         while vi < tab.enums[i].variants.len() {
-            if vi > 1 { sb.push(", "); };
+            if vi > 1 { sb.push(", "); }
             sb.push(cn + "_TAG_" + ec_mangle(tab.enums[i].variants[vi].name) + " = " + Str.from_int(vi - 1));
             vi = vi + 1;
         }
@@ -385,22 +378,22 @@ pub fn ec_emit_structs_and_enums(sb: StrBuf, tab: SymTab) {
         i = i + 1;
     }
     sb.push("\n");
-    let mut done: List<Str> = [""];
+    var done: List<Str> = [""];
     let total = tab.structs.len() + tab.enums.len();
-    let mut pass = 0;
+    var pass = 0;
     while pass <= total {
         i = 1;
         while i < tab.enums.len() {
             let en = tab.enums[i];
             if !ec_str_list_has(done, en.name) {
-                let mut ok = true;
-                let mut vi = 1;
+                var ok = true;
+                var vi = 1;
                 while vi < en.variants.len() {
-                    let mut fi = 1;
-                    while fi < en.variants[vi].fields.len() { if !ec_ty_ready(tab, en.variants[vi].fields[fi], done, en.name) { ok = false; }; fi = fi + 1; }
+                    var fi = 1;
+                    while fi < en.variants[vi].fields.len() { if !ec_ty_ready(tab, en.variants[vi].fields[fi], done, en.name) { ok = false; } fi = fi + 1; }
                     vi = vi + 1;
                 }
-                if ok { ec_emit_one_enum(sb, tab, en); done.push(en.name); };
+                if ok { ec_emit_one_enum(sb, tab, en); done.push(en.name); }
             }
             i = i + 1;
         }
@@ -408,9 +401,9 @@ pub fn ec_emit_structs_and_enums(sb: StrBuf, tab: SymTab) {
         while i < tab.structs.len() {
             let st = tab.structs[i];
             if !ec_str_list_has(done, st.name) {
-                let mut ok = true;
-                let mut fi = 1;
-                while fi < st.fields.len() { if !ec_ty_ready(tab, st.fields[fi].ty, done, "") { ok = false; }; fi = fi + 1; }
+                var ok = true;
+                var fi = 1;
+                while fi < st.fields.len() { if !ec_ty_ready(tab, st.fields[fi].ty, done, "") { ok = false; } fi = fi + 1; }
                 if ok {
                     let cn = ec_mangle(st.name);
                     sb.push("struct " + cn + " {\n");
@@ -427,15 +420,15 @@ pub fn ec_emit_structs_and_enums(sb: StrBuf, tab: SymTab) {
 }
 
 test "emit_c_types peels aliases emits recursive enum ARC helpers and strict C11 types" {
-    let res = parse_source("module t uses {}\ntype Email = Str where self != \"\"\nenum Expr { Num(Int), Add(Expr, Expr) }\nstruct Boxed { v: Int, e: Email, b: ByteBuf }\npub fn f(x: Int) -> Result<Int, Str> { Ok(x) }", "t.bm");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    let res = parse_source("module t uses {}\ntype Email = Str where self != \"\"\nenum Expr { Num(Int), Add(Expr, Expr) }\nstruct Boxed { v: Int, e: Email, b: ByteBuf }\npub fn f(x: Int) -> Result<Int, Str> { return Ok(x); }", "t.bm");
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(res.mod_val);
     let tab = ec_build_symtab(mods);
     assert(ec_has_alias(tab, "Email"), "alias tracked");
-    assert_eq(ec_c_type_st(tab, BmType::TyNamed("Email")), "BmStr");
-    assert_eq(ec_zero_val_st(tab, BmType::TyByteBuf), "NULL");
-    assert_eq(ec_c_type_st(tab, BmType::TySecret(BmType::TyNamed("Email"))), "BmSecret_Secret_Str");
-    assert_eq(ec_c_type_st(tab, BmType::TyUntrusted(BmType::TyNamed("Str"))), "BmUntrusted_Untrusted_Str");
+    assert_eq(ec_c_type_st(tab, .TyNamed("Email")), "BmStr");
+    assert_eq(ec_zero_val_st(tab, .TyByteBuf), "NULL");
+    assert_eq(ec_c_type_st(tab, .TySecret(.TyNamed("Email"))), "BmSecret_Secret_Str");
+    assert_eq(ec_c_type_st(tab, .TyUntrusted(.TyNamed("Str"))), "BmUntrusted_Untrusted_Str");
     let sb = StrBuf.new();
     ec_emit_preamble(sb, false, false);
     ec_emit_structs_and_enums(sb, tab);

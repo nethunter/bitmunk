@@ -1,10 +1,11 @@
-module bitmunk::sema uses {}
+module bitmunk.sema uses {}
 
 import ast
 import parser_items
 import manifest_scan
 import manifest
 import sema_types
+import sema_flow
 import sema_arch
 
 @desc("Structured compiler diagnostic serialized deterministically to JSON")
@@ -36,49 +37,49 @@ pub struct SemaProjRes {
 
 @intent("Create a sentinel Diag for typed list initialization")
 pub fn sema_seed_diag() -> Diag {
-    Diag { severity: "", code: "", message: "", file: "", line: 0, col: 0 }
+    return Diag { severity: "", code: "", message: "", file: "", line: 0, col: 0 };
 }
 
 @intent("Construct an error diagnostic record")
 pub fn sema_err(code: Str, msg: Str, file: Str, line: Int, col: Int) -> Diag {
-    Diag { severity: "error", code: code, message: msg, file: file, line: line, col: col }
+    return Diag { severity: "error", code: code, message: msg, file: file, line: line, col: col };
 }
 
 @intent("Append SemaIssue items into a 1-indexed Diag list")
 fn sema_append_issues(diags_in: List<Diag>, issues: List<SemaIssue>) -> List<Diag> {
-    let mut diags = diags_in;
-    let mut i = 1;
+    var diags = diags_in;
+    var i = 1;
     while i < issues.len() {
         let it = issues[i];
         diags.push(sema_err(it.code, it.msg, it.file, it.line, 1));
         i = i + 1;
     }
-    diags
+    return diags;
 }
 
 @intent("Convert a 1-indexed Diag list into concise human error strings")
 fn sema_diags_to_errs(diags: List<Diag>) -> List<Str> {
-    let mut errs: List<Str> = [""];
-    let mut i = 1;
+    var errs: List<Str> = [""];
+    var i = 1;
     while i < diags.len() {
         let d = diags[i];
         errs.push(d.code + ": " + d.message + " (" + d.file + ":" + Str.from_int(d.line) + ")");
         i = i + 1;
     }
-    errs
+    return errs;
 }
 
-@intent("Run budget, stub, capability, security, and test checks across loaded modules")
+@intent("Run budget, stub, flow, capability, security, and test checks across loaded modules")
 pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_lines: Int) -> SemaResult {
-    let mut diags: List<Diag> = [sema_seed_diag()];
-    let mut uses_ai = false;
-    let mut mi = 1;
+    var diags: List<Diag> = [sema_seed_diag()];
+    var uses_ai = false;
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
         if m.line_count > max_file_lines {
             diags.push(sema_err("E_BUDGET_EXCEEDED", "file " + m.file + " exceeds max_file_lines", m.file, 1, 1));
         }
-        let mut fi = 1;
+        var fi = 1;
         while fi < m.fns.len() {
             let f = m.fns[fi];
             if f.end_line >= f.start_line && (f.end_line - f.start_line + 1) > max_fn_lines {
@@ -87,14 +88,15 @@ pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_line
             fi = fi + 1;
         }
         let tr = st_check_module_types(m, mods);
-        if tr.uses_ai { uses_ai = true; };
+        if tr.uses_ai { uses_ai = true; }
         diags = sema_append_issues(diags, tr.issues);
+        diags = sema_append_issues(diags, sf_check_module_flow(m, mods));
         mi = mi + 1;
     }
-    SemaResult { ok: diags.len() == 1, uses_ai: uses_ai, diags: diags }
+    return SemaResult { ok: diags.len() == 1, uses_ai: uses_ai, diags: diags };
 }
 
-@intent("Run full project-level semantic, arch, security, symbol-map, and liveness analysis")
+@intent("Run full project-level semantic, flow, arch, security, symbol-map, and liveness analysis")
 pub fn sema_check_project(
     proj_dir: Str,
     root_mods: List<BmModule>,
@@ -104,18 +106,19 @@ pub fn sema_check_project(
     allow_untested: Bool,
     is_lib: Bool,
 ) -> SemaProjRes {
-    let mut all_mods: List<BmModule> = [ast_empty_module("", "")];
-    let mut ri = 1;
+    var all_mods: List<BmModule> = [ast_empty_module("", "")];
+    var ri = 1;
     while ri < root_mods.len() { all_mods.push(root_mods[ri]); ri = ri + 1; }
-    let mut di = 1;
+    var di = 1;
     while di < dep_mods.len() { all_mods.push(dep_mods[di]); di = di + 1; }
-    let mut diags: List<Diag> = [sema_seed_diag()];
-    let mut uses_ai = false;
-    let mut mi = 1;
+    var diags: List<Diag> = [sema_seed_diag()];
+    var uses_ai = false;
+    var mi = 1;
     while mi < all_mods.len() {
         let tr = st_check_module_types(all_mods[mi], all_mods);
-        if tr.uses_ai { uses_ai = true; };
+        if tr.uses_ai { uses_ai = true; }
         diags = sema_append_issues(diags, tr.issues);
+        diags = sema_append_issues(diags, sf_check_module_flow(all_mods[mi], all_mods));
         mi = mi + 1;
     }
     let arch_issues = sema_check_arch(proj_dir, root_mods, dep_mods, dep_names, m, allow_untested, is_lib);
@@ -123,66 +126,94 @@ pub fn sema_check_project(
     let errs = sema_diags_to_errs(diags);
     let cov_sites = sema_collect_cov_sites(all_mods);
     let smap_json = sema_build_symbol_map_json(proj_dir, all_mods, m);
-    SemaProjRes {
+    return SemaProjRes {
         ok: diags.len() == 1,
         uses_ai: uses_ai,
         errors: errs,
         diags: diags,
         cov_sites: cov_sites,
         symbol_map_json: smap_json,
-    }
+    };
 }
 
 @intent("Escape a string for valid JSON output")
 pub fn sema_json_escape(s: Str) -> Str {
-    man_escape_str(s)
+    return man_escape_str(s);
 }
 
-@intent("Serialize a diagnostic list deterministically as a JSON array")
+@intent("Serialize a diagnostic list deterministically as a JSON array with fix_hint")
 pub fn sema_diags_to_json(diags: List<Diag>) -> Str {
     let sb = StrBuf.new();
     sb.push("[");
-    let mut i = 1;
+    var i = 1;
     while i < diags.len() {
-        if i > 1 { sb.push(","); };
+        if i > 1 { sb.push(","); }
         let d = diags[i];
+        let hint = sema_fix_hint(d.code, d.message);
         sb.push("{\"severity\":\"" + sema_json_escape(d.severity));
         sb.push("\",\"code\":\"" + sema_json_escape(d.code));
         sb.push("\",\"message\":\"" + sema_json_escape(d.message));
+        sb.push("\",\"fix_hint\":\"" + sema_json_escape(hint));
         sb.push("\",\"file\":\"" + sema_json_escape(d.file));
         sb.push("\",\"line\":" + Str.from_int(d.line));
         sb.push(",\"col\":" + Str.from_int(d.col) + "}");
         i = i + 1;
     }
     sb.push("]");
-    sb.finish()
+    return sb.finish();
 }
 
-test "sema catches empty stubs and formats JSON diagnostics" {
-    let good = parse_source("module ok uses {}\npub fn f(x: Int) -> Int { x + 1 }\ntest \"t\" { assert_eq(f(1), 2); }", "ok.bm");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+@intent("Return a concise actionable fix_hint string for a Bitmunk diagnostic code")
+pub fn sema_fix_hint(code: Str, msg: Str) -> Str {
+    return match code {
+        "E_RUST_SYNTAX" => msg, "E_NONCANONICAL_TYPE" => msg,
+        "E_TYPE_MISMATCH" => msg, "E_PARSE_ERROR" => msg,
+        "E_IMMUTABLE_BINDING" => "Declare mutable bindings with 'var' instead of 'let', or bind a new 'let' name.",
+        "E_MISSING_RETURN" => "Add an explicit 'return <expr>;' on every path in non-Unit functions and typed closures.",
+        "E_MISSING_YIELD" => "End multi-statement value blocks ('if', 'match', '{ ... }') with 'yield <expr>;' (use 'return <expr>;' only to exit the enclosing function).",
+        "E_YIELD_OUTSIDE_BLOCK" => "Use 'return <expr>;' to return from a function or closure; 'yield <expr>;' is only valid inside a value-producing 'if', 'match', or '{ ... }' block.",
+        "E_UNREACHABLE_CODE" => "Remove unreachable statements after 'return'/'yield', or replace 'return' with 'yield' inside value-producing 'if'/'match' branches.",
+        "E_INVALID_VARIANT_NAME" => "Rename enum variants to PascalCase starting with an uppercase letter (e.g. 'Pending', not 'pending').",
+        "E_BARE_VARIANT_PATTERN" => "Prefix enum variant patterns with '.' or the enum name (e.g. '.Billing' or 'Queue.Billing').",
+        "E_UNKNOWN_VARIANT" => "Check the variant name spelling or declare it in an enum.",
+        "E_AMBIGUOUS_VARIANT" => "Qualify the variant with its enum name (e.g. 'TokKind.LtEq').",
+        "E_PROSE_COMMENT_BANNED" => "Remove // or /* */ comments and use @intent(\"...\") or @desc(\"...\").",
+        "E_STUB_FORBIDDEN" => "Replace empty bodies, todo(), and unimplemented() with real logic.",
+        "E_SILENT_ERROR_SWALLOW" => "Return, log, or propagate errors with '?' instead of an empty Err arm.",
+        "E_MISSING_CAPABILITY" => "Add the required capability to the module header 'uses { ... }'.",
+        "E_TAINT_VIOLATION" => "Validate Untrusted<T> via Untrusted.validate(x)? or Json.decode_validated<T>(x)? first.",
+        "E_SECRET_LEAK" => "Redact secrets or unwrap only inside Secret.expose(s, fn(raw: Str) -> R { ... }).",
+        "E_TAUTOLOGICAL_TEST" => "Add real assertions comparing computed outputs to expected values.",
+        _ => "Run 'bitmunk check --json' after addressing the diagnostic.",
+    };
+}
+
+test "sema catches empty stubs and formats JSON diagnostics with fix_hint" {
+    let good = parse_source("module ok uses {}\npub fn f(x: Int) -> Int { return x + 1; }\ntest \"t\" { assert_eq(f(1), 2); }", "ok.bm");
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(good.mod_val);
     let r_ok = sema_check_modules(mods, 500, 100);
     assert(r_ok.ok, "valid module passes sema");
     assert(!r_ok.uses_ai, "pure module does not use AI");
     let bad = parse_source("module bad uses {}\npub fn g() -> Int { }", "bad.bm");
-    let mut bmods: List<BmModule> = [ast_empty_module("", "")];
+    var bmods: List<BmModule> = [ast_empty_module("", "")];
     bmods.push(bad.mod_val);
     let r_bad = sema_check_modules(bmods, 500, 100);
     assert(!r_bad.ok, "empty function rejected");
     let js = sema_diags_to_json(r_bad.diags);
     assert(js.contains("E_STUB_FORBIDDEN"), "diagnostic JSON includes stub error");
+    assert(js.contains("\"fix_hint\":\""), "diagnostic JSON includes fix_hint");
 }
 
 test "sema enforces net capability and runs full project check" {
-    let bad = parse_source("module bad_srv uses {}\nfn h(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); 0 }", "bad_srv.bm");
-    let mut bmods: List<BmModule> = [ast_empty_module("", "")];
+    let bad = parse_source("module bad_srv uses {}\nfn h(m: Str, p: Str, b: Str) -> Str { return \"ok\"; }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); return 0; }", "bad_srv.bm");
+    var bmods: List<BmModule> = [ast_empty_module("", "")];
     bmods.push(bad.mod_val);
     let r_bad = sema_check_modules(bmods, 500, 100);
     assert(!r_bad.ok, "http.serve without net cap rejected");
     assert(sema_diags_to_json(r_bad.diags).contains("E_MISSING_CAPABILITY"), "missing net capability reported");
-    let good = parse_source("module good_srv uses { net }\nfn h(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); 0 }\ntest \"h\" { assert_eq(h(\"G\", \"/\", \"\"), \"ok\"); }", "good_srv.bm");
-    let mut gmods: List<BmModule> = [ast_empty_module("", "")];
+    let good = parse_source("module good_srv uses { net }\nfn h(m: Str, p: Str, b: Str) -> Str { return \"ok\"; }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); return 0; }\ntest \"h\" { assert_eq(h(\"G\", \"/\", \"\"), \"ok\"); }", "good_srv.bm");
+    var gmods: List<BmModule> = [ast_empty_module("", "")];
     gmods.push(good.mod_val);
     let r_good = sema_check_modules(gmods, 500, 100);
     assert(r_good.ok, "http.serve with net cap accepted");

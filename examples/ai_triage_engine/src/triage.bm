@@ -4,7 +4,7 @@ import types;
 @intent("Decode and validate untrusted JSON payload into a Ticket")
 pub fn parse_ticket(raw: Untrusted<Str>) -> Result<Ticket, Str> {
     let ticket = Json.decode_validated<Ticket>(raw)?;
-    return Ok(ticket);
+    return .Ok(ticket);
 }
 
 @intent("Assemble sanitized model context string from a validated Ticket")
@@ -53,21 +53,21 @@ pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
     } timeout(10s);
 
     let route = match batch.route_dec {
-        Ok(d) => d,
-        Err(e) => {
-            return Err(e);
+        .Ok(d) => d,
+        .Err(e) => {
+            return .Err(e);
         },
     };
     let urg = match batch.urg_dec {
-        Ok(d) => d,
-        Err(e) => {
-            return Err(e);
+        .Ok(d) => d,
+        .Err(e) => {
+            return .Err(e);
         },
     };
     let flag = match batch.urgent_flag {
-        Ok(d) => d,
-        Err(e) => {
-            return Err(e);
+        .Ok(d) => d,
+        .Err(e) => {
+            return .Err(e);
         },
     };
 
@@ -82,7 +82,7 @@ pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
             "high_risk_escalation"
         };
         let audit = format_escalation_audit(ticket, route.value, urg.value, reason);
-        return Ok(TriageOutcome {
+        return .Ok(TriageOutcome {
             ticket_id: ticket.id,
             queue: route.value,
             urgency: urg.value,
@@ -96,7 +96,7 @@ pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
     }
 
     let draft = answer<DraftReply>(ctx, "Write a concise, polite customer support reply JSON with subject and body.")?;
-    return Ok(TriageOutcome {
+    return .Ok(TriageOutcome {
         ticket_id: ticket.id,
         queue: route.value,
         urgency: urg.value,

@@ -1,7 +1,7 @@
 module orders uses { io, crypto }
-import bm_web_kit::sql;
-import bm_web_kit::html;
-import bm_web_kit::security;
+import bm_web_kit.sql;
+import bm_web_kit.html;
+import bm_web_kit.security;
 
 @intent("Validated inbound order DTO decoded via zero-macro Json reflection")
 pub struct OrderRequest {
@@ -52,7 +52,7 @@ pub fn process_order(raw_json: Untrusted<Str>, signing_key: Secret<Str>, fake_si
     let req = Json.decode_validated<OrderRequest>(checked_json)?;
 
     if !is_safe_sql_value(req.order_id) {
-        return Err("rejected unsafe order_id");
+        return .Err("rejected unsafe order_id");
     }
 
     let subtotal = if req.quantity == 1 {
@@ -79,13 +79,13 @@ pub fn process_order(raw_json: Untrusted<Str>, signing_key: Secret<Str>, fake_si
     } else {
         let computed = hmac_sign(key_log, digest);
         if !hmac_verify(key_log, digest, computed) {
-            return Err("hmac verification failed");
+            return .Err("hmac verification failed");
         }
-        computed
+        yield computed;
     };
 
     let card = order_card_html(req.order_id, req.customer_name, "billed");
-    return Ok(OrderReceipt {
+    return .Ok(OrderReceipt {
         order_id: req.order_id,
         subtotal: subtotal,
         tax: tax,
@@ -101,8 +101,8 @@ pub fn handle_batch(raw_requests: List<Str>, signing_key: Secret<Str>, fake_sig:
         let untrusted_item: Untrusted<Str> = Untrusted.new(item);
         let outcome = process_order(untrusted_item, signing_key, fake_sig);
         return match outcome {
-            Ok(receipt) => receipt.rendered_html,
-            Err(err) => err,
+            .Ok(receipt) => receipt.rendered_html,
+            .Err(err) => err,
         };
     });
 }

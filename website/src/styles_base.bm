@@ -3,7 +3,7 @@ module site.styles_base uses {}
 @intent("Join ordered stylesheet fragments cleanly into a single string")
 pub fn join_css_chunks(chunks: List<Str>) -> Str {
     let sb = StrBuf.new();
-    let mut idx = 0;
+    var idx = 0;
     while idx < chunks.len() {
         sb.push_str(chunks[idx]);
         idx = idx + 1;

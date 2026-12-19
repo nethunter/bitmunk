@@ -41,21 +41,21 @@ pub fn main() -> Int {
     let payload: Untrusted<Str> = Untrusted.new(raw_str);
     let result = triage_ticket(payload);
     return match result {
-        Ok(outcome) => {
+        .Ok(outcome) => {
             println(format_outcome(outcome));
-            0
+            yield 0;
         },
-        Err(err) => {
+        .Err(err) => {
             eprintln(err);
-            1
+            yield 1;
         },
     };
 }
 
 test "queue labels and min_float work" {
-    assert_eq(queue_label(Queue::Billing), "billing");
-    assert_eq(queue_label(Queue::Technical), "technical");
-    assert_eq(queue_label(Queue::Other), "other");
+    assert_eq(queue_label(.Billing), "billing");
+    assert_eq(queue_label(.Technical), "technical");
+    assert_eq(queue_label(.Other), "other");
     assert(min_float(0.65, 0.90) == 0.65);
     assert(min_float(0.92, 0.71) == 0.71);
 }
@@ -64,14 +64,14 @@ test "ticket parsing and context builder validate input" {
     let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
     let parsed = parse_ticket(sample);
     match parsed {
-        Ok(t) => {
+        .Ok(t) => {
             let ctx = build_context(t);
             assert(ctx.contains("Duplicate charge"));
-            let audit = format_escalation_audit(t, Queue::Other, 2, "unit_test");
+            let audit = format_escalation_audit(t, .Other, 2, "unit_test");
             assert(audit.contains("ESCALATE queue=other"));
             let line = format_outcome(TriageOutcome {
                 ticket_id: t.id,
-                queue: Queue::Billing,
+                queue: .Billing,
                 urgency: 3,
                 is_urgent: false,
                 confidence: 0.95,
@@ -82,7 +82,7 @@ test "ticket parsing and context builder validate input" {
             });
             assert(line.contains("queue=billing"));
         },
-        Err(e) => {
+        .Err(e) => {
             eprintln(e);
             assert(false);
         },
@@ -90,7 +90,7 @@ test "ticket parsing and context builder validate input" {
 }
 
 test "mocked confident billing ticket drafts reply" with mock {
-    decide<Queue> => Queue::Billing,
+    decide<Queue> => .Billing,
     decide<Score<1, 5>> => 3,
     decide<Bool> => false,
     answer<DraftReply> => "{\"subject\":\"Re: Duplicate Charge\",\"body\":\"We confirmed the duplicate charge and issued a full refund.\"}",
@@ -98,13 +98,13 @@ test "mocked confident billing ticket drafts reply" with mock {
     let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
     let res = triage_ticket(sample);
     match res {
-        Ok(o) => {
-            assert(o.queue == Queue::Billing);
+        .Ok(o) => {
+            assert(o.queue == .Billing);
             assert_eq(o.urgency, 3);
             assert(!o.escalated);
             assert(o.reply_subject.contains("Duplicate Charge"));
         },
-        Err(e) => {
+        .Err(e) => {
             eprintln(e);
             assert(false);
         },
@@ -112,7 +112,7 @@ test "mocked confident billing ticket drafts reply" with mock {
 }
 
 test "mocked urgent technical ticket triggers escalation audit" with mock {
-    decide<Queue> => Queue::Technical,
+    decide<Queue> => .Technical,
     decide<Score<1, 5>> => 5,
     decide<Bool> => true,
     answer<DraftReply> => "{\"subject\":\"Escalated\",\"body\":\"On-call engineer assigned.\"}",
@@ -120,12 +120,12 @@ test "mocked urgent technical ticket triggers escalation audit" with mock {
     let sample: Untrusted<Str> = Untrusted.new("{\"id\":\"550e8400-e29b-41d4-a716-446655440001\",\"customer_email\":\"ops@example.com\",\"amount\":\"0.00\",\"subject\":\"Production API down\",\"body\":\"All checkout requests return 503.\"}");
     let res = triage_ticket(sample);
     match res {
-        Ok(o) => {
-            assert(o.queue == Queue::Technical);
+        .Ok(o) => {
+            assert(o.queue == .Technical);
             assert(o.escalated);
             assert(o.review_reason.contains("ESCALATE queue=technical"));
         },
-        Err(e) => {
+        .Err(e) => {
             eprintln(e);
             assert(false);
         },
@@ -137,13 +137,13 @@ test "live cloud or local triage end-to-end" {
     let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
     let res = triage_ticket(sample);
     match res {
-        Ok(o) => {
+        .Ok(o) => {
             assert(o.confidence >= 0.0 && o.confidence <= 1.0);
             assert(o.urgency >= 1 && o.urgency <= 5);
             assert(o.escalated || o.reply_body != "");
             println(format_outcome(o));
         },
-        Err(e) => {
+        .Err(e) => {
             eprintln(e);
             assert(false);
         },

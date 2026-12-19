@@ -3,11 +3,11 @@ module bmdock.tar uses {}
 @intent("Convert a non-negative integer into a zero-padded octal string of exact width")
 pub fn format_octal(val: Int, width: Int) -> Str {
     let digits = "01234567";
-    let mut n = val;
+    var n = val;
     if n < 0 {
         n = 0;
     }
-    let mut out = "";
+    var out = "";
     if n == 0 {
         out = "0";
     } else {
@@ -69,8 +69,8 @@ fn build_raw_header(entry_path: Str, mode_octal: Str, size: Int, typeflag: Int) 
 
 @intent("Compute unsigned byte checksum of a 512-byte POSIX USTAR header")
 pub fn tar_header_checksum(raw_hdr: Bytes) -> Int {
-    let mut sum = 0;
-    let mut i = 0;
+    var sum = 0;
+    var i = 0;
     let n = raw_hdr.len();
     while i < n {
         let b = raw_hdr.byte_at(i);

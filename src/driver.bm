@@ -1,4 +1,4 @@
-module bitmunk::driver uses { env, fs, proc, io }
+module bitmunk.driver uses { env, fs, proc, io }
 
 import ast
 import manifest_scan
@@ -13,35 +13,35 @@ pub fn drv_usage() -> Int {
     println("usage: bitmunk <command> [path] [options]");
     println("commands: build, check, test, run, verify, deadcode, map, version, help");
     println("options: -o/--output <out>, --release, --static, --docker, --ai-profile <p>, --emit-c/--emit-llvm/--emit-asm <p>, --no-liveness, --allow-untested, --skip-tests, --live-ai, --unlocked, --json");
-    0
+    return 0;
 }
 
 @intent("Compare two sorted 1-indexed capability lists for exact set equality")
 fn drv_str_lists_eq(a: List<Str>, b: List<Str>) -> Bool {
-    if a.len() != b.len() { return false; };
-    let mut i = 1;
+    if a.len() != b.len() { return false; }
+    var i = 1;
     while i < a.len() {
-        if a[i] != b[i] { return false; };
+        if a[i] != b[i] { return false; }
         i = i + 1;
     }
-    true
+    return true;
 }
 
 @intent("Verify lockfile presence, allow_uses sets, and Merkle hashes for path and store deps")
 fn drv_verify_lock_diags(proj_dir: Str, m: AcornManifest) -> List<Diag> {
-    let mut diags: List<Diag> = [sema_seed_diag()];
+    var diags: List<Diag> = [sema_seed_diag()];
     let lock_path = proj_dir + "/acorn.lock.json";
     if !m.found {
         diags.push(sema_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", proj_dir + "/acorn.bm", 1, 1));
         return diags;
     }
-    if m.deps.len() <= 1 { return diags; };
+    if m.deps.len() <= 1 { return diags; }
     if !fs.exists(lock_path) {
         diags.push(sema_err("E_LOCKFILE_MISMATCH", "missing acorn.lock.json for package `" + m.name + "`", lock_path, 1, 1));
         return diags;
     }
     let lock = drv_read_lock(proj_dir);
-    let mut i = 1;
+    var i = 1;
     while i < m.deps.len() {
         let d = m.deps[i];
         let lidx = drv_find_lock_idx(lock, d.name);
@@ -66,36 +66,36 @@ fn drv_verify_lock_diags(proj_dir: Str, m: AcornManifest) -> List<Diag> {
         }
         i = i + 1;
     }
-    diags
+    return diags;
 }
 
 @intent("Audit a project's lockfile Merkle hashes and dependency capability ceilings")
 fn drv_verify_diags(input_path: Str) -> List<Diag> {
     let proj_dir = drv_resolve_proj_dir(input_path);
     let m = manifest_load(proj_dir);
-    let mut diags = drv_verify_lock_diags(proj_dir, m);
-    if m.deps.len() <= 1 { return diags; };
+    var diags = drv_verify_lock_diags(proj_dir, m);
+    if m.deps.len() <= 1 { return diags; }
     let lock = drv_read_lock(proj_dir);
     let loaded = drv_load_project(proj_dir);
     if loaded.ok {
         let sr = sema_check_project(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, true, loaded.is_lib);
-        let mut j = 1;
+        var j = 1;
         while j < sr.diags.len() {
-            if sr.diags[j].code == "E_DEP_CAPABILITY_VIOLATION" { diags.push(sr.diags[j]); };
+            if sr.diags[j].code == "E_DEP_CAPABILITY_VIOLATION" { diags.push(sr.diags[j]); }
             j = j + 1;
         }
     }
-    let mut di = 1;
+    var di = 1;
     while di < m.deps.len() {
         let dep = m.deps[di];
         let dep_dir = drv_resolve_dep_root(proj_dir, dep, lock);
         if dep_dir != "" && fs.is_dir(dep_dir) {
             let dload = drv_load_project(dep_dir);
             if dload.ok {
-                let mut mi = 1;
+                var mi = 1;
                 while mi < dload.root_mods.len() {
                     let dm = dload.root_mods[mi];
-                    let mut ci = 1;
+                    var ci = 1;
                     while ci < dm.uses_caps.len() {
                         let cap = dm.uses_caps[ci];
                         if cap != "" && !man_str_list_has(dep.allow_uses, cap) {
@@ -109,7 +109,7 @@ fn drv_verify_diags(input_path: Str) -> List<Diag> {
         }
         di = di + 1;
     }
-    diags
+    return diags;
 }
 
 @intent("Run bitmunk verify command and report lockfile and capability verification status")
@@ -124,63 +124,63 @@ fn drv_cmd_verify(input_path: Str, json: Bool) -> Int {
     } else {
         println("verified: lockfile Merkle hashes and dependency capabilities ok");
     }
-    0
+    return 0;
 }
 
 @intent("Verify dependency hashes and capabilities by default before check/test/build/run unless --unlocked")
 fn drv_maybe_verify_deps(opts: BuildOpts) -> Bool {
-    if opts.unlocked { return true; };
+    if opts.unlocked { return true; }
     let proj_dir = drv_resolve_proj_dir(opts.input_path);
     let m = manifest_load(proj_dir);
-    if !m.found || m.deps.len() <= 1 { return true; };
+    if !m.found || m.deps.len() <= 1 { return true; }
     let diags = drv_verify_diags(opts.input_path);
     if diags.len() > 1 {
         db_print_diags(diags, opts.json);
         return false;
     }
-    true
+    return true;
 }
 
 @intent("Offline self-hosted bitmunk compiler CLI entrypoint")
 pub fn drv_main(args: List<Str>) -> Int {
     let opts = drv_parse_args(args);
-    if opts.cmd == "help" || opts.cmd == "--help" || opts.cmd == "-h" { return drv_usage(); };
+    if opts.cmd == "help" || opts.cmd == "--help" || opts.cmd == "-h" { return drv_usage(); }
     if opts.cmd == "version" || opts.cmd == "--version" || opts.cmd == "-V" {
         println("bitmunk 0.1.0 (self-hosted)");
         return 0;
     }
-    if opts.cmd == "verify" { return drv_cmd_verify(opts.input_path, opts.json); };
-    if opts.cmd == "deadcode" { return drv_deadcode(opts); };
-    if opts.cmd == "map" { return drv_map(opts); };
-    if !drv_maybe_verify_deps(opts) { return 1; };
-    if opts.cmd == "check" { return drv_check(opts); };
-    if opts.cmd == "test" { return drv_test(opts); };
-    if opts.cmd == "run" { return drv_run(opts); };
-    drv_build(opts, false)
+    if opts.cmd == "verify" { return drv_cmd_verify(opts.input_path, opts.json); }
+    if opts.cmd == "deadcode" { return drv_deadcode(opts); }
+    if opts.cmd == "map" { return drv_map(opts); }
+    if !drv_maybe_verify_deps(opts) { return 1; }
+    if opts.cmd == "check" { return drv_check(opts); }
+    if opts.cmd == "test" { return drv_test(opts); }
+    if opts.cmd == "run" { return drv_run(opts); }
+    return drv_build(opts, false);
 }
 
 test "driver dispatches offline bitmunk commands and enforces lockfile verification" {
-    let mut v_bm: List<Str> = ["bin/bitmunk"]; v_bm.push("--version");
+    var v_bm: List<Str> = ["bin/bitmunk"]; v_bm.push("--version");
     assert_eq(drv_main(v_bm), 0);
-    let mut h_bm: List<Str> = ["bin/bitmunk"]; h_bm.push("help");
+    var h_bm: List<Str> = ["bin/bitmunk"]; h_bm.push("help");
     assert_eq(drv_main(h_bm), 0);
-    let mut chk: List<Str> = ["bin/bitmunk"]; chk.push("check"); chk.push("/tmp/nonexistent_bm_file.bm"); chk.push("--json");
+    var chk: List<Str> = ["bin/bitmunk"]; chk.push("check"); chk.push("/tmp/nonexistent_bm_file.bm"); chk.push("--json");
     assert_eq(drv_main(chk), 1);
-    let mut tst: List<Str> = ["bin/bitmunk"]; tst.push("test"); tst.push("/tmp/nonexistent_bm_file.bm");
+    var tst: List<Str> = ["bin/bitmunk"]; tst.push("test"); tst.push("/tmp/nonexistent_bm_file.bm");
     assert_eq(drv_main(tst), 1);
-    let mut rn: List<Str> = ["bin/bitmunk"]; rn.push("run"); rn.push("/tmp/nonexistent_bm_file.bm");
+    var rn: List<Str> = ["bin/bitmunk"]; rn.push("run"); rn.push("/tmp/nonexistent_bm_file.bm");
     assert_eq(drv_main(rn), 1);
-    let mut bld: List<Str> = ["bin/bitmunk"]; bld.push("build"); bld.push("/tmp/nonexistent_bm_file.bm");
+    var bld: List<Str> = ["bin/bitmunk"]; bld.push("build"); bld.push("/tmp/nonexistent_bm_file.bm");
     assert_eq(drv_main(bld), 1);
-    let mut mp: List<Str> = ["bin/bitmunk"]; mp.push("map"); mp.push("/tmp/nonexistent_bm_file.bm");
+    var mp: List<Str> = ["bin/bitmunk"]; mp.push("map"); mp.push("/tmp/nonexistent_bm_file.bm");
     assert_eq(drv_main(mp), 1);
-    let mut ver: List<Str> = ["bin/bitmunk"]; ver.push("verify"); ver.push("/tmp/nonexistent_bm_dir"); ver.push("--json");
+    var ver: List<Str> = ["bin/bitmunk"]; ver.push("verify"); ver.push("/tmp/nonexistent_bm_dir"); ver.push("--json");
     assert_eq(drv_main(ver), 1);
-    let mut dc: List<Str> = ["bin/bitmunk"]; dc.push("deadcode"); dc.push("/tmp/nonexistent_bm_file.bm"); dc.push("--json");
+    var dc: List<Str> = ["bin/bitmunk"]; dc.push("deadcode"); dc.push("/tmp/nonexistent_bm_file.bm"); dc.push("--json");
     assert_eq(drv_main(dc), 1);
-    let mut c1: List<Str> = [""]; c1.push("crypto");
-    let mut c2: List<Str> = [""]; c2.push("crypto");
+    var c1: List<Str> = [""]; c1.push("crypto");
+    var c2: List<Str> = [""]; c2.push("crypto");
     assert(drv_str_lists_eq(c1, c2), "equal capability lists");
-    let mut unl: List<Str> = ["bin/bitmunk"]; unl.push("check"); unl.push("/tmp/nonexistent_bm_file.bm"); unl.push("--unlocked");
+    var unl: List<Str> = ["bin/bitmunk"]; unl.push("check"); unl.push("/tmp/nonexistent_bm_file.bm"); unl.push("--unlocked");
     assert_eq(drv_main(unl), 1);
 }

@@ -51,8 +51,8 @@ pub struct TriageOutcome {
 @intent("Convert a Queue variant to a canonical display label")
 pub fn queue_label(q: Queue) -> Str {
     return match q {
-        Queue::Billing => "billing",
-        Queue::Technical => "technical",
-        Queue::Other => "other",
+        .Billing => "billing",
+        .Technical => "technical",
+        .Other => "other",
     };
 }

@@ -165,7 +165,7 @@ pub fn write_oci_layout(dir: Str, bundle: OciBundle) -> Result<Unit, Str> {
     fs.write_bytes(dir + "/blobs/sha256/" + bundle.config_digest, bundle.config_bytes)?;
     fs.write_bytes(dir + "/blobs/sha256/" + bundle.layer_digest, bundle.layer_tar_gz)?;
     fs.write_bytes(dir + "/blobs/sha256/" + bundle.manifest_digest, bundle.manifest_bytes)?;
-    return Ok(());
+    return .Ok();
 }
 
 test "build_oci_bundle is deterministic and produces valid OCI metadata" {
@@ -177,7 +177,7 @@ test "build_oci_bundle is deterministic and produces valid OCI metadata" {
     };
     let r = parse_image_ref("bitmunk/demo:v1");
     match r {
-        Ok(ir) => {
+        .Ok(ir) => {
             let fake_elf = Bytes.from_str("ELF-DEMO-PAYLOAD");
             let b1 = build_oci_bundle("demo", fake_elf, ir, "65532:65532", "8080/tcp", prov);
             let b2 = build_oci_bundle("demo", fake_elf, ir, "65532:65532", "8080/tcp", prov);
@@ -193,17 +193,17 @@ test "build_oci_bundle is deterministic and produces valid OCI metadata" {
             let layout_dir = "/tmp/bmdock_unit_oci_layout";
             let wr = write_oci_layout(layout_dir, b1);
             match wr {
-                Ok(_) => {
+                .Ok(_) => {
                     assert(fs.exists(layout_dir + "/oci-layout"));
                     assert(fs.exists(layout_dir + "/index.json"));
                     assert(fs.exists(layout_dir + "/blobs/sha256/" + b1.manifest_digest));
                 },
-                Err(e) => {
+                .Err(e) => {
                     assert_eq(e, "");
                 },
             }
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }

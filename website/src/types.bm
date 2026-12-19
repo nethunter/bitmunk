@@ -85,10 +85,10 @@ pub struct GateDiag {
 @intent("Convert a SupportQueue variant to a lowercase JSON label")
 pub fn support_queue_label(q: SupportQueue) -> Str {
     return match q {
-        SupportQueue::Billing => "billing",
-        SupportQueue::Technical => "technical",
-        SupportQueue::Security => "security",
-        SupportQueue::Enterprise => "enterprise",
+        .Billing => "billing",
+        .Technical => "technical",
+        .Security => "security",
+        .Enterprise => "enterprise",
     };
 }
 
@@ -102,7 +102,7 @@ pub fn str_find(haystack: Str, needle: Str) -> Int {
     if nlen > hlen {
         return -1;
     }
-    let mut i = 0;
+    var i = 0;
     while i + nlen <= hlen {
         if haystack.slice(i, i + nlen) == needle {
             return i;
@@ -116,7 +116,7 @@ pub fn str_find(haystack: Str, needle: Str) -> Int {
 pub fn json_escape(raw: Str) -> Str {
     let sb = StrBuf.new();
     let n = raw.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         let ch = raw.slice(i, i + 1);
         if ch == "\"" {
@@ -184,7 +184,7 @@ fn ascii_from_hex_pair(hi: Int, lo: Int) -> Str {
 pub fn url_decode(raw: Str) -> Str {
     let sb = StrBuf.new();
     let n = raw.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         let ch = raw.slice(i, i + 1);
         if ch == "+" {
@@ -226,7 +226,7 @@ pub fn query_param(path: Str, key: Str) -> Str {
     }
     let query = path.slice(q + 1, path.len());
     let prefix = key + "=";
-    let mut pos = 0;
+    var pos = 0;
     while pos <= query.len() {
         let tail = query.slice(pos, query.len());
         let amp = str_find(tail, "&");
@@ -248,8 +248,8 @@ pub fn parse_port(raw: Str, fallback: Int) -> Int {
     if trimmed == "" {
         return fallback;
     }
-    let mut acc = 0;
-    let mut i = 0;
+    var acc = 0;
+    var i = 0;
     while i < trimmed.len() {
         let ch = trimmed.slice(i, i + 1);
         let d = hex_digit_val(ch);
@@ -321,7 +321,7 @@ pub fn ascii_lower_char(ch: Str) -> Str {
 pub fn to_lower(raw: Str) -> Str {
     let sb = StrBuf.new();
     let n = raw.len();
-    let mut i = 0;
+    var i = 0;
     while i < n {
         sb.push_str(ascii_lower_char(raw.slice(i, i + 1)));
         i = i + 1;
@@ -334,7 +334,7 @@ pub fn csv_contains(csv: Str, target: Str) -> Bool {
     if csv.trim() == "" || target.trim() == "" {
         return false;
     }
-    let mut pos = 0;
+    var pos = 0;
     while pos <= csv.len() {
         let tail = csv.slice(pos, csv.len());
         let comma = str_find(tail, ",");
@@ -355,8 +355,8 @@ pub fn csv_to_json_array(csv: Str) -> Str {
     let sb = StrBuf.new();
     sb.push_str("[");
     if csv.trim() != "" {
-        let mut pos = 0;
-        let mut first = true;
+        var pos = 0;
+        var first = true;
         while pos <= csv.len() {
             let tail = csv.slice(pos, csv.len());
             let c = str_find(tail, ",");
@@ -382,10 +382,10 @@ pub fn csv_to_json_array(csv: Str) -> Str {
 }
 
 test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing" {
-    assert_eq(support_queue_label(SupportQueue::Billing), "billing");
-    assert_eq(support_queue_label(SupportQueue::Technical), "technical");
-    assert_eq(support_queue_label(SupportQueue::Security), "security");
-    assert_eq(support_queue_label(SupportQueue::Enterprise), "enterprise");
+    assert_eq(support_queue_label(.Billing), "billing");
+    assert_eq(support_queue_label(.Technical), "technical");
+    assert_eq(support_queue_label(.Security), "security");
+    assert_eq(support_queue_label(.Enterprise), "enterprise");
     assert_eq(str_find("bitmunk.ai", "munk"), 3);
     assert_eq(str_find("abc", "z"), -1);
     assert_eq(json_escape("a\"b\\c\nd\re\tf"), "a\\\"b\\\\c\\nd\\re\\tf");

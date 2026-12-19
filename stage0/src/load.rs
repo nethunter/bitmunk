@@ -91,7 +91,7 @@ fn load_dfs(
     let src = fs::read_to_string(file).map_err(|e| format!("failed to read `{label}`: {e}"))?;
     let module = parse_module(&src, &label)?;
     for imp in &module.imports {
-        let short = imp.rsplit("::").next().unwrap_or(imp);
+        let short = imp.rsplit('.').next().unwrap_or(imp);
         let imp_file = src_dir.join(format!("{short}.bm"));
         if imp_file.is_file() {
             load_dfs(src_dir, &imp_file, visited, out)?;

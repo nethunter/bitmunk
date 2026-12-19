@@ -1,4 +1,4 @@
-module bitmunk::ast uses {}
+module bitmunk.ast uses {}
 
 @desc("Type expression in self-hosted Bitmunk AST (recursive via auto-ARC)")
 pub enum BmType {
@@ -12,7 +12,6 @@ pub enum BmType {
     @desc("Secret<T>") TySecret(BmType),
     @desc("Score<min, max>") TyScore(Int, Int),
     @desc("Decision<T>") TyDecision(BmType),
-    @desc("Tuple (A, B, ...)") TyTuple(List<BmType>),
     @desc("Function type fn(A, B) -> R") TyFn(List<BmType>, BmType),
     @desc("StrBuf") TyStrBuf,
     @desc("ByteBuf") TyByteBuf,
@@ -54,7 +53,6 @@ pub enum BmExpr {
     ETry(BmExpr),
     EStructLit(Str, List<BmFieldInit>),
     EList(List<BmExpr>),
-    ETuple(List<BmExpr>),
     ETaggedStr(Str, List<BmTaggedPart>),
     EClosure(List<BmParam>, Bool, BmType, BmExpr),
     EPar(List<BmParField>, Bool, BmExpr),
@@ -113,6 +111,7 @@ pub enum BmStmt {
     SLet(Bool, Str, Bool, BmType, BmExpr),
     SAssign(BmExpr, BmExpr),
     SReturn(Bool, BmExpr),
+    SYield(BmExpr),
     SWhile(BmExpr, List<BmStmt>),
     SFor(Str, BmExpr, List<BmStmt>),
     SBreak,
@@ -207,76 +206,76 @@ pub struct BmModule {
 
 @intent("Create a sentinel empty BmFieldInit for typed list initialization")
 pub fn ast_seed_field_init() -> BmFieldInit {
-    BmFieldInit { name: "", value: BmExpr::ENone }
+    return BmFieldInit { name: "", value: .ENone };
 }
 
 @intent("Create a sentinel empty BmTaggedPart for typed list initialization")
 pub fn ast_seed_tagged_part() -> BmTaggedPart {
-    BmTaggedPart { is_expr: false, text: "", expr: BmExpr::ENone }
+    return BmTaggedPart { is_expr: false, text: "", expr: .ENone };
 }
 
 @intent("Create a sentinel empty BmParField for typed list initialization")
 pub fn ast_seed_par_field() -> BmParField {
-    BmParField { name: "", expr: BmExpr::ENone }
+    return BmParField { name: "", expr: .ENone };
 }
 
 @intent("Create a sentinel empty BmMockArm for typed list initialization")
 pub fn ast_seed_mock_arm() -> BmMockArm {
-    BmMockArm { is_answer: false, ty: BmType::TyUnit, expr: BmExpr::ENone }
+    return BmMockArm { is_answer: false, ty: .TyUnit, expr: .ENone };
 }
 
 @intent("Create a sentinel empty BmMatchArm for typed list initialization")
 pub fn ast_seed_arm() -> BmMatchArm {
     let empty_binds: List<Str> = [""];
     let p = BmPat { kind: "wild", name: "", var_name: "", binds: empty_binds };
-    BmMatchArm { pat: p, body: BmExpr::ENone }
+    return BmMatchArm { pat: p, body: .ENone };
 }
 
 @intent("Create a sentinel empty BmField for typed list initialization")
 pub fn ast_seed_field() -> BmField {
-    BmField { name: "", ty: BmType::TyUnit, desc: "" }
+    return BmField { name: "", ty: .TyUnit, desc: "" };
 }
 
 @intent("Create a sentinel empty BmVariant for typed list initialization")
 pub fn ast_seed_variant() -> BmVariant {
-    let ts: List<BmType> = [BmType::TyUnit];
-    BmVariant { name: "", fields: ts, desc: "" }
+    let ts: List<BmType> = [.TyUnit];
+    return BmVariant { name: "", fields: ts, desc: "" };
 }
 
 @intent("Create a sentinel empty BmParam for typed list initialization")
 pub fn ast_seed_param() -> BmParam {
-    BmParam { name: "", ty: BmType::TyUnit }
+    return BmParam { name: "", ty: .TyUnit };
 }
 
 @intent("Create a sentinel empty BmStructDecl for typed list initialization")
 pub fn ast_seed_struct() -> BmStructDecl {
     let fs: List<BmField> = [ast_seed_field()];
-    BmStructDecl { name: "", fields: fs, has_where: false, where_expr: BmExpr::ENone, desc: "", line: 0 }
+    return BmStructDecl { name: "", fields: fs, has_where: false, where_expr: .ENone, desc: "", line: 0 };
 }
 
 @intent("Create a sentinel empty BmEnumDecl for typed list initialization")
 pub fn ast_seed_enum() -> BmEnumDecl {
     let vs: List<BmVariant> = [ast_seed_variant()];
-    BmEnumDecl { name: "", variants: vs, desc: "", line: 0 }
+    return BmEnumDecl { name: "", variants: vs, desc: "", line: 0 };
 }
 
 @intent("Create a sentinel empty BmAliasDecl for typed list initialization")
 pub fn ast_seed_alias() -> BmAliasDecl {
-    BmAliasDecl { name: "", target: BmType::TyUnit, has_where: false, where_expr: BmExpr::ENone, line: 0 }
+    return BmAliasDecl { name: "", target: .TyUnit, has_where: false, where_expr: .ENone, line: 0 };
 }
 
 @intent("Create a sentinel empty BmFnDecl for typed list initialization")
 pub fn ast_seed_fn() -> BmFnDecl {
     let ps: List<BmParam> = [ast_seed_param()];
-    let ss: List<BmStmt> = [BmStmt::SBreak];
-    BmFnDecl { name: "", module_name: "", is_pub: false, allow_untested: false, params: ps, ret_ty: BmType::TyUnit, body: ss, start_line: 0, end_line: 0 }
+    let ss: List<BmStmt> = [.SBreak];
+    return BmFnDecl { name: "", module_name: "", is_pub: false, allow_untested: false, params: ps, ret_ty: .TyUnit, body: ss, start_line: 0, end_line: 0 };
 }
 
 @intent("Create a sentinel empty BmTestDecl for typed list initialization")
 pub fn ast_seed_test() -> BmTestDecl {
     let ms: List<BmMockArm> = [ast_seed_mock_arm()];
-    let ss: List<BmStmt> = [BmStmt::SBreak];
-    BmTestDecl { name: "", module_name: "", is_live_ai: false, mocks: ms, body: ss, line: 0 }
+    let ss: List<BmStmt> = [.SBreak];
+    return BmTestDecl { name: "", module_name: "", is_live_ai: false, mocks: ms, body: ss, line: 0 };
 }
 
 @intent("Create an empty BmModule with sentinel-seeded typed lists")
@@ -288,123 +287,117 @@ pub fn ast_empty_module(name: Str, file: Str) -> BmModule {
     let ens: List<BmEnumDecl> = [ast_seed_enum()];
     let fns: List<BmFnDecl> = [ast_seed_fn()];
     let tst: List<BmTestDecl> = [ast_seed_test()];
-    BmModule {
+    return BmModule {
         name: name, file: file, line_count: 0,
         uses_caps: caps, imports: imps, aliases: als,
         structs: sts, enums: ens, fns: fns, tests: tst,
-    }
+    };
 }
 
 @intent("Join a 1-indexed BmType list into an underscore-separated mangled key fragment")
 fn ast_type_list_key(ts: List<BmType>) -> Str {
     let sb = StrBuf.new();
-    let mut i = 1;
+    var i = 1;
     let n = ts.len();
     while i < n {
         if i > 1 { sb.push("_"); };
         sb.push(ast_type_key(ts[i]));
         i = i + 1;
     }
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Format a BmType into a canonical mangled identifier key")
 pub fn ast_type_key(ty: BmType) -> Str {
-    match ty {
-        BmType::TyNamed(n) => n,
-        BmType::TyList(inner) => "List_" + ast_type_key(inner),
-        BmType::TyMap(k, v) => "Map_" + ast_type_key(k) + "_" + ast_type_key(v),
-        BmType::TySet(inner) => "Set_" + ast_type_key(inner),
-        BmType::TyOption(inner) => "Option_" + ast_type_key(inner),
-        BmType::TyResult(ok, er) => "Result_" + ast_type_key(ok) + "_" + ast_type_key(er),
-        BmType::TyUntrusted(inner) => "Untrusted_" + ast_type_key(inner),
-        BmType::TySecret(inner) => "Secret_" + ast_type_key(inner),
-        BmType::TyScore(mn, mx) => "Score_" + Str.from_int(mn) + "_" + Str.from_int(mx),
-        BmType::TyDecision(inner) => "Decision_" + ast_type_key(inner),
-        BmType::TyTuple(elems) => "Tuple_" + ast_type_list_key(elems),
-        BmType::TyFn(ps, ret) => "Fn_" + ast_type_list_key(ps) + "_" + ast_type_key(ret),
-        BmType::TyStrBuf => "StrBuf",
-        BmType::TyByteBuf => "ByteBuf",
-        BmType::TyUnit => "Unit",
-    }
+    return match ty {
+        .TyNamed(n) => n,
+        .TyList(inner) => "List_" + ast_type_key(inner),
+        .TyMap(k, v) => "Map_" + ast_type_key(k) + "_" + ast_type_key(v),
+        .TySet(inner) => "Set_" + ast_type_key(inner),
+        .TyOption(inner) => "Option_" + ast_type_key(inner),
+        .TyResult(ok, er) => "Result_" + ast_type_key(ok) + "_" + ast_type_key(er),
+        .TyUntrusted(inner) => "Untrusted_" + ast_type_key(inner),
+        .TySecret(inner) => "Secret_" + ast_type_key(inner),
+        .TyScore(mn, mx) => "Score_" + Str.from_int(mn) + "_" + Str.from_int(mx),
+        .TyDecision(inner) => "Decision_" + ast_type_key(inner),
+        .TyFn(ps, ret) => "Fn_" + ast_type_list_key(ps) + "_" + ast_type_key(ret),
+        .TyStrBuf => "StrBuf",
+        .TyByteBuf => "ByteBuf",
+        .TyUnit => "Unit",
+    };
 }
 
 @intent("Return a printable tag name for a BmBinOp")
 pub fn ast_binop_sym(op: BmBinOp) -> Str {
-    match op {
-        BmBinOp::Add => "+", BmBinOp::Sub => "-", BmBinOp::Mul => "*",
-        BmBinOp::Div => "/", BmBinOp::Mod => "%",
-        BmBinOp::Eq => "==", BmBinOp::Neq => "!=",
-        BmBinOp::Lt => "<", BmBinOp::LtEq => "<=",
-        BmBinOp::Gt => ">", BmBinOp::GtEq => ">=",
-        BmBinOp::And => "&&", BmBinOp::Or => "||",
-    }
+    return match op {
+        .Add => "+", .Sub => "-", .Mul => "*",
+        .Div => "/", .Mod => "%",
+        .Eq => "==", .Neq => "!=",
+        .Lt => "<", .LtEq => "<=",
+        .Gt => ">", .GtEq => ">=",
+        .And => "&&", .Or => "||",
+    };
 }
 
 @intent("Return a printable tag name for a BmUnOp")
 pub fn ast_unop_sym(op: BmUnOp) -> Str {
-    match op {
-        BmUnOp::Neg => "-",
-        BmUnOp::Not => "!",
-    }
+    return match op {
+        .Neg => "-",
+        .Not => "!",
+    };
 }
 
 @intent("Count recursive AST nodes in a BmExpr for quick verification")
 pub fn ast_expr_size(e: BmExpr) -> Int {
-    match e {
-        BmExpr::ELitInt(_) => 1, BmExpr::ELitFloat(_) => 1,
-        BmExpr::ELitDec(_) => 1, BmExpr::ELitDur(_) => 1,
-        BmExpr::ELitStr(_) => 1, BmExpr::ELitChar(_) => 1,
-        BmExpr::ELitBool(_) => 1, BmExpr::EIdent(_) => 1,
-        BmExpr::EPath(_, _) => 1, BmExpr::ENone => 1,
-        BmExpr::EUnary(_, inner) => 1 + ast_expr_size(inner),
-        BmExpr::EBinary(_, l, r) => 1 + ast_expr_size(l) + ast_expr_size(r),
-        BmExpr::ETry(inner) => 1 + ast_expr_size(inner),
-        BmExpr::EField(obj, _) => 1 + ast_expr_size(obj),
-        BmExpr::EIndex(obj, ix) => 1 + ast_expr_size(obj) + ast_expr_size(ix),
-        BmExpr::ECall(_, args) => args.len(),
-        BmExpr::EMethod(obj, _, args) => 1 + ast_expr_size(obj) + args.len(),
-        BmExpr::ECallGen(_, _, args) => 1 + args.len(),
-        BmExpr::EMethodGen(obj, _, _, args) => 1 + ast_expr_size(obj) + args.len(),
-        BmExpr::EStructLit(_, fs) => fs.len(),
-        BmExpr::EList(es) => es.len(),
-        BmExpr::ETuple(es) => es.len(),
-        BmExpr::ETaggedStr(_, parts) => parts.len(),
-        BmExpr::EClosure(ps, _, _, body) => ps.len() + ast_expr_size(body),
-        BmExpr::EPar(fs, _, to) => fs.len() + ast_expr_size(to),
-        BmExpr::EParMap(ls, _, lm, _, to, mp) => 1 + ast_expr_size(ls) + ast_expr_size(lm) + ast_expr_size(to) + ast_expr_size(mp),
-        BmExpr::ERace(bs, _, to) => bs.len() + ast_expr_size(to),
-        BmExpr::EIf(c, _, _, _) => 1 + ast_expr_size(c),
-        BmExpr::EMatch(sc, arms) => 1 + ast_expr_size(sc) + arms.len(),
-        BmExpr::EDecide(_, c, q) => 1 + ast_expr_size(c) + ast_expr_size(q),
-        BmExpr::EAnswer(_, c, p) => 1 + ast_expr_size(c) + ast_expr_size(p),
-        BmExpr::EBlock(ss) => ss.len(),
-    }
+    return match e {
+        .ELitInt(_) => 1, .ELitFloat(_) => 1,
+        .ELitDec(_) => 1, .ELitDur(_) => 1,
+        .ELitStr(_) => 1, .ELitChar(_) => 1,
+        .ELitBool(_) => 1, .EIdent(_) => 1,
+        .EPath(_, _) => 1, .ENone => 1,
+        .EUnary(_, inner) => 1 + ast_expr_size(inner),
+        .EBinary(_, l, r) => 1 + ast_expr_size(l) + ast_expr_size(r),
+        .ETry(inner) => 1 + ast_expr_size(inner),
+        .EField(obj, _) => 1 + ast_expr_size(obj),
+        .EIndex(obj, ix) => 1 + ast_expr_size(obj) + ast_expr_size(ix),
+        .ECall(_, args) => args.len(),
+        .EMethod(obj, _, args) => 1 + ast_expr_size(obj) + args.len(),
+        .ECallGen(_, _, args) => 1 + args.len(),
+        .EMethodGen(obj, _, _, args) => 1 + ast_expr_size(obj) + args.len(),
+        .EStructLit(_, fs) => fs.len(),
+        .EList(es) => es.len(),
+        .ETaggedStr(_, parts) => parts.len(),
+        .EClosure(ps, _, _, body) => ps.len() + ast_expr_size(body),
+        .EPar(fs, _, to) => fs.len() + ast_expr_size(to),
+        .EParMap(ls, _, lm, _, to, mp) => 1 + ast_expr_size(ls) + ast_expr_size(lm) + ast_expr_size(to) + ast_expr_size(mp),
+        .ERace(bs, _, to) => bs.len() + ast_expr_size(to),
+        .EIf(c, _, _, _) => 1 + ast_expr_size(c),
+        .EMatch(sc, arms) => 1 + ast_expr_size(sc) + arms.len(),
+        .EDecide(_, c, q) => 1 + ast_expr_size(c) + ast_expr_size(q),
+        .EAnswer(_, c, p) => 1 + ast_expr_size(c) + ast_expr_size(p),
+        .EBlock(ss) => ss.len(),
+    };
 }
 
 test "recursive AST constructs type keys and expression sizes" {
-    let t = BmType::TyResult(BmType::TyList(BmType::TyNamed("Str")), BmType::TyNamed("Str"));
+    let t = BmType.TyResult(.TyList(.TyNamed("Str")), .TyNamed("Str"));
     assert_eq(ast_type_key(t), "Result_List_Str_Str");
-    assert_eq(ast_type_key(BmType::TyUntrusted(BmType::TyNamed("Str"))), "Untrusted_Str");
-    assert_eq(ast_type_key(BmType::TySecret(BmType::TyNamed("Str"))), "Secret_Str");
-    assert_eq(ast_type_key(BmType::TyByteBuf), "ByteBuf");
-    let mut tup_ts: List<BmType> = [BmType::TyUnit];
-    tup_ts.push(BmType::TyNamed("Int"));
-    tup_ts.push(BmType::TyNamed("Str"));
-    assert_eq(ast_type_key(BmType::TyTuple(tup_ts)), "Tuple_Int_Str");
-    let mut fn_ps: List<BmType> = [BmType::TyUnit];
-    fn_ps.push(BmType::TyNamed("Str"));
-    assert_eq(ast_type_key(BmType::TyFn(fn_ps, BmType::TyNamed("Bool"))), "Fn_Str_Bool");
-    let e = BmExpr::EBinary(BmBinOp::Add, BmExpr::ELitInt(1), BmExpr::EUnary(BmUnOp::Neg, BmExpr::ELitInt(2)));
+    assert_eq(ast_type_key(BmType.TyUntrusted(.TyNamed("Str"))), "Untrusted_Str");
+    assert_eq(ast_type_key(BmType.TySecret(.TyNamed("Str"))), "Secret_Str");
+    assert_eq(ast_type_key(BmType.TyByteBuf), "ByteBuf");
+    var fn_ps: List<BmType> = [.TyUnit];
+    fn_ps.push(.TyNamed("Str"));
+    assert_eq(ast_type_key(BmType.TyFn(fn_ps, .TyNamed("Bool"))), "Fn_Str_Bool");
+    let e = BmExpr.EBinary(.Add, .ELitInt(1), .EUnary(.Neg, .ELitInt(2)));
     assert_eq(ast_expr_size(e), 4);
-    let mut tparts: List<BmTaggedPart> = [ast_seed_tagged_part()];
-    tparts.push(BmTaggedPart { is_expr: false, text: "hi", expr: BmExpr::ENone });
-    assert(ast_expr_size(BmExpr::ETaggedStr("html", tparts)) == 2, "tagged str size");
-    let mut pfs: List<BmParField> = [ast_seed_par_field()];
-    pfs.push(BmParField { name: "a", expr: BmExpr::ELitInt(1) });
-    assert(ast_expr_size(BmExpr::EPar(pfs, false, BmExpr::ENone)) == 3, "par size");
-    assert_eq(ast_binop_sym(BmBinOp::LtEq), "<=");
-    assert_eq(ast_unop_sym(BmUnOp::Not), "!");
+    var tparts: List<BmTaggedPart> = [ast_seed_tagged_part()];
+    tparts.push(BmTaggedPart { is_expr: false, text: "hi", expr: .ENone });
+    assert(ast_expr_size(BmExpr.ETaggedStr("html", tparts)) == 2, "tagged str size");
+    var pfs: List<BmParField> = [ast_seed_par_field()];
+    pfs.push(BmParField { name: "a", expr: .ELitInt(1) });
+    assert(ast_expr_size(BmExpr.EPar(pfs, false, .ENone)) == 3, "par size");
+    assert_eq(ast_binop_sym(.LtEq), "<=");
+    assert_eq(ast_unop_sym(.Not), "!");
     let m = ast_empty_module("demo", "demo.bm");
     assert_eq(m.name, "demo");
 }

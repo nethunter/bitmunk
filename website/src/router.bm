@@ -12,12 +12,12 @@ import client_explorer_js;
 @intent("Load server HMAC signing key from BITMUNK_SIGNING_KEY or dev fallback wrapped in Secret")
 fn get_signing_key() -> Secret<Str> {
     match env.get("BITMUNK_SIGNING_KEY") {
-        Some(v) => {
+        .Some(v) => {
             if v.trim() != "" {
                 return Secret.new(v);
             }
         },
-        None => {},
+        .None => {},
     }
     return Secret.new("bitmunk-site-local-signing-key");
 }
@@ -89,10 +89,10 @@ pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
     if method == "GET" && path == "/api/acorn/package" {
         let name = query_param(raw_path, "name");
         match package_detail_json(name) {
-            Ok(payload) => {
+            .Ok(payload) => {
                 return http_response("200 OK", "application/json; charset=utf-8", payload);
             },
-            Err(err) => {
+            .Err(err) => {
                 return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}");
             },
         }

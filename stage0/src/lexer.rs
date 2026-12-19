@@ -9,8 +9,10 @@ pub enum TokenKind {
     Enum,
     Fn,
     Let,
+    Var,
     Mut,
     Return,
+    Yield,
     If,
     Else,
     Match,
@@ -201,8 +203,10 @@ pub fn lex(src: &str, file: &str) -> Result<Vec<Token>, String> {
                 "enum" => TokenKind::Enum,
                 "fn" => TokenKind::Fn,
                 "let" => TokenKind::Let,
+                "var" => TokenKind::Var,
                 "mut" => TokenKind::Mut,
                 "return" => TokenKind::Return,
+                "yield" => TokenKind::Yield,
                 "if" => TokenKind::If,
                 "else" => TokenKind::Else,
                 "match" => TokenKind::Match,
@@ -224,10 +228,14 @@ pub fn lex(src: &str, file: &str) -> Result<Vec<Token>, String> {
 
         // Two-char and one-char operators/punctuation
         let next = if pos + 1 < len { bytes[pos + 1] } else { 0 };
+        if b == b':' && next == b':' {
+            return Err(format!(
+                "{file}:{start_line}:{start_col}: Rust '::' is not supported; use '.'"
+            ));
+        }
         let (kind, adv) = match (b, next) {
             (b'-', b'>') => (TokenKind::Arrow, 2),
             (b'=', b'>') => (TokenKind::FatArrow, 2),
-            (b':', b':') => (TokenKind::ColonColon, 2),
             (b'=', b'=') => (TokenKind::EqEq, 2),
             (b'!', b'=') => (TokenKind::BangEq, 2),
             (b'<', b'=') => (TokenKind::LtEq, 2),

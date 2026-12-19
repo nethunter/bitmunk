@@ -1,4 +1,4 @@
-module bitmunk::emit_c_json_val uses {}
+module bitmunk.emit_c_json_val uses {}
 
 import ast
 import emit_c_types
@@ -19,29 +19,29 @@ struct ValScan {
 
 @intent("Return the canonical C11 validator function name for an alias, struct, or enum")
 pub fn ec_val_name(name: Str) -> Str {
-    "__bm_validate_" + ec_mangle(name)
+    return "__bm_validate_" + ec_mangle(name);
 }
 
 @intent("Return the canonical C11 validator function name for a Score<lo, hi> range")
 pub fn ec_val_score_name(lo: Int, hi: Int) -> Str {
-    "__bm_validate_" + ec_mangle(ast_type_key(BmType::TyScore(lo, hi)))
+    return "__bm_validate_" + ec_mangle(ast_type_key(.TyScore(lo, hi)));
 }
 
 @intent("Check whether a BmType peels through aliases to a specific primitive name")
 fn ec_val_is_named(st: SymTab, ty: BmType, target: Str) -> Bool {
-    match ec_peel_alias(st, ty) {
-        BmType::TyNamed(n) => n == target,
+    return match ec_peel_alias(st, ty) {
+        .TyNamed(n) => n == target,
         _ => false,
-    }
+    };
 }
 
 @intent("Look up a field type on a named struct in SymTab, or TyUnit if absent")
 fn ec_val_find_field(st: SymTab, sname: Str, fname: Str) -> BmType {
-    let mut si = 1;
+    var si = 1;
     while si < st.structs.len() {
         if st.structs[si].name == sname {
             let fs = st.structs[si].fields;
-            let mut fi = 1;
+            var fi = 1;
             while fi < fs.len() {
                 if fs[fi].name == fname { return fs[fi].ty; }
                 fi = fi + 1;
@@ -49,63 +49,59 @@ fn ec_val_find_field(st: SymTab, sname: Str, fname: Str) -> BmType {
         }
         si = si + 1;
     }
-    BmType::TyUnit
+    return .TyUnit;
 }
 
 @intent("Emit a binary operator C11 expression inside a pure where clause")
 fn ec_val_bin(st: SymTab, op: BmBinOp, l: WVal, r: WVal) -> WVal {
-    let bt = BmType::TyNamed("Bool");
+    let bt: BmType = .TyNamed("Bool");
     let sym = ast_binop_sym(op);
     if ec_val_is_named(st, l.ty, "Str") || ec_val_is_named(st, r.ty, "Str") {
         let c = match op {
-            BmBinOp::Add => "bm_str_concat(" + l.code + ", " + r.code + ")",
-            BmBinOp::Neq => "(!bm_str_eq(" + l.code + ", " + r.code + "))",
+            .Add => "bm_str_concat(" + l.code + ", " + r.code + ")",
+            .Neq => "(!bm_str_eq(" + l.code + ", " + r.code + "))",
             _ => "bm_str_eq(" + l.code + ", " + r.code + ")",
         };
-        let rt = match op { BmBinOp::Add => BmType::TyNamed("Str"), _ => bt };
+        let rt: BmType = match op { .Add => .TyNamed("Str"), _ => bt };
         return WVal { code: c, ty: rt };
     }
     if ec_val_is_named(st, l.ty, "Decimal") || ec_val_is_named(st, r.ty, "Decimal") {
         let c = match op {
-            BmBinOp::Add => "bm_dec_add(" + l.code + ", " + r.code + ")",
-            BmBinOp::Sub => "bm_dec_sub(" + l.code + ", " + r.code + ")",
-            BmBinOp::Mul => "bm_dec_mul(" + l.code + ", " + r.code + ")",
-            BmBinOp::Div => "bm_dec_div(" + l.code + ", " + r.code + ")",
-            BmBinOp::Eq => "bm_dec_eq(" + l.code + ", " + r.code + ")",
-            BmBinOp::Neq => "(!bm_dec_eq(" + l.code + ", " + r.code + "))",
+            .Add => "bm_dec_add(" + l.code + ", " + r.code + ")",
+            .Sub => "bm_dec_sub(" + l.code + ", " + r.code + ")",
+            .Mul => "bm_dec_mul(" + l.code + ", " + r.code + ")",
+            .Div => "bm_dec_div(" + l.code + ", " + r.code + ")",
+            .Eq => "bm_dec_eq(" + l.code + ", " + r.code + ")",
+            .Neq => "(!bm_dec_eq(" + l.code + ", " + r.code + "))",
             _ => "(bm_dec_cmp(" + l.code + ", " + r.code + ") " + sym + " 0)",
         };
-        let rt = match op {
-            BmBinOp::Add => BmType::TyNamed("Decimal"), BmBinOp::Sub => BmType::TyNamed("Decimal"),
-            BmBinOp::Mul => BmType::TyNamed("Decimal"), BmBinOp::Div => BmType::TyNamed("Decimal"),
+        let rt: BmType = match op {
+            .Add => .TyNamed("Decimal"), .Sub => .TyNamed("Decimal"),
+            .Mul => .TyNamed("Decimal"), .Div => .TyNamed("Decimal"),
             _ => bt,
         };
         return WVal { code: c, ty: rt };
     }
     if ec_val_is_named(st, l.ty, "Uuid") || ec_val_is_named(st, r.ty, "Uuid") {
-        let c = match op { BmBinOp::Neq => "(!bm_uuid_eq(" + l.code + ", " + r.code + "))", _ => "bm_uuid_eq(" + l.code + ", " + r.code + ")" };
+        let c = match op { .Neq => "(!bm_uuid_eq(" + l.code + ", " + r.code + "))", _ => "bm_uuid_eq(" + l.code + ", " + r.code + ")" };
         return WVal { code: c, ty: bt };
     }
     if ec_val_is_named(st, l.ty, "Duration") || ec_val_is_named(st, r.ty, "Duration") {
         return WVal { code: "((" + l.code + ").nanos " + sym + " (" + r.code + ").nanos)", ty: bt };
     }
-    let l_ename = match ec_peel_alias(st, l.ty) { BmType::TyNamed(n) => n, _ => "" };
+    let l_ename = match ec_peel_alias(st, l.ty) { .TyNamed(n) => n, _ => "" };
     if l_ename != "" && ec_is_enum_name(st, l_ename) {
-        let cmp = match op { BmBinOp::Neq => "!=", _ => "==" };
+        let cmp = match op { .Neq => "!=", _ => "==" };
         return WVal { code: "((" + l.code + ").tag " + cmp + " (" + r.code + ").tag)", ty: bt };
     }
-    let rt = match op {
-        BmBinOp::Add => l.ty, BmBinOp::Sub => l.ty,
-        BmBinOp::Mul => l.ty, BmBinOp::Div => l.ty, BmBinOp::Mod => l.ty,
-        _ => bt,
-    };
-    WVal { code: "((" + l.code + ") " + sym + " (" + r.code + "))", ty: rt }
+    let rt = match op { .Add => l.ty, .Sub => l.ty, .Mul => l.ty, .Div => l.ty, .Mod => l.ty, _ => bt };
+    return WVal { code: "((" + l.code + ") " + sym + " (" + r.code + "))", ty: rt };
 }
 
 @intent("Emit a pure method call inside a where clause such as len or contains")
 fn ec_val_meth(st: SymTab, ov: WVal, meth: Str, args: List<BmExpr>, self_c: Str, self_ty: BmType, sname: Str) -> WVal {
-    let mut ac: List<Str> = [""];
-    let mut i = 1;
+    var ac: List<Str> = [""];
+    var i = 1;
     while i < args.len() {
         let av = ec_val_expr(st, args[i], self_c, self_ty, sname);
         ac.push(av.code);
@@ -113,222 +109,212 @@ fn ec_val_meth(st: SymTab, ov: WVal, meth: Str, args: List<BmExpr>, self_c: Str,
     }
     let pty = ec_peel_alias(st, ov.ty);
     if ec_val_is_named(st, pty, "Str") {
-        if meth == "len" { return WVal { code: "((int64_t)bm_str_len(" + ov.code + "))", ty: BmType::TyNamed("Int") }; }
-        if meth == "is_empty" { return WVal { code: "(bm_str_len(" + ov.code + ") == 0)", ty: BmType::TyNamed("Bool") }; }
-        if meth == "contains" && ac.len() > 1 { return WVal { code: "bm_str_contains(" + ov.code + ", " + ac[1] + ")", ty: BmType::TyNamed("Bool") }; }
-        if meth == "starts_with" && ac.len() > 1 { return WVal { code: "bm_str_starts_with(" + ov.code + ", " + ac[1] + ")", ty: BmType::TyNamed("Bool") }; }
-        if meth == "ends_with" && ac.len() > 1 { return WVal { code: "bm_str_ends_with(" + ov.code + ", " + ac[1] + ")", ty: BmType::TyNamed("Bool") }; }
-        if meth == "trim" { return WVal { code: "bm_str_trim(" + ov.code + ")", ty: BmType::TyNamed("Str") }; }
-        if meth == "slice" && ac.len() > 2 { return WVal { code: "bm_str_slice(" + ov.code + ", (uint64_t)(" + ac[1] + "), (uint64_t)(" + ac[2] + "))", ty: BmType::TyNamed("Str") }; }
+        if meth == "len" { return WVal { code: "((int64_t)bm_str_len(" + ov.code + "))", ty: .TyNamed("Int") }; }
+        if meth == "is_empty" { return WVal { code: "(bm_str_len(" + ov.code + ") == 0)", ty: .TyNamed("Bool") }; }
+        if meth == "contains" && ac.len() > 1 { return WVal { code: "bm_str_contains(" + ov.code + ", " + ac[1] + ")", ty: .TyNamed("Bool") }; }
+        if meth == "starts_with" && ac.len() > 1 { return WVal { code: "bm_str_starts_with(" + ov.code + ", " + ac[1] + ")", ty: .TyNamed("Bool") }; }
+        if meth == "ends_with" && ac.len() > 1 { return WVal { code: "bm_str_ends_with(" + ov.code + ", " + ac[1] + ")", ty: .TyNamed("Bool") }; }
+        if meth == "trim" { return WVal { code: "bm_str_trim(" + ov.code + ")", ty: .TyNamed("Str") }; }
+        if meth == "slice" && ac.len() > 2 { return WVal { code: "bm_str_slice(" + ov.code + ", (uint64_t)(" + ac[1] + "), (uint64_t)(" + ac[2] + "))", ty: .TyNamed("Str") }; }
     }
     match pty {
-        BmType::TyList(_) => {
-            if meth == "len" { return WVal { code: "((int64_t)bm_list_len(" + ov.code + "))", ty: BmType::TyNamed("Int") }; }
-            if meth == "is_empty" { return WVal { code: "(bm_list_len(" + ov.code + ") == 0)", ty: BmType::TyNamed("Bool") }; }
+        .TyList(_) => {
+            if meth == "len" { return WVal { code: "((int64_t)bm_list_len(" + ov.code + "))", ty: .TyNamed("Int") }; }
+            if meth == "is_empty" { return WVal { code: "(bm_list_len(" + ov.code + ") == 0)", ty: .TyNamed("Bool") }; }
         },
-        BmType::TyOption(_) => {
-            if meth == "is_some" { return WVal { code: "((" + ov.code + ").is_some)", ty: BmType::TyNamed("Bool") }; }
-            if meth == "is_none" { return WVal { code: "(!((" + ov.code + ").is_some))", ty: BmType::TyNamed("Bool") }; }
+        .TyOption(_) => {
+            if meth == "is_some" { return WVal { code: "((" + ov.code + ").is_some)", ty: .TyNamed("Bool") }; }
+            if meth == "is_none" { return WVal { code: "(!((" + ov.code + ").is_some))", ty: .TyNamed("Bool") }; }
         },
-        BmType::TyNamed(n) => {
-            if n == "Bytes" && meth == "len" { return WVal { code: "((int64_t)bm_bytes_len(" + ov.code + "))", ty: BmType::TyNamed("Int") }; }
+        .TyNamed(n) => {
+            if n == "Bytes" && meth == "len" { return WVal { code: "((int64_t)bm_bytes_len(" + ov.code + "))", ty: .TyNamed("Int") }; }
         },
-        BmType::TyByteBuf => {
-            if meth == "len" { return WVal { code: "((int64_t)bm_bytebuf_len(" + ov.code + "))", ty: BmType::TyNamed("Int") }; }
+        .TyByteBuf => {
+            if meth == "len" { return WVal { code: "((int64_t)bm_bytebuf_len(" + ov.code + "))", ty: .TyNamed("Int") }; }
         },
         _ => {},
     }
-    WVal { code: "true", ty: BmType::TyNamed("Bool") }
+    return WVal { code: "true", ty: .TyNamed("Bool") };
 }
 
 @intent("Emit a C11 expression for a pure where-clause predicate")
 fn ec_val_expr(st: SymTab, e: BmExpr, self_c: Str, self_ty: BmType, sname: Str) -> WVal {
-    match e {
-        BmExpr::ELitInt(v) => WVal { code: "((int64_t)" + Str.from_int(v) + "LL)", ty: BmType::TyNamed("Int") },
-        BmExpr::ELitFloat(s) => WVal { code: s, ty: BmType::TyNamed("Float") },
-        BmExpr::ELitDec(s) => WVal { code: "__bm_dec_lit(" + ec_c_str(s) + ")", ty: BmType::TyNamed("Decimal") },
-        BmExpr::ELitDur(ns) => WVal { code: "__bm_dur_ns(" + Str.from_int(ns) + "LL)", ty: BmType::TyNamed("Duration") },
-        BmExpr::ELitStr(s) => WVal { code: ec_bm_str(s), ty: BmType::TyNamed("Str") },
-        BmExpr::ELitChar(s) => WVal { code: "((uint32_t)(unsigned char)" + ec_c_str(s) + "[0])", ty: BmType::TyNamed("Char") },
-        BmExpr::ELitBool(b) => WVal { code: match b { true => "true", false => "false" }, ty: BmType::TyNamed("Bool") },
-        BmExpr::EIdent(n) => {
+    return match e {
+        .ELitInt(v) => WVal { code: "((int64_t)" + Str.from_int(v) + "LL)", ty: .TyNamed("Int") },
+        .ELitFloat(s) => WVal { code: s, ty: .TyNamed("Float") },
+        .ELitDec(s) => WVal { code: "__bm_dec_lit(" + ec_c_str(s) + ")", ty: .TyNamed("Decimal") },
+        .ELitDur(ns) => WVal { code: "__bm_dur_ns(" + Str.from_int(ns) + "LL)", ty: .TyNamed("Duration") },
+        .ELitStr(s) => WVal { code: ec_bm_str(s), ty: .TyNamed("Str") },
+        .ELitChar(s) => WVal { code: "((uint32_t)(unsigned char)" + ec_c_str(s) + "[0])", ty: .TyNamed("Char") },
+        .ELitBool(b) => WVal { code: match b { true => "true", false => "false" }, ty: .TyNamed("Bool") },
+        .EIdent(n) => {
             if n == "self" || n == "value" { return WVal { code: self_c, ty: self_ty }; }
             if sname != "" {
                 let fty = ec_val_find_field(st, sname, n);
-                let found = match fty { BmType::TyUnit => false, _ => true };
+                let found = match fty { .TyUnit => false, _ => true };
                 if found { return WVal { code: "(" + self_c + ")." + ec_mangle(n), ty: fty }; }
             }
-            WVal { code: ec_mangle(n), ty: BmType::TyNamed("Int") }
+            yield WVal { code: ec_mangle(n), ty: .TyNamed("Int") };
         },
-        BmExpr::EPath(en, vn) => WVal { code: "__bm_mk_" + ec_mangle(en) + "_" + ec_mangle(vn) + "()", ty: BmType::TyNamed(en) },
-        BmExpr::EUnary(op, inner) => {
+        .EPath(en, vn) => WVal { code: "__bm_mk_" + ec_mangle(en) + "_" + ec_mangle(vn) + "()", ty: .TyNamed(en) },
+        .EUnary(op, inner) => {
             let iv = ec_val_expr(st, inner, self_c, self_ty, sname);
-            match op {
-                BmUnOp::Not => WVal { code: "(!(" + iv.code + "))", ty: BmType::TyNamed("Bool") },
-                BmUnOp::Neg => {
+            yield match op {
+                .Not => WVal { code: "(!(" + iv.code + "))", ty: .TyNamed("Bool") },
+                .Neg => {
                     if ec_val_is_named(st, iv.ty, "Float") { return WVal { code: "(-(" + iv.code + "))", ty: iv.ty }; }
                     if ec_val_is_named(st, iv.ty, "Decimal") { return WVal { code: "bm_dec_sub(__bm_dec_lit(\"0\"), " + iv.code + ")", ty: iv.ty }; }
-                    WVal { code: "bm_checked_neg_i64((int64_t)(" + iv.code + "), __FILE__, __LINE__)", ty: iv.ty }
+                    yield WVal { code: "bm_checked_neg_i64((int64_t)(" + iv.code + "), __FILE__, __LINE__)", ty: iv.ty };
                 },
-            }
+            };
         },
-        BmExpr::EBinary(op, l, r) => ec_val_bin(st, op, ec_val_expr(st, l, self_c, self_ty, sname), ec_val_expr(st, r, self_c, self_ty, sname)),
-        BmExpr::EField(obj, f) => {
+        .EBinary(op, l, r) => ec_val_bin(st, op, ec_val_expr(st, l, self_c, self_ty, sname), ec_val_expr(st, r, self_c, self_ty, sname)),
+        .EField(obj, f) => {
             let ov = ec_val_expr(st, obj, self_c, self_ty, sname);
-            let oname = match ec_peel_alias(st, ov.ty) { BmType::TyNamed(n) => n, _ => "" };
-            let fty = match oname != "" { true => ec_val_find_field(st, oname, f), false => BmType::TyNamed("Int") };
-            WVal { code: "(" + ov.code + ")." + ec_mangle(f), ty: fty }
+            let oname = match ec_peel_alias(st, ov.ty) { .TyNamed(n) => n, _ => "" };
+            let fty: BmType = match oname != "" { true => ec_val_find_field(st, oname, f), false => .TyNamed("Int") };
+            yield WVal { code: "(" + ov.code + ")." + ec_mangle(f), ty: fty };
         },
-        BmExpr::EMethod(obj, meth, args) => ec_val_meth(st, ec_val_expr(st, obj, self_c, self_ty, sname), meth, args, self_c, self_ty, sname),
-        _ => WVal { code: "true", ty: BmType::TyNamed("Bool") },
-    }
+        .EMethod(obj, meth, args) => ec_val_meth(st, ec_val_expr(st, obj, self_c, self_ty, sname), meth, args, self_c, self_ty, sname),
+        _ => WVal { code: "true", ty: .TyNamed("Bool") },
+    };
 }
 
 @intent("Record a named struct or enum into ValScan.dec_names when decode_validated is needed")
 fn ec_val_add_dec(vs_in: ValScan, st: SymTab, ty: BmType) -> ValScan {
-    let mut vs = vs_in;
+    var vs = vs_in;
     match ec_peel_alias(st, ty) {
-        BmType::TyNamed(n) => {
+        .TyNamed(n) => {
             if (ec_is_struct_name(st, n) || ec_is_enum_name(st, n)) && !ec_str_list_has(vs.dec_names, n) {
                 vs.dec_names.push(n);
             }
         },
         _ => {},
     }
-    vs
+    return vs;
 }
 
 @intent("Register Score ranges and Result<T, Str> decodable targets nested inside a BmType")
 fn ec_val_scan_ty(vs_in: ValScan, st: SymTab, ty: BmType) -> ValScan {
-    let mut vs = vs_in;
+    var vs = vs_in;
     match ty {
-        BmType::TyScore(lo, hi) => {
-            let k = ast_type_key(BmType::TyScore(lo, hi));
+        .TyScore(lo, hi) => {
+            let k = ast_type_key(.TyScore(lo, hi));
             if !ec_str_list_has(vs.score_keys, k) { vs.score_keys.push(k); vs.score_los.push(lo); vs.score_his.push(hi); }
         },
-        BmType::TyResult(o, e) => {
+        .TyResult(o, e) => {
             if ec_val_is_named(st, e, "Str") { vs = ec_val_add_dec(vs, st, o); }
             vs = ec_val_scan_ty(ec_val_scan_ty(vs, st, o), st, e);
         },
-        BmType::TyList(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TySet(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TyOption(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TyUntrusted(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TySecret(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TyDecision(a) => { vs = ec_val_scan_ty(vs, st, a); },
-        BmType::TyMap(k, v) => { vs = ec_val_scan_ty(ec_val_scan_ty(vs, st, k), st, v); },
-        BmType::TyTuple(ts) => {
-            let mut i = 1;
-            while i < ts.len() { vs = ec_val_scan_ty(vs, st, ts[i]); i = i + 1; }
-        },
-        BmType::TyFn(ps, r) => {
-            let mut i = 1;
+        .TyList(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TySet(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TyOption(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TyUntrusted(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TySecret(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TyDecision(a) => { vs = ec_val_scan_ty(vs, st, a); },
+        .TyMap(k, v) => { vs = ec_val_scan_ty(ec_val_scan_ty(vs, st, k), st, v); },
+        .TyFn(ps, r) => {
+            var i = 1;
             while i < ps.len() { vs = ec_val_scan_ty(vs, st, ps[i]); i = i + 1; }
             vs = ec_val_scan_ty(vs, st, r);
         },
         _ => {},
     }
-    vs
+    return vs;
 }
 
 @intent("Walk a BmExpr to discover Score ranges and decode_validated / answer targets")
 fn ec_val_scan_expr(vs_in: ValScan, st: SymTab, e: BmExpr) -> ValScan {
-    let mut vs = vs_in;
+    var vs = vs_in;
     match e {
-        BmExpr::EDecide(ty, c, q) => { vs = ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_ty(vs, st, ty), st, c), st, q); },
-        BmExpr::EAnswer(ty, c, p) => {
+        .EDecide(ty, c, q) => { vs = ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_ty(vs, st, ty), st, c), st, q); },
+        .EAnswer(ty, c, p) => {
             vs = ec_val_add_dec(ec_val_scan_ty(vs, st, ty), st, ty);
             vs = ec_val_scan_expr(ec_val_scan_expr(vs, st, c), st, p);
         },
-        BmExpr::ECallGen(_, targs, args) => {
-            let mut i = 1;
+        .ECallGen(_, targs, args) => {
+            var i = 1;
             while i < targs.len() { vs = ec_val_scan_ty(vs, st, targs[i]); i = i + 1; }
             i = 1;
             while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; }
         },
-        BmExpr::EMethodGen(obj, meth, targs, args) => {
+        .EMethodGen(obj, meth, targs, args) => {
             vs = ec_val_scan_expr(vs, st, obj);
             if meth == "decode_validated" && targs.len() > 1 { vs = ec_val_add_dec(vs, st, targs[1]); }
-            let mut i = 1;
+            var i = 1;
             while i < targs.len() { vs = ec_val_scan_ty(vs, st, targs[i]); i = i + 1; }
             i = 1;
             while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; }
         },
-        BmExpr::EPar(fs, _, to) => {
-            let mut i = 1;
+        .EPar(fs, _, to) => {
+            var i = 1;
             while i < fs.len() { vs = ec_val_scan_expr(vs, st, fs[i].expr); i = i + 1; }
             vs = ec_val_scan_expr(vs, st, to);
         },
-        BmExpr::EParMap(ls, _, lm, _, to, mp) => { vs = ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_expr(vs, st, ls), st, lm), st, to), st, mp); },
-        BmExpr::ERace(bs, _, to) => {
-            let mut i = 1;
+        .EParMap(ls, _, lm, _, to, mp) => { vs = ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_expr(ec_val_scan_expr(vs, st, ls), st, lm), st, to), st, mp); },
+        .ERace(bs, _, to) => {
+            var i = 1;
             while i < bs.len() { vs = ec_val_scan_expr(vs, st, bs[i]); i = i + 1; }
             vs = ec_val_scan_expr(vs, st, to);
         },
-        BmExpr::EClosure(ps, _, rty, body) => {
-            let mut i = 1;
+        .EClosure(ps, _, rty, body) => {
+            var i = 1;
             while i < ps.len() { vs = ec_val_scan_ty(vs, st, ps[i].ty); i = i + 1; }
             vs = ec_val_scan_expr(ec_val_scan_ty(vs, st, rty), st, body);
         },
-        BmExpr::EIf(c, ts, _, es) => { vs = ec_val_scan_stmts(ec_val_scan_stmts(ec_val_scan_expr(vs, st, c), st, ts), st, es); },
-        BmExpr::EMatch(sc, arms) => {
+        .EIf(c, ts, _, es) => { vs = ec_val_scan_stmts(ec_val_scan_stmts(ec_val_scan_expr(vs, st, c), st, ts), st, es); },
+        .EMatch(sc, arms) => {
             vs = ec_val_scan_expr(vs, st, sc);
-            let mut i = 1;
+            var i = 1;
             while i < arms.len() { vs = ec_val_scan_expr(vs, st, arms[i].body); i = i + 1; }
         },
-        BmExpr::EBlock(stmts) => { vs = ec_val_scan_stmts(vs, st, stmts); },
-        BmExpr::EBinary(_, l, r) => { vs = ec_val_scan_expr(ec_val_scan_expr(vs, st, l), st, r); },
-        BmExpr::EUnary(_, x) => { vs = ec_val_scan_expr(vs, st, x); },
-        BmExpr::ETry(x) => { vs = ec_val_scan_expr(vs, st, x); },
-        BmExpr::EField(x, _) => { vs = ec_val_scan_expr(vs, st, x); },
-        BmExpr::ECall(_, args) => {
-            let mut i = 1;
-            while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; }
-        },
-        BmExpr::EMethod(obj, _, args) => {
-            vs = ec_val_scan_expr(vs, st, obj);
-            let mut i = 1;
-            while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; }
-        },
+        .EBlock(stmts) => { vs = ec_val_scan_stmts(vs, st, stmts); },
+        .EBinary(_, l, r) => { vs = ec_val_scan_expr(ec_val_scan_expr(vs, st, l), st, r); },
+        .EUnary(_, x) => { vs = ec_val_scan_expr(vs, st, x); },
+        .ETry(x) => { vs = ec_val_scan_expr(vs, st, x); },
+        .EField(x, _) => { vs = ec_val_scan_expr(vs, st, x); },
+        .ECall(_, args) => { var i = 1; while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; } },
+        .EMethod(obj, _, args) => { vs = ec_val_scan_expr(vs, st, obj); var i = 1; while i < args.len() { vs = ec_val_scan_expr(vs, st, args[i]); i = i + 1; } },
         _ => {},
     }
-    vs
+    return vs;
 }
 
 @intent("Walk a statement list for Score ranges and decodable targets")
 fn ec_val_scan_stmts(vs_in: ValScan, st: SymTab, stmts: List<BmStmt>) -> ValScan {
-    let mut vs = vs_in;
-    let mut i = 1;
+    var vs = vs_in;
+    var i = 1;
     while i < stmts.len() {
         match stmts[i] {
-            BmStmt::SLet(_, _, has_ty, ty, val) => {
+            .SLet(_, _, has_ty, ty, val) => {
                 if has_ty { vs = ec_val_scan_ty(vs, st, ty); }
                 vs = ec_val_scan_expr(vs, st, val);
             },
-            BmStmt::SAssign(_, v) => { vs = ec_val_scan_expr(vs, st, v); },
-            BmStmt::SReturn(has_v, v) => { if has_v { vs = ec_val_scan_expr(vs, st, v); } },
-            BmStmt::SWhile(c, b) => { vs = ec_val_scan_stmts(ec_val_scan_expr(vs, st, c), st, b); },
-            BmStmt::SFor(_, it, b) => { vs = ec_val_scan_stmts(ec_val_scan_expr(vs, st, it), st, b); },
-            BmStmt::SDefer(b) => { vs = ec_val_scan_stmts(vs, st, b); },
-            BmStmt::SExpr(ex, _) => { vs = ec_val_scan_expr(vs, st, ex); },
+            .SAssign(_, v) => { vs = ec_val_scan_expr(vs, st, v); },
+            .SReturn(has_v, v) => { if has_v { vs = ec_val_scan_expr(vs, st, v); } },
+            .SYield(v) => { vs = ec_val_scan_expr(vs, st, v); },
+            .SWhile(c, b) => { vs = ec_val_scan_stmts(ec_val_scan_expr(vs, st, c), st, b); },
+            .SFor(_, it, b) => { vs = ec_val_scan_stmts(ec_val_scan_expr(vs, st, it), st, b); },
+            .SDefer(b) => { vs = ec_val_scan_stmts(vs, st, b); },
+            .SExpr(ex, _) => { vs = ec_val_scan_expr(vs, st, ex); },
             _ => {},
         }
         i = i + 1;
     }
-    vs
+    return vs;
 }
 
 @intent("Collect all Score ranges and decodable struct/enum names across every module")
 fn ec_val_collect(mods: List<BmModule>, st: SymTab) -> ValScan {
-    let mut vs = ValScan { score_keys: [""], score_los: [0], score_his: [0], dec_names: [""] };
-    let mut mi = 1;
+    var vs = ValScan { score_keys: [""], score_los: [0], score_his: [0], dec_names: [""] };
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut i = 1;
+        var i = 1;
         while i < m.aliases.len() { vs = ec_val_scan_ty(vs, st, m.aliases[i].target); i = i + 1; }
         i = 1;
         while i < m.structs.len() {
-            let mut fi = 1;
+            var fi = 1;
             while fi < m.structs[i].fields.len() { vs = ec_val_scan_ty(vs, st, m.structs[i].fields[fi].ty); fi = fi + 1; }
             i = i + 1;
         }
@@ -336,7 +322,7 @@ fn ec_val_collect(mods: List<BmModule>, st: SymTab) -> ValScan {
         while i < m.fns.len() {
             let fd = m.fns[i];
             vs = ec_val_scan_ty(vs, st, fd.ret_ty);
-            let mut pi = 1;
+            var pi = 1;
             while pi < fd.params.len() { vs = ec_val_scan_ty(vs, st, fd.params[pi].ty); pi = pi + 1; }
             vs = ec_val_scan_stmts(vs, st, fd.body);
             i = i + 1;
@@ -344,7 +330,7 @@ fn ec_val_collect(mods: List<BmModule>, st: SymTab) -> ValScan {
         i = 1;
         while i < m.tests.len() {
             let td = m.tests[i];
-            let mut ki = 1;
+            var ki = 1;
             while ki < td.mocks.len() {
                 vs = ec_val_scan_ty(vs, st, td.mocks[ki].ty);
                 if td.mocks[ki].is_answer { vs = ec_val_add_dec(vs, st, td.mocks[ki].ty); }
@@ -356,14 +342,14 @@ fn ec_val_collect(mods: List<BmModule>, st: SymTab) -> ValScan {
         }
         mi = mi + 1;
     }
-    vs
+    return vs;
 }
 
 @intent("Emit a sub-validator check when a field or alias target is Score or a refined alias")
 fn ec_val_emit_field_check(sb: StrBuf, st: SymTab, fty: BmType, ptr_expr: Str) {
     match fty {
-        BmType::TyScore(lo, hi) => { sb.push("    if (!" + ec_val_score_name(lo, hi) + "(" + ptr_expr + ", _err)) return false;\n"); },
-        BmType::TyNamed(n) => {
+        .TyScore(lo, hi) => { sb.push("    if (!" + ec_val_score_name(lo, hi) + "(" + ptr_expr + ", _err)) return false;\n"); },
+        .TyNamed(n) => {
             if ec_has_alias(st, n) { sb.push("    if (!" + ec_val_name(n) + "(" + ptr_expr + ", _err)) return false;\n"); }
         },
         _ => {},
@@ -372,10 +358,10 @@ fn ec_val_emit_field_check(sb: StrBuf, st: SymTab, fty: BmType, ptr_expr: Str) {
 
 @intent("Emit forward declarations for all alias, struct, and enum C11 validators")
 fn ec_val_emit_fwd(sb: StrBuf, mods: List<BmModule>, st: SymTab) {
-    let mut mi = 1;
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut i = 1;
+        var i = 1;
         while i < m.aliases.len() {
             sb.push("static bool " + ec_val_name(m.aliases[i].name) + "(const " + ec_c_type_st(st, m.aliases[i].target) + "* _self, BmStr* _err);\n");
             i = i + 1;
@@ -399,7 +385,7 @@ fn ec_val_emit_fwd(sb: StrBuf, mods: List<BmModule>, st: SymTab) {
 @intent("Emit all Score, alias, struct, and enum validators and return decodable type names")
 pub fn ec_val_emit_and_scan(sb: StrBuf, mods: List<BmModule>, st: SymTab) -> List<Str> {
     let vs = ec_val_collect(mods, st);
-    let mut i = 1;
+    var i = 1;
     while i < vs.score_keys.len() {
         let lo_s = Str.from_int(vs.score_los[i]);
         let hi_s = Str.from_int(vs.score_his[i]);
@@ -409,10 +395,10 @@ pub fn ec_val_emit_and_scan(sb: StrBuf, mods: List<BmModule>, st: SymTab) -> Lis
         i = i + 1;
     }
     ec_val_emit_fwd(sb, mods, st);
-    let mut mi = 1;
+    var mi = 1;
     while mi < mods.len() {
         let m = mods[mi];
-        let mut ai = 1;
+        var ai = 1;
         while ai < m.aliases.len() {
             let al = m.aliases[ai];
             sb.push("static bool " + ec_val_name(al.name) + "(const " + ec_c_type_st(st, al.target) + "* _self, BmStr* _err) {\n");
@@ -424,24 +410,24 @@ pub fn ec_val_emit_and_scan(sb: StrBuf, mods: List<BmModule>, st: SymTab) -> Lis
             sb.push("    return true;\n}\n");
             ai = ai + 1;
         }
-        let mut si = 1;
+        var si = 1;
         while si < m.structs.len() {
             let sd = m.structs[si];
             let cn = ec_mangle(sd.name);
             sb.push("static bool " + ec_val_name(sd.name) + "(const " + cn + "* _self, BmStr* _err) {\n");
-            let mut fi = 1;
+            var fi = 1;
             while fi < sd.fields.len() {
                 ec_val_emit_field_check(sb, st, sd.fields[fi].ty, "&_self->" + ec_mangle(sd.fields[fi].name));
                 fi = fi + 1;
             }
             if sd.has_where {
-                let cv = ec_val_expr(st, sd.where_expr, "(*_self)", BmType::TyNamed(sd.name), sd.name);
+                let cv = ec_val_expr(st, sd.where_expr, "(*_self)", .TyNamed(sd.name), sd.name);
                 sb.push("    if (!(" + cv.code + ")) { if (_err) *_err = " + ec_bm_str("where clause failed for struct " + sd.name) + "; return false; }\n");
             } else { sb.push("    (void)_self; (void)_err;\n"); }
             sb.push("    return true;\n}\n");
             si = si + 1;
         }
-        let mut ei = 1;
+        var ei = 1;
         while ei < m.enums.len() {
             let cn = ec_mangle(m.enums[ei].name);
             sb.push("static bool " + ec_val_name(m.enums[ei].name) + "(const " + cn + "* _self, BmStr* _err) { (void)_self; (void)_err; return true; }\n");
@@ -450,22 +436,22 @@ pub fn ec_val_emit_and_scan(sb: StrBuf, mods: List<BmModule>, st: SymTab) -> Lis
         mi = mi + 1;
     }
     sb.push("\n");
-    vs.dec_names
+    return vs.dec_names;
 }
 
 test "emit_c_json_val emits Score alias and struct where validators" {
-    let mut m = ast_empty_module("val_demo", "val_demo.bm");
-    let mut cargs: List<BmExpr> = [BmExpr::ENone];
-    cargs.push(BmExpr::ELitStr("@"));
-    let al_pred = BmExpr::EBinary(BmBinOp::And, BmExpr::EMethod(BmExpr::EIdent("self"), "contains", cargs), BmExpr::EBinary(BmBinOp::LtEq, BmExpr::EMethod(BmExpr::EIdent("self"), "len", [BmExpr::ENone]), BmExpr::ELitInt(254)));
-    m.aliases.push(BmAliasDecl { name: "ContactEmail", target: BmType::TyNamed("Str"), has_where: true, where_expr: al_pred, line: 1 });
-    let mut sfs: List<BmField> = [ast_seed_field()];
-    sfs.push(BmField { name: "email", ty: BmType::TyNamed("ContactEmail"), desc: "" });
-    sfs.push(BmField { name: "amount", ty: BmType::TyNamed("Decimal"), desc: "" });
-    sfs.push(BmField { name: "urg", ty: BmType::TyScore(1, 5), desc: "" });
-    let st_pred = BmExpr::EBinary(BmBinOp::GtEq, BmExpr::EField(BmExpr::EIdent("self"), "amount"), BmExpr::ELitDec("0.00"));
+    var m = ast_empty_module("val_demo", "val_demo.bm");
+    var cargs: List<BmExpr> = [.ENone];
+    cargs.push(.ELitStr("@"));
+    let al_pred: BmExpr = .EBinary(.And, .EMethod(.EIdent("self"), "contains", cargs), .EBinary(.LtEq, .EMethod(.EIdent("self"), "len", [.ENone]), .ELitInt(254)));
+    m.aliases.push(BmAliasDecl { name: "ContactEmail", target: .TyNamed("Str"), has_where: true, where_expr: al_pred, line: 1 });
+    var sfs: List<BmField> = [ast_seed_field()];
+    sfs.push(BmField { name: "email", ty: .TyNamed("ContactEmail"), desc: "" });
+    sfs.push(BmField { name: "amount", ty: .TyNamed("Decimal"), desc: "" });
+    sfs.push(BmField { name: "urg", ty: .TyScore(1, 5), desc: "" });
+    let st_pred: BmExpr = .EBinary(.GtEq, .EField(.EIdent("self"), "amount"), .ELitDec("0.00"));
     m.structs.push(BmStructDecl { name: "Ticket", fields: sfs, has_where: true, where_expr: st_pred, desc: "", line: 5 });
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(m);
     let st = ec_build_symtab(mods);
     let sb = StrBuf.new();

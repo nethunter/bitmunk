@@ -13,31 +13,23 @@ pub fn acorn_usage() -> Int {
     println("package commands: new, init, add, install, lock, verify, tree, search, templates, store");
     println("compiler commands: check, test, build, run, deadcode, map (delegates to bitmunk)");
     println("options: -t/--template <id>, --lib, --path <dir>, --store, --version <v>, --allow-uses <cap>, --project <dir>, --json");
-    0
+    return 0;
 }
 
 @intent("Copy all argv items starting at index 1 into a 0-indexed passthrough list")
 fn collect_fwd_args(args: List<Str>) -> List<Str> {
-    let mut out: List<Str> = [];
-    let mut i = 1;
-    while i < args.len() {
-        out.push(args[i]);
-        i = i + 1;
-    }
-    out
+    var out: List<Str> = [];
+    var i = 1;
+    while i < args.len() { out.push(args[i]); i = i + 1; }
+    return out;
 }
 
 @intent("Dispatch acorn add arguments")
 fn dispatch_add(args: List<Str>) -> Int {
-    let mut dep_name = "";
-    let mut dep_path = "";
-    let mut dep_ver = "";
-    let mut proj_dir = ".";
-    let mut use_store = false;
-    let mut json = false;
-    let mut allow_uses: List<Str> = [""];
-    let mut i = 2;
-    let n = args.len();
+    var dep_name = ""; var dep_path = ""; var dep_ver = "";
+    var proj_dir = "."; var use_store = false; var json = false;
+    var allow_uses: List<Str> = [""];
+    var i = 2; let n = args.len();
     while i < n {
         let a = args[i];
         if a == "--path" && i + 1 < n { dep_path = args[i + 1]; i = i + 2; }
@@ -49,17 +41,14 @@ fn dispatch_add(args: List<Str>) -> Int {
         else if dep_name == "" { dep_name = a; i = i + 1; }
         else { i = i + 1; }
     }
-    cmd_add(proj_dir, dep_name, dep_path, dep_ver, use_store, allow_uses, json)
+    return cmd_add(proj_dir, dep_name, dep_path, dep_ver, use_store, allow_uses, json);
 }
 
 @intent("Dispatch acorn new or init arguments including --template")
 fn dispatch_scaffold(args: List<Str>, is_init: Bool) -> Int {
-    let mut dir = if is_init { "." } else { "" };
-    let mut tpl_id = "";
-    let mut is_lib = false;
-    let mut json = false;
-    let mut i = 2;
-    let n = args.len();
+    var dir = if is_init { "." } else { "" };
+    var tpl_id = ""; var is_lib = false; var json = false;
+    var i = 2; let n = args.len();
     while i < n {
         let a = args[i];
         if (a == "-t" || a == "--template") && i + 1 < n { tpl_id = args[i + 1]; i = i + 2; }
@@ -73,43 +62,41 @@ fn dispatch_scaffold(args: List<Str>, is_init: Bool) -> Int {
         ac_emit_err("E_INVALID_ARGS", "missing target directory for `acorn new`", ".", json);
         return 1;
     }
-    scaffold_package(dir, tpl_id, is_lib, is_init, json)
+    return scaffold_package(dir, tpl_id, is_lib, is_init, json);
 }
 
 @intent("Dispatch simple path/query and --json subcommands")
 fn dispatch_simple(cmd: Str, args: List<Str>) -> Int {
     let exe = if args.len() > 0 { args[0] } else { "acorn" };
-    let mut arg = if cmd == "search" || cmd == "store" { "" } else { "." };
-    let mut json = false;
-    let mut i = 2;
+    var arg = if cmd == "search" || cmd == "store" { "" } else { "." };
+    var json = false; var i = 2;
     while i < args.len() {
         let a = args[i];
         if a == "--json" { json = true; }
         else if !a.starts_with("-") { arg = a; }
         i = i + 1;
     }
-    if cmd == "install" { return cmd_install(arg, json); };
-    if cmd == "lock" { return cmd_lock(arg, json); };
-    if cmd == "tree" { return cmd_tree(arg, json); };
-    if cmd == "verify" { return cmd_verify(exe, arg, json); };
-    if cmd == "search" { return cmd_search(arg, json); };
-    if cmd == "templates" { return cmd_templates(json); };
-    cmd_store(arg, json)
+    if cmd == "install" { return cmd_install(arg, json); }
+    if cmd == "lock" { return cmd_lock(arg, json); }
+    if cmd == "tree" { return cmd_tree(arg, json); }
+    if cmd == "verify" { return cmd_verify(exe, arg, json); }
+    if cmd == "search" { return cmd_search(arg, json); }
+    if cmd == "templates" { return cmd_templates(json); }
+    return cmd_store(arg, json);
 }
 
 @intent("Top-level CLI dispatch for the standalone acorn package manager")
 pub fn acorn_main(args: List<Str>) -> Int {
-    if args.len() <= 1 { return acorn_usage(); };
-    let exe = args[0];
-    let cmd = args[1];
-    if cmd == "help" || cmd == "--help" || cmd == "-h" { return acorn_usage(); };
+    if args.len() <= 1 { return acorn_usage(); }
+    let exe = args[0]; let cmd = args[1];
+    if cmd == "help" || cmd == "--help" || cmd == "-h" { return acorn_usage(); }
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
         println("acorn 0.1.0 (standalone Bitmunk package manager)");
         return 0;
     }
-    if cmd == "new" { return dispatch_scaffold(args, false); };
-    if cmd == "init" { return dispatch_scaffold(args, true); };
-    if cmd == "add" { return dispatch_add(args); };
+    if cmd == "new" { return dispatch_scaffold(args, false); }
+    if cmd == "init" { return dispatch_scaffold(args, true); }
+    if cmd == "add" { return dispatch_add(args); }
     if cmd == "install" || cmd == "lock" || cmd == "tree" || cmd == "verify" || cmd == "search" || cmd == "templates" || cmd == "store" {
         return dispatch_simple(cmd, args);
     }
@@ -117,12 +104,12 @@ pub fn acorn_main(args: List<Str>) -> Int {
         return cmd_delegate_bitmunk(exe, collect_fwd_args(args));
     }
     ac_emit_err("E_UNKNOWN_COMMAND", "unknown command `" + cmd + "`", ".", false);
-    1
+    return 1;
 }
 
 @intent("Entrypoint for standalone acorn native binary")
 pub fn main() -> Int {
-    acorn_main(env.args())
+    return acorn_main(env.args());
 }
 
 test "acorn_main dispatches version help templates search store and errors" {

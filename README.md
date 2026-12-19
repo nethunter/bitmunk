@@ -13,8 +13,8 @@ Empirical studies of LLM-generated repositories reveal recurring structural defe
 Bitmunk addresses these by construction:
 
 - **Self-Hosted by Default** — The root repository package (`acorn.bm`, `src/`) *is* the complete Bitmunk compiler and Acorn package manager written in Bitmunk, bootstrapped to a byte-identical fixed point (`Stage 0 → 1 → 2 == 3`) and installed as `bin/bitmunk` + multi-call symlink `bin/acorn`. A frozen minimal Rust bootstrap seed lives separately under `stage0/`, and the C-ABI native runtime lives under `runtime/`.
-- **Native Machine Code, Zero `'a` Lifetimes** — Deterministic ARC + Copy-on-Write value semantics with checked `Int` (`i64`) arithmetic and LLVM `-O2/-O3` optimization.
-- **10 Anti-Pitfall Compiler Gates** — Prose comments (`//`, `/* */`) are banned by grammar (`@intent` / `@desc` attributes and `requires`/`ensures` contracts replace them); hard file/function size budgets; acyclic DAG imports with orphan-file rejection; α-renaming AST clone detection; zero stubs; `must_use` return values; no silent `Err(_)` swallowing.
+- **Native Machine Code, Zero `'a` Lifetimes, Zero Rustisms** — Deterministic ARC + Copy-on-Write value semantics with checked 64-bit `Int` arithmetic and LLVM `-O2/-O3` optimization; strict read-only `let` vs `var`, `.Variant`/`Enum.Variant`, dot-only module/import paths, first-class `f"..."` strings, and `E_RUST_SYNTAX`/`E_NONCANONICAL_TYPE` diagnostics with `fix_hint`s.
+- **10 Anti-Pitfall Compiler Gates** — Prose comments (`//`, `/* */`) are banned by grammar (`@intent` / `@desc` attributes and `requires`/`ensures` contracts replace them); hard file/function size budgets; acyclic DAG imports with orphan-file rejection; α-renaming AST clone detection; zero stubs; `must_use` return values; mandatory explicit `return` and multi-statement block `yield`; no silent `.Err(_)` swallowing.
 - **Built-In Mandatory TDD** — Inline `test "..." with mock { ... }` blocks live alongside code, run automatically during builds, and are stripped from production binaries.
 - **Three-Layer Dead-Code Monitoring** — Static dead code fails compilation, tests track `test_calls`, and compiled binaries emit 1-instruction `_Atomic uint64_t` call/branch counters into `.bitmunk/liveness.json` (flushed on exit and `SIGUSR1`) so `acorn deadcode` flags code that passed mocked tests but was never called at runtime.
 - **First-Party `decide<T>` & `answer<T>` Operators** — Typed System-1 decisions (**Laya** `/v1/systemone`, **Gemini Decision 2** `/v1beta/decisions`, or confidence-threshold **Cascade**) and System-2 structured generation (**Qwen** local, **Gemini** cloud) with compile-time JSON Schema + `where`-clause validation. Programs that don't use AI link **zero** AI runtime code.
@@ -47,7 +47,7 @@ pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
     let min_conf = min_float(min_float(route.confidence, urg.confidence), flag.confidence);
     if route.route_review || min_conf < 0.70 || flag.value || ticket.amount >= 5000.00d {
         let audit = format_escalation_audit(ticket, route.value, urg.value, "escalated");
-        return Ok(TriageOutcome {
+        return .Ok(TriageOutcome {
             ticket_id: ticket.id,
             queue: route.value,
             urgency: urg.value,
@@ -61,7 +61,7 @@ pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
     }
 
     let draft = answer<DraftReply>(ctx, "Write a concise, polite support reply JSON.")?;
-    return Ok(TriageOutcome {
+    return .Ok(TriageOutcome {
         ticket_id: ticket.id,
         queue: route.value,
         urgency: urg.value,
@@ -248,7 +248,7 @@ bitmunk/
 
 ## Documentation
 
-- [**Language Reference**](docs/language-reference.md) — Grammar, 7-pillar data types, `where` refinements, `defer`, traits/generics, M:N concurrency, and web primitives.
+- [**Language Reference**](docs/language-reference.md) — Grammar, 7-pillar data types, `let`/`var`, `where` refinements, `defer`, generics, dot-syntax enums, M:N concurrency, and web primitives.
 - [**AI Operators (`decide` & `answer`)**](docs/ai-operators.md) — Laya, Gemini Decision 2, Cascade, Qwen, Gemini drivers, mocking, compile-time profiles, and runtime configuration.
 - [**Anti-Pitfall Gates, TDD & Dead-Code Telemetry**](docs/anti-pitfall-gates.md) — All compiler diagnostic codes, JSON diagnostics, `.bitmunk/liveness.json`, and `acorn map`.
 - [**Acorn Package Manager**](docs/acorn-package-manager.md) — `acorn.bm` manifest specification, `acorn.lock.json` Merkle verification, capability sandboxing, and CLI reference.

@@ -5,12 +5,12 @@ import router;
 @intent("Resolve bind host from HOST environment variable defaulting to 0.0.0.0")
 fn resolve_host() -> Str {
     match env.get("HOST") {
-        Some(v) => {
+        .Some(v) => {
             if v.trim() != "" {
                 return v.trim();
             }
         },
-        None => {},
+        .None => {},
     }
     return "0.0.0.0";
 }
@@ -18,10 +18,10 @@ fn resolve_host() -> Str {
 @intent("Resolve listening port from PORT environment variable defaulting to 8080")
 fn resolve_port() -> Int {
     match env.get("PORT") {
-        Some(v) => {
+        .Some(v) => {
             return parse_port(v, 8080);
         },
-        None => {},
+        .None => {},
     }
     return 8080;
 }
@@ -33,10 +33,10 @@ pub fn main() -> Int {
     println("bitmunk.ai listening on http://" + host + ":" + Str.from_int(port));
     let res = http.serve(host, port, handle_http_request);
     return match res {
-        Ok(_) => 0,
-        Err(msg) => {
+        .Ok(_) => 0,
+        .Err(msg) => {
             eprintln("server error: " + msg);
-            1
+            yield 1;
         },
     };
 }

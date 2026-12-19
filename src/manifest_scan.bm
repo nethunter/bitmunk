@@ -1,4 +1,4 @@
-module bitmunk::manifest_scan uses {}
+module bitmunk.manifest_scan uses {}
 
 @desc("Internal string scanner cursor for manifest and lockfile parsing")
 pub struct ManCur {
@@ -27,14 +27,14 @@ pub struct ManListRes {
 
 @intent("Create a ManCur positioned at the start of raw text")
 pub fn mc_new(raw: Str) -> ManCur {
-    ManCur { src: raw, len: raw.len(), pos: 0 }
+    return ManCur { src: raw, len: raw.len(), pos: 0 };
 }
 
 @intent("Escape a string for Bitmunk, C11, and JSON double-quoted literals preserving UTF-8")
 pub fn man_escape_str(s: Str) -> Str {
     let sb = StrBuf.new();
-    let mut i = 0;
-    let mut seg = 0;
+    var i = 0;
+    var seg = 0;
     let n = s.len();
     while i < n {
         let ch = s.slice(i, i + 1);
@@ -44,158 +44,158 @@ pub fn man_escape_str(s: Str) -> Str {
             _ => "",
         };
         if esc != "" {
-            if i > seg { sb.push(s.slice(seg, i)); };
+            if i > seg { sb.push(s.slice(seg, i)); }
             sb.push(esc);
             seg = i + 1;
-        };
+        }
         i = i + 1;
     }
-    if n > seg { sb.push(s.slice(seg, n)); };
-    sb.finish()
+    if n > seg { sb.push(s.slice(seg, n)); }
+    return sb.finish();
 }
 
 @intent("Check whether a 1-indexed Str list contains target")
 pub fn man_str_list_has(xs: List<Str>, target: Str) -> Bool {
-    let mut i = 1;
+    var i = 1;
     let n = xs.len();
     while i < n {
-        if xs[i] == target { return true; };
+        if xs[i] == target { return true; }
         i = i + 1;
     }
-    false
+    return false;
 }
 
 @intent("Return ASCII byte rank for a single-character string for deterministic sorting")
 fn man_char_ord(ch: Str) -> Int {
     let table = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
-    let mut i = 0;
+    var i = 0;
     let n = table.len();
     while i < n {
-        if table.slice(i, i + 1) == ch { return i + 32; };
+        if table.slice(i, i + 1) == ch { return i + 32; }
         i = i + 1;
     }
-    127
+    return 127;
 }
 
 @intent("Return true if string a sorts strictly before string b in ASCII order")
 pub fn man_str_lt(a: Str, b: Str) -> Bool {
     let na = a.len();
     let nb = b.len();
-    let mut lim = na;
-    if nb < lim { lim = nb; };
-    let mut i = 0;
+    var lim = na;
+    if nb < lim { lim = nb; }
+    var i = 0;
     while i < lim {
         let ca = a.slice(i, i + 1);
         let cb = b.slice(i, i + 1);
-        if ca != cb { return man_char_ord(ca) < man_char_ord(cb); };
+        if ca != cb { return man_char_ord(ca) < man_char_ord(cb); }
         i = i + 1;
     }
-    na < nb
+    return na < nb;
 }
 
 @intent("Return a sorted deduplicated 1-indexed Str list skipping empty strings")
 pub fn man_sort_dedup_strs(xs: List<Str>) -> List<Str> {
-    let mut out: List<Str> = [""];
+    var out: List<Str> = [""];
     let n = xs.len();
-    let mut step = 0;
+    var step = 0;
     while step < n {
-        let mut found = false;
-        let mut best = "";
-        let mut i = 1;
+        var found = false;
+        var best = "";
+        var i = 1;
         while i < n {
             let s = xs[i];
             if s != "" && !man_str_list_has(out, s) {
-                if !found || man_str_lt(s, best) { best = s; found = true; };
+                if !found || man_str_lt(s, best) { best = s; found = true; }
             }
             i = i + 1;
         }
-        if !found { break; };
+        if !found { break; }
         out.push(best);
         step = step + 1;
     }
-    out
+    return out;
 }
 
 @intent("Join a 1-indexed Str list using separator")
 pub fn man_join_strs(xs: List<Str>, sep: Str) -> Str {
     let sb = StrBuf.new();
-    let mut i = 1;
+    var i = 1;
     let n = xs.len();
     while i < n {
-        if i > 1 { sb.push(sep); };
+        if i > 1 { sb.push(sep); }
         sb.push(xs[i]);
         i = i + 1;
     }
-    sb.finish()
+    return sb.finish();
 }
 
 @intent("Clone a 1-indexed Str list so mutations do not alias the caller list")
 pub fn man_copy_str_list(xs: List<Str>) -> List<Str> {
-    let mut out: List<Str> = [""];
-    let mut i = 1;
+    var out: List<Str> = [""];
+    var i = 1;
     while i < xs.len() {
         out.push(xs[i]);
         i = i + 1;
     }
-    out
+    return out;
 }
 
 @intent("Split a comma-separated capability string into trimmed entries appended to acc")
 pub fn man_split_csv(raw: Str, acc_in: List<Str>) -> List<Str> {
-    let mut acc = acc_in;
-    let mut start = 0;
-    let mut i = 0;
+    var acc = acc_in;
+    var start = 0;
+    var i = 0;
     let n = raw.len();
     while i <= n {
         let at_end = i == n;
         let is_sep = match at_end { true => true, false => raw.slice(i, i + 1) == "," };
         if is_sep {
             let part = raw.slice(start, i).trim();
-            if part != "" { acc.push(part); };
+            if part != "" { acc.push(part); }
             start = i + 1;
         }
         i = i + 1;
     }
-    acc
+    return acc;
 }
 
 @intent("Peek character at cursor position or empty string at EOF")
 pub fn mc_peek(c: ManCur) -> Str {
-    if c.pos >= c.len { return ""; };
-    c.src.slice(c.pos, c.pos + 1)
+    if c.pos >= c.len { return ""; }
+    return c.src.slice(c.pos, c.pos + 1);
 }
 
 @intent("Advance cursor by one byte")
 pub fn mc_bump(c: ManCur) -> ManCur {
-    if c.pos >= c.len { return c; };
-    ManCur { src: c.src, len: c.len, pos: c.pos + 1 }
+    if c.pos >= c.len { return c; }
+    return ManCur { src: c.src, len: c.len, pos: c.pos + 1 };
 }
 
 @intent("Skip ASCII whitespace in scanner cursor")
 pub fn mc_skip_ws(c_in: ManCur) -> ManCur {
-    let mut c = c_in;
+    var c = c_in;
     while c.pos < c.len {
         let ch = mc_peek(c);
-        if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" { c = mc_bump(c); } else { break; };
+        if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" { c = mc_bump(c); } else { break; }
     }
-    c
+    return c;
 }
 
 @intent("Read a double-quoted string literal with escape decoding and UTF-8 preservation")
 pub fn mc_read_str(c_in: ManCur) -> ManStrRes {
-    let mut c = mc_skip_ws(c_in);
-    if mc_peek(c) != "\"" { return ManStrRes { cur: c, val: "" }; };
+    var c = mc_skip_ws(c_in);
+    if mc_peek(c) != "\"" { return ManStrRes { cur: c, val: "" }; }
     c = mc_bump(c);
     let sb = StrBuf.new();
-    let mut seg = c.pos;
+    var seg = c.pos;
     while c.pos < c.len {
         let ch = mc_peek(c);
         if ch == "\"" {
-            if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); };
+            if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); }
             return ManStrRes { cur: mc_bump(c), val: sb.finish() };
-        };
+        }
         if ch == "\\" {
-            if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); };
+            if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); }
             c = mc_bump(c);
             let esc = mc_peek(c);
             let dec = match esc { "n" => "\n", "r" => "\r", "t" => "\t", "\\" => "\\", "\"" => "\"", _ => esc };
@@ -204,27 +204,28 @@ pub fn mc_read_str(c_in: ManCur) -> ManStrRes {
             seg = c.pos;
         } else {
             c = mc_bump(c);
-        };
+        }
     }
-    if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); };
-    ManStrRes { cur: c, val: sb.finish() }
+    if c.pos > seg { sb.push(c.src.slice(seg, c.pos)); }
+    return ManStrRes { cur: c, val: sb.finish() };
 }
 
 @intent("Read either a quoted JSON key or bare Bitmunk identifier")
 pub fn mc_read_key(c_in: ManCur) -> ManStrRes {
-    let mut c = mc_skip_ws(c_in);
-    if mc_peek(c) == "\"" { return mc_read_str(c); };
+    let c = mc_skip_ws(c_in);
+    if mc_peek(c) == "\"" { return mc_read_str(c); }
     let chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
     let start = c.pos;
-    while c.pos < c.len && chars.contains(mc_peek(c)) { c = mc_bump(c); }
-    ManStrRes { cur: c, val: c.src.slice(start, c.pos) }
+    var cur = c;
+    while cur.pos < cur.len && chars.contains(mc_peek(cur)) { cur = mc_bump(cur); }
+    return ManStrRes { cur: cur, val: cur.src.slice(start, cur.pos) };
 }
 
 @intent("Read a non-negative base-10 integer from cursor")
 pub fn mc_read_int(c_in: ManCur) -> ManIntRes {
-    let mut c = mc_skip_ws(c_in);
+    var c = mc_skip_ws(c_in);
     let digits = "0123456789";
-    let mut acc = 0;
+    var acc = 0;
     while c.pos < c.len {
         let ch = mc_peek(c);
         if ch == "_" {
@@ -235,18 +236,18 @@ pub fn mc_read_int(c_in: ManCur) -> ManIntRes {
             c = mc_bump(c);
         } else {
             break;
-        };
+        }
     }
-    ManIntRes { cur: c, val: acc }
+    return ManIntRes { cur: c, val: acc };
 }
 
 @intent("Skip an arbitrary manifest or JSON value balanced over braces and brackets")
 pub fn mc_skip_val(c_in: ManCur) -> ManCur {
-    let mut c = mc_skip_ws(c_in);
+    var c = mc_skip_ws(c_in);
     let ch = mc_peek(c);
-    if ch == "\"" { return mc_read_str(c).cur; };
+    if ch == "\"" { return mc_read_str(c).cur; }
     if ch == "{" || ch == "[" {
-        let mut depth = 1;
+        var depth = 1;
         c = mc_bump(c);
         while c.pos < c.len && depth > 0 {
             let cur_ch = mc_peek(c);
@@ -260,48 +261,48 @@ pub fn mc_skip_val(c_in: ManCur) -> ManCur {
                 c = mc_bump(c);
             } else {
                 c = mc_bump(c);
-            };
+            }
         }
         return c;
     }
     let stop = ",}] \t\r\n";
     while c.pos < c.len && !stop.contains(mc_peek(c)) {
-        if mc_peek(c) == "{" || mc_peek(c) == "[" { return mc_skip_val(c); };
+        if mc_peek(c) == "{" || mc_peek(c) == "[" { return mc_skip_val(c); }
         c = mc_bump(c);
     }
-    c
+    return c;
 }
 
 @intent("Read a bracketed list of quoted strings into a 1-indexed Str list")
 pub fn mc_read_str_list(c_in: ManCur) -> ManListRes {
-    let mut c = mc_skip_ws(c_in);
-    let mut items: List<Str> = [""];
-    if mc_peek(c) != "[" { return ManListRes { cur: mc_skip_val(c), items: items }; };
+    var c = mc_skip_ws(c_in);
+    var items: List<Str> = [""];
+    if mc_peek(c) != "[" { return ManListRes { cur: mc_skip_val(c), items: items }; }
     c = mc_bump(c);
     while c.pos < c.len {
         c = mc_skip_ws(c);
-        if mc_peek(c) == "]" { return ManListRes { cur: mc_bump(c), items: items }; };
+        if mc_peek(c) == "]" { return ManListRes { cur: mc_bump(c), items: items }; }
         let sr = mc_read_str(c);
         c = mc_skip_ws(sr.cur);
-        if sr.val != "" { items.push(sr.val); };
-        if mc_peek(c) == "," { c = mc_bump(c); } else if mc_peek(c) == "]" { return ManListRes { cur: mc_bump(c), items: items }; } else { break; };
+        if sr.val != "" { items.push(sr.val); }
+        if mc_peek(c) == "," { c = mc_bump(c); } else if mc_peek(c) == "]" { return ManListRes { cur: mc_bump(c), items: items }; } else { break; }
     }
-    ManListRes { cur: c, items: items }
+    return ManListRes { cur: c, items: items };
 }
 
 @intent("Skip optional Bitmunk struct type name before an opening brace")
 pub fn mc_enter_brace(c_in: ManCur) -> ManCur {
-    let mut c = mc_skip_ws(c_in);
+    var c = mc_skip_ws(c_in);
     if mc_peek(c) != "{" {
         let kr = mc_read_key(c);
         c = mc_skip_ws(kr.cur);
     }
-    if mc_peek(c) == "{" { c = mc_bump(c); };
-    c
+    if mc_peek(c) == "{" { c = mc_bump(c); }
+    return c;
 }
 
 test "manifest_scan sorts strings and scans primitives cleanly" {
-    let mut xs: List<Str> = [""];
+    var xs: List<Str> = [""];
     xs.push("net"); xs.push("crypto"); xs.push("net"); xs.push("fs");
     let sorted = man_sort_dedup_strs(xs);
     assert_eq(man_join_strs(sorted, ","), "crypto,fs,net");

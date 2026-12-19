@@ -36,17 +36,28 @@ Running `bitmunk check <path> --json` emits a JSON array of diagnostics:
 | `E_STUB_FORBIDDEN` | Reward-hacking empty bodies or `todo()` stubs | Rejects empty function bodies and `todo` / `unimplemented` calls. |
 | `E_DUPLICATE_AST_CLONE` | Copy-paste architecture that drifts on bug fixes | α-renaming `structural_hash` flags near-duplicate functions (`>= max_clone_stmts`, default 8). |
 | `E_STATIC_DEAD_CODE` | Unreferenced functions and unused enum variants | Static call/reference graph rejects dead code in binary builds. |
-| `E_UNTESTED_FUNCTION` | Untested logic shipped with zero test coverage | Every non-`main`, non-`extern` function must be transitively exercised by `>= 1` `test` block (unless `--allow-untested` or `@allow_untested`). |
+| `E_UNTESTED_FUNCTION` | Untested logic shipped with zero test coverage | Every non-`main` function must be transitively exercised by `>= 1` `test` block (unless `--allow-untested` or `@allow_untested`). |
 | `E_TAUTOLOGICAL_TEST` | Fake tests like `assert(true)` or empty bodies | Rejects empty tests, `assert(true)`, and `assert_eq(x, x)`. |
 | `E_UNUSED_MUST_USE` | Dropped `Result`/`Option` or ignored return values | Every non-`Unit` expression must be bound or propagated. |
-| `E_SILENT_ERROR_SWALLOW` | Fail-open `Err(_) => {}` error hiding | Bans empty/no-op error match arms. |
+| `E_SILENT_ERROR_SWALLOW` | Fail-open `.Err(_) => {}` error hiding | Bans empty/no-op error match arms. |
 | `E_MISSING_CAPABILITY` | Hidden I/O, network, FFI, or AI side effects | Modules must declare `uses { ... }` matching all side-effectful calls. |
 | `E_DEP_CAPABILITY_VIOLATION` | Supply-chain privilege escalation in dependencies | External Acorn packages cannot use capabilities outside `allow_uses`. |
 | `E_LOCKFILE_MISMATCH` | Tampered or hallucinated dependencies | `acorn verify` compares live dependency SHA-256 Merkle hashes against `acorn.lock.json`. |
-| `E_TAINT_VIOLATION` | SQLi, command injection, and prompt injection | Blocks `Untrusted<T>` from sinks and `decide`/`answer` instruction slots until sanitized. |
-| `E_SECRET_LEAK` | Accidental API key / password leaks in logs/JSON | Blocks `Secret<T>` from printing, stringification, JSON encoding, or interpolation outside `Secret.expose`. |
+| `E_TAINT_VIOLATION` | SQLi, command injection, and prompt injection | Blocks `Untrusted<T>` from sinks, `f"..."`, and `decide`/`answer` instruction slots until sanitized. |
+| `E_SECRET_LEAK` | Accidental API key / password leaks in logs/JSON | Blocks `Secret<T>` from printing, stringification, JSON encoding, `f"..."`, or tagged strings outside `Secret.expose`. |
 | `E_IMPURE_WHERE` | Side effects hiding inside data validators | Restricts `where` clauses to pure expressions. |
 | `E_INVALID_DECIDE_TYPE` | Passing open-ended structs/strings into `decide<T>` | Restricts `decide<T>` to `Bool`, finite payload-less `enum`s (2..=255 variants), or `Score<MIN, MAX>`. |
+| `E_RUST_SYNTAX` | Ambiguous Rust syntax hallucinated by LLMs | Rejects `::`, `let mut`/`var mut`/`mut` params, `()`, `(A, B)` tuples, `name!(...)`/`vec![...]` macros, `&`, `'a` lifetimes, `\|x\|` closures, `.unwrap()`/`.expect()`, and unimplemented `trait`/`impl`/`extern`/`use`/`mod`/`const`. |
+| `E_NONCANONICAL_TYPE` | Cross-language type alias drift | Rejects Rust type names (`i64`, `i32`, `u8`, `usize`, `f64`, `str`, `String`, `bool`, `char`, `Vec`, `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `Box`, `Arc`, `Rc`). |
+| `E_IMMUTABLE_BINDING` | Accidental mutation of read-only bindings | Rejects reassigning, field-writing, or mutating methods on `let` bindings, params, `for` vars, and `match` bindings (builder handles `StrBuf`/`ByteBuf` remain appendable via `let`). |
+| `E_MISSING_RETURN` | Silent implicit fallthrough in value functions | Non-`Unit` functions and `-> R` typed closures must `return <expr>;` on all paths. |
+| `E_MISSING_YIELD` | Implicit Rust tail expressions in multi-statement blocks | Multi-statement (`>= 2` stmts) value blocks (`if`/`match`/`{ ... }`) must produce a value with `yield <expr>;` (single-expression `{ expr }` blocks stay concise). |
+| `E_YIELD_OUTSIDE_BLOCK` | Confusing `yield` with function `return` | Rejects `yield` outside value-producing `if`, `match`, or `{ ... }` blocks. |
+| `E_UNREACHABLE_CODE` | Dead code or `return` inside every branch of a value RHS | Rejects statements after unconditional `return`/`yield`/`break`/`continue`, or `let`/`var`/assign RHS where all branches `return`. |
+| `E_INVALID_VARIANT_NAME` | Lowercase enum variants ambiguous with fields/methods | Requires every declared enum variant to start with ASCII `A-Z` (`PascalCase`). |
+| `E_BARE_VARIANT_PATTERN` | Ambiguous bare uppercase variant names in `match` | Requires `.Variant` or `Enum.Variant` for non-builtin enum variants in `match` patterns. |
+| `E_UNKNOWN_VARIANT` | Non-existent `.Variant` or `Enum.Variant` reference | Validates variant names against the expected or qualified enum declaration. |
+| `E_AMBIGUOUS_VARIANT` | Leading-dot `.Variant` matching multiple enums | Requires `Enum.Variant` when expected type context cannot disambiguate `.Variant`. |
 
 ---
 

@@ -16,7 +16,7 @@ pub fn registry_base_url(registry: Str, insecure: Bool) -> Str {
 
 @intent("Resolve an OCI upload Location header against a registry base URL")
 pub fn resolve_upload_url(base_url: Str, location: Str, digest: Str) -> Str {
-    let mut url = location;
+    var url = location;
     if !url.starts_with("http://") && !url.starts_with("https://") {
         if url.starts_with("/") {
             url = base_url + url;
@@ -53,8 +53,8 @@ fn authed_http_request(
     token: Secret<Str>,
 ) -> Result<HttpResp, Str> {
     let raw_json = Secret.expose(token, fn(tok: Str) -> Result<Str, Str> {
-        let mut hdrs: List<Str> = [];
-        let mut i = 0;
+        var hdrs: List<Str> = [];
+        var i = 0;
         while i < extra_headers.len() {
             hdrs.push(extra_headers[i]);
             i = i + 1;
@@ -71,12 +71,12 @@ fn authed_http_request(
 fn fetch_bearer_token(www_auth: Str, initial_token: Secret<Str>) -> Result<Secret<Str>, Str> {
     let realm = parse_bearer_param(www_auth, "realm");
     if realm == "" {
-        return Err("registry returned 401 without Bearer realm: " + www_auth);
+        return .Err("registry returned 401 without Bearer realm: " + www_auth);
     }
     let service = parse_bearer_param(www_auth, "service");
     let scope = parse_bearer_param(www_auth, "scope");
-    let mut url = realm;
-    let mut has_q = url.contains("?");
+    var url = realm;
+    var has_q = url.contains("?");
     if service != "" {
         url = url + (if has_q { "&" } else { "?" }) + "service=" + service;
         has_q = true;
@@ -87,10 +87,10 @@ fn fetch_bearer_token(www_auth: Str, initial_token: Secret<Str>) -> Result<Secre
     let empty_hdrs: List<Str> = [];
     let resp = authed_http_request("GET", url, empty_hdrs, Bytes.from_str(""), initial_token)?;
     if resp.status < 200 || resp.status >= 300 {
-        return Err("token endpoint failed with HTTP " + Str.from_int(resp.status) + ": " + resp.body);
+        return .Err("token endpoint failed with HTTP " + Str.from_int(resp.status) + ": " + resp.body);
     }
     let parsed = Json.decode_validated<TokenResponse>(resp.body)?;
-    return Ok(Secret.new(parsed.token));
+    return .Ok(Secret.new(parsed.token));
 }
 
 @intent("Push a single content-addressed blob to an OCI v2 registry if not already present")
@@ -105,25 +105,25 @@ fn push_blob(
     let empty_hdrs: List<Str> = [];
     let head_resp = authed_http_request("HEAD", check_url, empty_hdrs, Bytes.from_str(""), token)?;
     if head_resp.status == 200 {
-        return Ok(());
+        return .Ok();
     }
 
     let init_url = base_url + "/v2/" + repo + "/blobs/uploads/";
     let post_resp = authed_http_request("POST", init_url, empty_hdrs, Bytes.from_str(""), token)?;
     if post_resp.status != 202 && post_resp.status != 201 {
-        return Err("blob upload initiation failed (HTTP " + Str.from_int(post_resp.status) + "): " + post_resp.body);
+        return .Err("blob upload initiation failed (HTTP " + Str.from_int(post_resp.status) + "): " + post_resp.body);
     }
     if post_resp.location == "" {
-        return Err("registry upload initiation response missing Location header");
+        return .Err("registry upload initiation response missing Location header");
     }
 
     let put_url = resolve_upload_url(base_url, post_resp.location, digest);
     let put_hdrs: List<Str> = ["Content-Type: application/octet-stream"];
     let put_resp = authed_http_request("PUT", put_url, put_hdrs, data, token)?;
     if put_resp.status != 201 && put_resp.status != 200 {
-        return Err("blob upload PUT failed (HTTP " + Str.from_int(put_resp.status) + "): " + put_resp.body);
+        return .Err("blob upload PUT failed (HTTP " + Str.from_int(put_resp.status) + "): " + put_resp.body);
     }
-    return Ok(());
+    return .Ok();
 }
 
 @intent("Push an OCI bundle (config blob, layer blob, and manifest) directly to a registry")
@@ -134,7 +134,7 @@ pub fn push_oci_bundle(
     initial_token: Secret<Str>,
 ) -> Result<Str, Str> {
     let base_url = registry_base_url(img_ref.registry, insecure);
-    let mut active_token = initial_token;
+    var active_token = initial_token;
 
     let ping_hdrs: List<Str> = [];
     let ping = authed_http_request("GET", base_url + "/v2/", ping_hdrs, Bytes.from_str(""), active_token)?;
@@ -149,10 +149,10 @@ pub fn push_oci_bundle(
     let man_hdrs: List<Str> = ["Content-Type: application/vnd.oci.image.manifest.v1+json"];
     let man_resp = authed_http_request("PUT", man_url, man_hdrs, bundle.manifest_bytes, active_token)?;
     if man_resp.status != 201 && man_resp.status != 200 {
-        return Err("manifest PUT failed (HTTP " + Str.from_int(man_resp.status) + "): " + man_resp.body);
+        return .Err("manifest PUT failed (HTTP " + Str.from_int(man_resp.status) + "): " + man_resp.body);
     }
 
-    return Ok(img_ref.registry + "/" + img_ref.repository + "@sha256:" + bundle.manifest_digest);
+    return .Ok(img_ref.registry + "/" + img_ref.repository + "@sha256:" + bundle.manifest_digest);
 }
 
 test "registry URL, upload Location resolution, and Bearer header parsing work" {
@@ -176,7 +176,7 @@ test "registry URL, upload Location resolution, and Bearer header parsing work" 
 test "push_oci_bundle reports connection failure cleanly on unreachable port" {
     let r = parse_image_ref("127.0.0.1:1/test/app:v0");
     match r {
-        Ok(ir) => {
+        .Ok(ir) => {
             let empty_b = Bytes.from_str("{}");
             let dummy = OciBundle {
                 layer_tar_gz: empty_b,
@@ -197,21 +197,21 @@ test "push_oci_bundle reports connection failure cleanly on unreachable port" {
             let tok: Secret<Str> = Secret.new("");
             let res = push_oci_bundle(ir, dummy, true, tok);
             match res {
-                Ok(_) => assert(false),
-                Err(msg) => assert(msg.len() > 0),
+                .Ok(_) => assert(false),
+                .Err(msg) => assert(msg.len() > 0),
             }
             let auth_res = fetch_bearer_token("Basic foo=bar", tok);
             match auth_res {
-                Ok(_) => assert(false),
-                Err(msg) => assert(msg.contains("401")),
+                .Ok(_) => assert(false),
+                .Err(msg) => assert(msg.contains("401")),
             }
             let blob_res = push_blob("http://127.0.0.1:1", "test/app", "22", empty_b, tok);
             match blob_res {
-                Ok(_) => assert(false),
-                Err(msg) => assert(msg.len() > 0),
+                .Ok(_) => assert(false),
+                .Err(msg) => assert(msg.len() > 0),
             }
         },
-        Err(e) => {
+        .Err(e) => {
             assert_eq(e, "");
         },
     }

@@ -1,4 +1,4 @@
-module bitmunk::emit_c uses {}
+module bitmunk.emit_c uses {}
 
 import ast
 import parser_items
@@ -17,21 +17,21 @@ fn ec_emit_cov(sb: StrBuf, fn_idx: Int, total_sites: Int) {
 
 @intent("Emit static __bm_cov_counters and __bm_cov_sites liveness tables")
 fn ec_emit_liveness_globals(sb: StrBuf, tab: SymTab, cov_sites: List<Str>) -> Int {
-    let mut count = cov_sites.len() - 1;
-    if count < tab.fns.len() - 1 { count = tab.fns.len() - 1; };
-    if count < 1 { count = 1; };
+    var count = cov_sites.len() - 1;
+    if count < tab.fns.len() - 1 { count = tab.fns.len() - 1; }
+    if count < 1 { count = 1; }
     sb.push("static _Atomic uint64_t __bm_cov_counters[" + Str.from_int(count) + "];\n");
     sb.push("static const BmCovSite __bm_cov_sites[" + Str.from_int(count) + "] = {\n");
-    let mut i = 0;
+    var i = 0;
     while i < count {
-        let mut lbl = "fn:__empty";
+        var lbl = "fn:__empty";
         if i + 1 < cov_sites.len() { lbl = cov_sites[i + 1]; }
-        else if i + 1 < tab.fns.len() { lbl = "fn:" + tab.fns[i + 1].module_name + "::" + tab.fns[i + 1].name; };
+        else if i + 1 < tab.fns.len() { lbl = "fn:" + tab.fns[i + 1].module_name + "::" + tab.fns[i + 1].name; }
         sb.push("    { " + Str.from_int(i) + "ULL, " + ec_c_str(lbl) + ", \"\", 0 },\n");
         i = i + 1;
     }
     sb.push("};\n\n");
-    count
+    return count;
 }
 
 @intent("Emit a single function prototype using alias-peeled C11 types")
@@ -40,81 +40,77 @@ fn ec_emit_fn_proto(sb: StrBuf, tab: SymTab, fd: BmFnDecl) {
     if fd.params.len() <= 1 {
         sb.push("void");
     } else {
-        let mut pi = 1;
+        var pi = 1;
         while pi < fd.params.len() {
-            if pi > 1 { sb.push(", "); };
+            if pi > 1 { sb.push(", "); }
             sb.push(ec_c_type_st(tab, fd.params[pi].ty) + " _p_" + ec_mangle(fd.params[pi].name));
             pi = pi + 1;
         }
-    };
+    }
     sb.push(");\n");
 }
 
-@intent("Emit a single function definition body")
+@intent("Emit a single function definition body requiring explicit return on non-Unit functions")
 fn ec_emit_fn_def(sb: StrBuf, hoist_sb: StrBuf, tab: SymTab, fd: BmFnDecl, fn_idx: Int, total_sites: Int) {
     sb.push("static " + ec_c_type_st(tab, fd.ret_ty) + " __bm_fn_" + ec_mangle(fd.name) + "(");
-    let mut ce = CEmit {
+    var ce = CEmit {
         sb: sb, hoist_sb: hoist_sb, tab: tab, tmp_id: 0, fn_id: fn_idx,
-        var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
+        var_names: [""], var_cnames: [""], var_types: [.TyUnit],
         cur_ret: fd.ret_ty, cur_file: fd.module_name, in_test: false,
     };
     if fd.params.len() <= 1 {
         sb.push("void");
     } else {
-        let mut pi = 1;
+        var pi = 1;
         while pi < fd.params.len() {
-            if pi > 1 { sb.push(", "); };
+            if pi > 1 { sb.push(", "); }
             let pn = "_p_" + ec_mangle(fd.params[pi].name);
             sb.push(ec_c_type_st(tab, fd.params[pi].ty) + " " + pn);
             ce = ec_bind_var(ce, fd.params[pi].name, pn, fd.params[pi].ty);
             pi = pi + 1;
         }
-    };
+    }
     sb.push(") {\n");
     ec_emit_cov(sb, fn_idx, total_sites);
-    let tail = ec_emit_block(ce, fd.body, true);
-    if tail.code != "" && tail.code != "BM_UNIT" {
-        sb.push("    return " + tail.code + ";\n");
-    } else if ec_is_unit(ec_peel_alias(tab, fd.ret_ty)) {
+    let _ = ec_emit_block(ce, fd.body, false);
+    if ec_is_unit(ec_peel_alias(tab, fd.ret_ty)) {
         sb.push("    return BM_UNIT;\n");
-    } else {
-        sb.push("    return " + ec_zero_val_st(tab, fd.ret_ty) + ";\n");
-    };
+    }
     sb.push("}\n\n");
 }
 
 @intent("Format BmType display name matching BmTypeInfo.name for AI mock registration")
 fn ec_mock_type_display(tab: SymTab, ty: BmType) -> Str {
-    match ec_peel_alias(tab, ty) {
-        BmType::TyNamed(n) => n,
-        BmType::TyScore(mn, mx) => "Score<" + Str.from_int(mn) + ", " + Str.from_int(mx) + ">",
+    return match ec_peel_alias(tab, ty) {
+        .TyNamed(n) => n,
+        .TyScore(mn, mx) => "Score<" + Str.from_int(mn) + ", " + Str.from_int(mx) + ">",
         _ => ast_type_key(ty),
-    }
+    };
 }
 
 @intent("Emit AI mock registration statements for a test with mock { ... } block")
 fn ec_emit_test_mocks(ce_in: CEmit, mocks: List<BmMockArm>) -> CEmit {
-    let mut ce = ce_in;
+    var ce = ce_in;
     ce.sb.push("    bm_ai_mock_begin();\n");
-    let mut ki = 1;
+    var ki = 1;
     while ki < mocks.len() {
         let mk = mocks[ki];
         let pty = ec_peel_alias(ce.tab, mk.ty);
         let tname = ec_bm_str(ec_mock_type_display(ce.tab, pty));
-        let hv = ec_expr(ce, mk.expr);
+        let hv = ec_expr_exp(ce, mk.expr, pty);
         ce = hv.ce;
         if !mk.is_answer {
             let dr = ec_fresh_tmp(ce, "mockd");
             ce = dr.ce;
             ce.sb.push("    BmDecisionResult " + dr.name + " = {0}; " + dr.name + ".ok = true; " + dr.name + ".confidence = 1.0; " + dr.name + ".route_review = false; " + dr.name + ".model_used = bm_str_lit(\"mock\");\n");
             match pty {
-                BmType::TyNamed(n) => {
+                .TyNamed(n) => {
                     if n == "Bool" { ce.sb.push("    " + dr.name + ".choice_idx = (" + hv.code + ") ? 1 : 0; " + dr.name + ".expected = (" + hv.code + ") ? 1.0 : 0.0;\n"); }
-                    else if ec_is_enum_name(ce.tab, n) { ce.sb.push("    " + dr.name + ".choice_idx = (int32_t)(" + hv.code + ").tag;\n"); };
+                    else if ec_is_enum_name(ce.tab, n) { ce.sb.push("    " + dr.name + ".choice_idx = (int32_t)(" + hv.code + ").tag;\n"); }
                 },
-                BmType::TyScore(_, _) => { ce.sb.push("    " + dr.name + ".expected = (double)(" + hv.code + ");\n"); },
+                .TyScore(_, _) => { ce.sb.push("    " + dr.name + ".expected = (double)(" + hv.code + ");\n"); },
                 _ => {},
-            };
+            }
             ce.sb.push("    bm_ai_mock_register_decide(" + tname + ", " + dr.name + ");\n");
         } else {
             let sv = ec_val_to_bm_str(ce, hv);
@@ -125,7 +121,7 @@ fn ec_emit_test_mocks(ce_in: CEmit, mocks: List<BmMockArm>) -> CEmit {
         }
         ki = ki + 1;
     }
-    ce
+    return ce;
 }
 
 @intent("Emit test runner main() with @live_ai skipping, mock teardown, and JSON/human reporting")
@@ -135,27 +131,27 @@ fn ec_emit_test_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, liveness_path: Str,
         sb.push("    bm_liveness_init(" + ec_c_str(liveness_path) + ", __bm_cov_sites, __bm_cov_counters, " + Str.from_int(total_sites) + "ULL, 1);\n");
     }
     sb.push("    int64_t total = 0, passed = 0, failed = 0, skipped = 0;\n");
-    if json_test { sb.push("    fputs(\"{\\\"results\\\":[\\n\", stdout);\n    bool first = true;\n"); };
-    let mut ti = 1;
+    if json_test { sb.push("    fputs(\"{\\\"results\\\":[\\n\", stdout);\n    bool first = true;\n"); }
+    var ti = 1;
     while ti < tab.tests.len() {
         let td = tab.tests[ti];
         let tc = ec_c_str(td.name);
         sb.push("    total++;\n");
-        if json_test { sb.push("    if (!first) fputs(\",\\n\", stdout); first = false;\n"); };
+        if json_test { sb.push("    if (!first) fputs(\",\\n\", stdout); first = false;\n"); }
         if td.is_live_ai && !live_ai {
             sb.push("    skipped++;\n");
             if json_test { sb.push("    fputs(\"  {\\\"name\\\":\", stdout); __bm_print_json_escaped(" + tc + "); fputs(\",\\\"status\\\":\\\"skipped\\\",\\\"reason\\\":\\\"live_ai\\\"}\", stdout);\n"); }
-            else { sb.push("    printf(\"SKIP %s (@live_ai)\\n\", " + tc + ");\n"); };
+            else { sb.push("    printf(\"SKIP %s (@live_ai)\\n\", " + tc + ");\n"); }
         } else {
             sb.push("    __bm_test_failed = false; __bm_test_fail_msg[0] = '\\0';\n");
             sb.push("    if (setjmp(__bm_test_jmp) == 0) { __bm_test_" + Str.from_int(ti) + "(); }\n");
-            if uses_ai && td.mocks.len() > 1 { sb.push("    bm_ai_mock_end();\n"); };
+            if uses_ai && td.mocks.len() > 1 { sb.push("    bm_ai_mock_end();\n"); }
             sb.push("    if (__bm_test_failed) { failed++; ");
             if json_test { sb.push("fputs(\"  {\\\"name\\\":\", stdout); __bm_print_json_escaped(" + tc + "); fputs(\",\\\"status\\\":\\\"failed\\\",\\\"error\\\":\", stdout); __bm_print_json_escaped(__bm_test_fail_msg); fputs(\"}\", stdout);"); }
-            else { sb.push("fprintf(stderr, \"FAIL %s: %s\\n\", " + tc + ", __bm_test_fail_msg);"); };
+            else { sb.push("fprintf(stderr, \"FAIL %s: %s\\n\", " + tc + ", __bm_test_fail_msg);"); }
             sb.push(" } else { passed++; ");
             if json_test { sb.push("fputs(\"  {\\\"name\\\":\", stdout); __bm_print_json_escaped(" + tc + "); fputs(\",\\\"status\\\":\\\"passed\\\"}\", stdout);"); }
-            else { sb.push("printf(\"PASS %s\\n\", " + tc + ");"); };
+            else { sb.push("printf(\"PASS %s\\n\", " + tc + ");"); }
             sb.push(" }\n");
         }
         ti = ti + 1;
@@ -164,18 +160,18 @@ fn ec_emit_test_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, liveness_path: Str,
         sb.push("    printf(\"\\n],\\\"total\\\":%\" PRId64 \",\\\"passed\\\":%\" PRId64 \",\\\"failed\\\":%\" PRId64 \",\\\"skipped\\\":%\" PRId64 \"}\\n\", total, passed, failed, skipped);\n");
     } else {
         sb.push("    printf(\"{\\\"total\\\":%\" PRId64 \",\\\"passed\\\":%\" PRId64 \",\\\"failed\\\":%\" PRId64 \",\\\"skipped\\\":%\" PRId64 \"}\\n\", total, passed, failed, skipped);\n");
-    };
-    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+    }
+    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
     sb.push("    return failed > 0 ? 1 : 0;\n}\n");
 }
 
 @intent("Emit application main() with optional liveness and AI profile startup check")
 fn ec_emit_app_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, ai_profile: Str, liveness_path: Str, total_sites: Int) {
-    let mut main_ret = BmType::TyUnit;
-    let mut has_main = false;
-    let mut fi = 1;
+    var main_ret: BmType = .TyUnit;
+    var has_main = false;
+    var fi = 1;
     while fi < tab.fns.len() {
-        if tab.fns[fi].name == "main" { main_ret = ec_peel_alias(tab, tab.fns[fi].ret_ty); has_main = true; };
+        if tab.fns[fi].name == "main" { main_ret = ec_peel_alias(tab, tab.fns[fi].ret_ty); has_main = true; }
         fi = fi + 1;
     }
     sb.push("int main(void) {\n");
@@ -185,37 +181,37 @@ fn ec_emit_app_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, ai_profile: Str, liv
     if uses_ai {
         sb.push("    bm_ai_set_compiled_profile(" + ec_bm_str(ai_profile) + ");\n");
         sb.push("    BmStr _ae = {0}; if (!bm_ai_startup_check(&_ae)) { bm_io_eprintln(_ae); bm_str_release(_ae); ");
-        if liveness_path != "" { sb.push("bm_liveness_flush(); "); };
+        if liveness_path != "" { sb.push("bm_liveness_flush(); "); }
         sb.push("return 1; }\n");
     }
     if has_main {
         match main_ret {
-            BmType::TyNamed(n) => {
+            .TyNamed(n) => {
                 if n == "Int" {
                     sb.push("    int64_t _rc = __bm_fn_main();\n");
-                    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+                    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
                     sb.push("    return (int)_rc;\n");
                 } else {
                     sb.push("    __bm_fn_main();\n");
-                    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+                    if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
                     sb.push("    return 0;\n");
-                };
+                }
             },
-            BmType::TyResult(_, _) => {
+            .TyResult(_, _) => {
                 sb.push("    " + ec_c_type_st(tab, main_ret) + " _mr = __bm_fn_main();\n");
-                if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+                if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
                 sb.push("    return _mr.is_ok ? 0 : 1;\n");
             },
             _ => {
                 sb.push("    __bm_fn_main();\n");
-                if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+                if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
                 sb.push("    return 0;\n");
             },
-        };
+        }
     } else {
-        if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); };
+        if liveness_path != "" { sb.push("    bm_liveness_flush();\n"); }
         sb.push("    return 0;\n");
-    };
+    }
     sb.push("}\n");
 }
 
@@ -229,7 +225,7 @@ pub fn emit_program_c_full(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, a
     sb.push(ec_emit_reflection_tables(mods, tab));
     sb.push(ec_emit_validators_and_json_codecs(mods, tab));
     let total_sites = ec_emit_liveness_globals(sb, tab, cov_sites);
-    let mut fi = 1;
+    var fi = 1;
     while fi < tab.fns.len() { ec_emit_fn_proto(sb, tab, tab.fns[fi]); fi = fi + 1; }
     sb.push("\n");
     let hoist_sb = StrBuf.new();
@@ -240,17 +236,17 @@ pub fn emit_program_c_full(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, a
         fi = fi + 1;
     }
     if is_test {
-        let mut ti = 1;
+        var ti = 1;
         while ti < tab.tests.len() {
             let td = tab.tests[ti];
             if !td.is_live_ai || live_ai {
                 body_sb.push("static void __bm_test_" + Str.from_int(ti) + "(void) {\n");
-                let mut tce = CEmit {
+                var tce = CEmit {
                     sb: body_sb, hoist_sb: hoist_sb, tab: tab, tmp_id: 0, fn_id: tab.fns.len() + ti,
-                    var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
-                    cur_ret: BmType::TyUnit, cur_file: td.module_name, in_test: true,
+                    var_names: [""], var_cnames: [""], var_types: [.TyUnit],
+                    cur_ret: .TyUnit, cur_file: td.module_name, in_test: true,
                 };
-                if uses_ai && td.mocks.len() > 1 { tce = ec_emit_test_mocks(tce, td.mocks); };
+                if uses_ai && td.mocks.len() > 1 { tce = ec_emit_test_mocks(tce, td.mocks); }
                 let _ = ec_emit_block(tce, td.body, false);
                 body_sb.push("}\n\n");
             }
@@ -263,15 +259,15 @@ pub fn emit_program_c_full(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, a
         sb.push(hoist_sb.finish());
         sb.push(body_sb.finish());
         ec_emit_app_main(sb, tab, uses_ai, ai_profile, liveness_path, total_sites);
-    };
-    sb.finish()
+    }
+    return sb.finish();
 }
 
 test "emit_program_c_full produces deterministic C11 with reflection json codecs mocks and liveness" {
-    let src = "module demo uses { ai.decide }\nenum Q { A, B }\nstruct Pos { x: Int } where self.x >= 0\npub fn main() -> Int { let _r = Json.decode_validated<Pos>(\"{\\\"x\\\":5}\"); let p = Pos { x: 5 }; p.x + 1 }\ntest \"pos\" with mock { decide<Q> => Q::A } { assert_eq(main(), 6); }\n@live_ai test \"live\" { assert_eq(main(), 6); }";
+    let src = "module demo uses { ai.decide }\nenum Q { A, B }\nstruct Pos { x: Int } where self.x >= 0\npub fn main() -> Int { let _r = Json.decode_validated<Pos>(\"{\\\"x\\\":5}\"); let p = Pos { x: 5 }; return p.x + 1; }\ntest \"pos\" with mock { decide<Q> => .A } { assert_eq(main(), 6); }\n@live_ai test \"live\" { assert_eq(main(), 6); }";
     let pr = parse_source(src, "demo.bm");
     assert(pr.ok, "sample parses");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(pr.mod_val);
     let c1 = emit_program_c_full(mods, false, false, "none", "", [""], false, false);
     let c2 = emit_program_c_full(mods, false, false, "none", "", [""], false, false);
@@ -289,10 +285,10 @@ test "emit_program_c_full produces deterministic C11 with reflection json codecs
 }
 
 test "emit_program_c_full emits hoisted trampoline for http.serve" {
-    let src = "module srv uses { net }\nfn handle_req(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, handle_req); 0 }";
+    let src = "module srv uses { net }\nfn handle_req(m: Str, p: Str, b: Str) -> Str { return \"ok\"; }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, handle_req); return 0; }";
     let pr = parse_source(src, "srv.bm");
     assert(pr.ok, "server sample parses");
-    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(pr.mod_val);
     let c = emit_program_c_full(mods, false, false, "none", "", [""], false, false);
     assert(c.contains("__bm_http_srv_"), "hoisted trampoline emitted");
