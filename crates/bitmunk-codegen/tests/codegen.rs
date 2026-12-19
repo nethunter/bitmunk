@@ -3,11 +3,20 @@ use std::process::Command;
 use bitmunk_codegen::{emit_c, CodegenOptions, EmitMode};
 use bitmunk_sema::{check_source, CheckOptions, CheckedProgram};
 
-const INCLUDE_DIR: &str = "/home/antigravity/bitmunk/include";
+fn include_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("include")
+}
 
 fn check_c11_syntax(c_src: &str, label: &str) {
-    let tmp_path = format!("/tmp/bm_codegen_test_{label}.c");
+    let tmp_path = std::env::temp_dir().join(format!(
+        "bm_codegen_test_{label}_{}.c",
+        std::process::id()
+    ));
     std::fs::write(&tmp_path, c_src).expect("write temp C file");
+    let inc = include_dir();
     let output = Command::new("clang")
         .args([
             "-std=c11",
@@ -21,9 +30,9 @@ fn check_c11_syntax(c_src: &str, label: &str) {
             "-Wno-unused-label",
             "-fsyntax-only",
             "-I",
-            INCLUDE_DIR,
-            &tmp_path,
         ])
+        .arg(&inc)
+        .arg(&tmp_path)
         .output()
         .expect("invoke clang");
 

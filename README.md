@@ -94,12 +94,50 @@ flowchart TD
 
 ---
 
-## Prerequisites & Building From Source
+## Installation (Prebuilt Binaries — No Rust Required)
+
+Prebuilt archives are published on [GitHub Releases](https://github.com/nethunter/bitmunk/releases) for Linux (`x86_64`, `aarch64`) and macOS (`aarch64` Apple Silicon, `x86_64` Intel).
+
+Only **Clang / LLVM** (`clang`) is required to link compiled Bitmunk programs—no Rust toolchain needed.
+
+### Quick Install (macOS & Linux)
+
+```bash
+curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+export PATH="$HOME/.bitmunk/bin:$PATH"
+```
+
+To pin a specific release or custom directory:
+
+```bash
+BITMUNK_VERSION=v0.1.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" \
+  curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+```
+
+### Manual Download
+
+Download the tarball for your platform from [Releases](https://github.com/nethunter/bitmunk/releases), verify against `SHA256SUMS.txt`, extract, and add its `bin/` directory to `PATH`:
+
+```bash
+tar -xzf bitmunk-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/bitmunk-v0.1.0-x86_64-unknown-linux-gnu/bin:$PATH"
+```
+
+Each release archive is self-contained:
+- `bin/bitmunk` — Bitmunk compiler & LLM maintenance CLI
+- `bin/acorn` — Acorn package manager CLI
+- `lib/libbitmunk_rt.a` — Core native runtime (ARC, collections, M:N Tokio scheduler, HTTP, crypto, liveness)
+- `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
+- `include/bitmunk_rt.h`, `include/bitmunk_ai.h` — C11 runtime ABI headers
+
+---
+
+## Building From Source
 
 Requires **Rust** (`rustc`/`cargo`) and **Clang / LLVM** (`clang`).
 
 ```bash
-# 1. Run the full Rust workspace test suite (70 tests across 6 crates)
+# 1. Run the full Rust workspace test suite (70+ tests across 6 crates)
 cargo test --workspace
 
 # 2. Build release CLIs (bitmunk, acorn) and static runtimes (libbitmunk_rt.a, libbitmunk_ai.a)
@@ -112,12 +150,22 @@ Release artifacts are produced in `target/release/`:
 - `target/release/libbitmunk_rt.a` — Core native runtime (ARC, collections, M:N Tokio scheduler, HTTP, crypto, liveness)
 - `target/release/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
 
+### Cutting a New GitHub Release
+
+Push a version tag matching `v*` (or run the **Release** workflow manually via GitHub Actions):
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ---
 
 ## Quickstart
 
 ```bash
-export PATH="$PWD/target/release:$PATH"
+# If built from source instead of installed from a release:
+# export PATH="$PWD/target/release:$PATH"
 
 # Scaffold a new package with acorn.bm, acorn.lock.json, and src/main.bm
 acorn new hello_bm

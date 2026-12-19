@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Defaults to v<Cargo.toml version>."
+        required: false
+        type: string
+      draft:
+        description: "Create as a draft release"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            VER="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            native_test: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            native_test: true
+          - target: aarch64-apple-darwin
+            os: macos-15
+            native_test: true
+          - target: x86_64-apple-darwin
+            os: macos-15
+            native_test: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure clang is installed (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Run workspace test suite
+        if: matrix.native_test
+        run: cargo test --workspace --locked
+
+      - name: Build release binaries and static runtimes
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked \
+            --target "${{ matrix.target }}" \
+            -p bitmunk-runtime \
+            -p bitmunk-ai \
+            -p bitmunk-cli
+
+      - name: Package release tarball
+        run: |
+          bash scripts/package-release.sh \
+            "${{ needs.prepare.outputs.tag }}" \
+            "${{ matrix.target }}" \
+            dist \
+            "target/${{ matrix.target }}/release"
+
+      - name: Smoke-test extracted release bundle
+        if: matrix.native_test
+        run: |
+          set -euo pipefail
+          ARCHIVE="dist/bitmunk-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}.tar.gz"
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+
+          tar -xzf "$ARCHIVE" -C "$SMOKE_DIR"
+          BUNDLE="${SMOKE_DIR}/bitmunk-${{ needs.prepare.outputs.tag }}-${{ matrix.target }}"
+
+          unset BITMUNK_HOME
+          "${BUNDLE}/bin/bitmunk" --version
+          "${BUNDLE}/bin/acorn" --version
+
+          # Test via symlinked binaries (e.g. ~/.local/bin/bitmunk -> ~/.bitmunk/bin/bitmunk)
+          mkdir -p "${SMOKE_DIR}/usrbin"
+          ln -s "${BUNDLE}/bin/bitmunk" "${SMOKE_DIR}/usrbin/bitmunk"
+          ln -s "${BUNDLE}/bin/acorn" "${SMOKE_DIR}/usrbin/acorn"
+
+          # Scaffold, check, test, build, and execute a standalone app outside the repo
+          cp -R examples/ai_triage_engine "${SMOKE_DIR}/ai_triage_engine"
+          (
+            cd "${SMOKE_DIR}"
+            "${SMOKE_DIR}/usrbin/acorn" new "${SMOKE_DIR}/hello_bm"
+            "${SMOKE_DIR}/usrbin/bitmunk" build "${SMOKE_DIR}/hello_bm" --release
+            OUT="$("${SMOKE_DIR}/hello_bm/target/hello_bm")"
+            echo "hello_bm output: ${OUT}"
+            test "${OUT}" = "42"
+
+            # Verify AI runtime (libbitmunk_ai.a + libbitmunk_rt.a) links cleanly from the bundle
+            "${SMOKE_DIR}/usrbin/bitmunk" test "${SMOKE_DIR}/ai_triage_engine" --json
+          )
+
+      - name: Verify cross-compiled Mach-O binaries
+        if: "!matrix.native_test && runner.os == 'macOS'"
+        run: |
+          file "target/${{ matrix.target }}/release/bitmunk"
+          file "target/${{ matrix.target }}/release/acorn"
+          lipo -info "target/${{ matrix.target }}/release/bitmunk"
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/bitmunk-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Copy installer script and generate SHA256SUMS.txt
+        run: |
+          cp scripts/install.sh dist/install.sh
+          (
+            cd dist
+            sha256sum bitmunk-*.tar.gz install.sh > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## Prebuilt Bitmunk Compiler & Acorn Toolchain (${TAG})
+
+          Download a prebuilt archive below—**no Rust toolchain required** (only \`clang\` is needed to link compiled Bitmunk programs).
+
+          ### Quick Install (macOS & Linux)
+
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh
+          \`\`\`
+
+          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\`, \`bin/acorn\`, \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            FLAGS=(--title "Bitmunk ${TAG}" --target "${GITHUB_SHA}" --notes-file "$NOTES_FILE" --generate-notes)
+            if [[ "${{ inputs.draft }}" == "true" ]]; then
+              FLAGS+=(--draft)
+            fi
+            if [[ "${{ inputs.prerelease }}" == "true" || "$TAG" == *-* ]]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* "${FLAGS[@]}"
+          fi
