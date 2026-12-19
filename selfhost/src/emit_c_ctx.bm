@@ -1,0 +1,240 @@
+module bitmunkc::emit_c_ctx uses {}
+
+import ast
+import emit_c_types
+
+@desc("Mutable-style C11 emitter context passed through expression and statement emission")
+pub struct CEmit {
+    pub sb: StrBuf,
+    pub tab: SymTab,
+    pub tmp_id: Int,
+    pub var_names: List<Str>,
+    pub var_cnames: List<Str>,
+    pub var_types: List<BmType>,
+    pub cur_ret: BmType,
+    pub cur_file: Str,
+    pub in_test: Bool,
+}
+
+@desc("Result of emitting a single C11 expression")
+pub struct EVal {
+    pub ce: CEmit,
+    pub code: Str,
+    pub ty: BmType,
+}
+
+@desc("Helper pair holding a CEmit context and allocated temp name")
+pub struct TmpRes {
+    pub ce: CEmit,
+    pub name: Str,
+}
+
+@intent("Allocate a deterministic temporary C identifier")
+pub fn ec_fresh_tmp(ce_in: CEmit, pfx: Str) -> TmpRes {
+    let id = ce_in.tmp_id + 1;
+    let ce = CEmit {
+        sb: ce_in.sb, tab: ce_in.tab, tmp_id: id,
+        var_names: ce_in.var_names, var_cnames: ce_in.var_cnames, var_types: ce_in.var_types,
+        cur_ret: ce_in.cur_ret, cur_file: ce_in.cur_file, in_test: ce_in.in_test,
+    };
+    TmpRes { ce: ce, name: "__bm_" + pfx + "_" + Str.from_int(id) }
+}
+
+@intent("Replace the active StrBuf while keeping symbol/scope state")
+pub fn ec_with_sb(ce: CEmit, new_sb: StrBuf) -> CEmit {
+    CEmit {
+        sb: new_sb, tab: ce.tab, tmp_id: ce.tmp_id,
+        var_names: ce.var_names, var_cnames: ce.var_cnames, var_types: ce.var_types,
+        cur_ret: ce.cur_ret, cur_file: ce.cur_file, in_test: ce.in_test,
+    }
+}
+
+@intent("Bind a local variable name to its C identifier and BmType")
+pub fn ec_bind_var(ce_in: CEmit, name: Str, cname: Str, ty: BmType) -> CEmit {
+    let mut ns = ce_in.var_names;
+    let mut cs = ce_in.var_cnames;
+    let mut ts = ce_in.var_types;
+    ns.push(name);
+    cs.push(cname);
+    ts.push(ty);
+    CEmit {
+        sb: ce_in.sb, tab: ce_in.tab, tmp_id: ce_in.tmp_id,
+        var_names: ns, var_cnames: cs, var_types: ts,
+        cur_ret: ce_in.cur_ret, cur_file: ce_in.cur_file, in_test: ce_in.in_test,
+    }
+}
+
+@intent("Truncate scope binding lists back to saved_len for lexical scoping")
+pub fn ec_restore_scope(ce_in: CEmit, saved_len: Int) -> CEmit {
+    let mut ns: List<Str> = [""];
+    let mut cs: List<Str> = [""];
+    let mut ts: List<BmType> = [BmType::TyUnit];
+    let mut i = 1;
+    while i < saved_len && i < ce_in.var_names.len() {
+        ns.push(ce_in.var_names[i]);
+        cs.push(ce_in.var_cnames[i]);
+        ts.push(ce_in.var_types[i]);
+        i = i + 1;
+    }
+    CEmit {
+        sb: ce_in.sb, tab: ce_in.tab, tmp_id: ce_in.tmp_id,
+        var_names: ns, var_cnames: cs, var_types: ts,
+        cur_ret: ce_in.cur_ret, cur_file: ce_in.cur_file, in_test: ce_in.in_test,
+    }
+}
+
+@intent("Find the most recent local variable index matching name, or -1")
+pub fn ec_find_var(ce: CEmit, name: Str) -> Int {
+    let mut i = ce.var_names.len() - 1;
+    while i >= 1 {
+        if ce.var_names[i] == name { return i; };
+        i = i - 1;
+    }
+    0 - 1
+}
+
+@intent("Look up a function return type in SymTab")
+pub fn ec_lookup_fn_ret(tab: SymTab, name: Str) -> BmType {
+    let mut i = 1;
+    while i < tab.fns.len() {
+        if tab.fns[i].name == name { return tab.fns[i].ret_ty; };
+        i = i + 1;
+    }
+    BmType::TyNamed("Int")
+}
+
+@intent("Look up a struct field type in SymTab")
+pub fn ec_lookup_field_ty(tab: SymTab, sname: Str, fname: Str) -> BmType {
+    let mut i = 1;
+    while i < tab.structs.len() {
+        let st = tab.structs[i];
+        if st.name == sname {
+            let mut fi = 1;
+            while fi < st.fields.len() {
+                if st.fields[fi].name == fname { return st.fields[fi].ty; };
+                fi = fi + 1;
+            }
+        }
+        i = i + 1;
+    }
+    BmType::TyNamed("Int")
+}
+
+@intent("Look up whether a struct has a where refinement clause")
+pub fn ec_struct_has_where(tab: SymTab, sname: Str) -> Bool {
+    let mut i = 1;
+    while i < tab.structs.len() {
+        if tab.structs[i].name == sname { return tab.structs[i].has_where; };
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Check whether an enum variant field index is directly recursive (ARC-boxed)")
+pub fn ec_variant_field_boxed(tab: SymTab, ename: Str, vname: Str, fidx: Int) -> Bool {
+    let mut i = 1;
+    while i < tab.enums.len() {
+        let en = tab.enums[i];
+        if en.name == ename {
+            let mut vi = 1;
+            while vi < en.variants.len() {
+                let v = en.variants[vi];
+                if v.name == vname && fidx + 1 < v.fields.len() {
+                    return match v.fields[fidx + 1] { BmType::TyNamed(n) => n == ename, _ => false };
+                }
+                vi = vi + 1;
+            }
+        }
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Look up the BmType of a specific enum variant field")
+pub fn ec_variant_field_ty(tab: SymTab, ename: Str, vname: Str, fidx: Int) -> BmType {
+    let mut i = 1;
+    while i < tab.enums.len() {
+        let en = tab.enums[i];
+        if en.name == ename {
+            let mut vi = 1;
+            while vi < en.variants.len() {
+                let v = en.variants[vi];
+                if v.name == vname && fidx + 1 < v.fields.len() { return v.fields[fidx + 1]; };
+                vi = vi + 1;
+            }
+        }
+        i = i + 1;
+    }
+    BmType::TyNamed("Int")
+}
+
+@intent("Format checked i64 binary operator C expression or empty string if comparison")
+pub fn ec_checked_i64_op(op: BmBinOp, l: Str, r: Str) -> Str {
+    match op {
+        BmBinOp::Add => "bm_checked_add_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
+        BmBinOp::Sub => "bm_checked_sub_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
+        BmBinOp::Mul => "bm_checked_mul_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
+        BmBinOp::Div => "bm_checked_div_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
+        BmBinOp::Mod => "bm_checked_mod_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
+        _ => "",
+    }
+}
+
+@intent("Return true if BmType represents Str")
+pub fn ec_is_str(ty: BmType) -> Bool {
+    match ty { BmType::TyNamed(n) => n == "Str", _ => false }
+}
+
+@intent("Return true if BmType represents an enum in SymTab")
+pub fn ec_is_enum_ty(tab: SymTab, ty: BmType) -> Bool {
+    match ty { BmType::TyNamed(n) => ec_is_enum_name(tab, n), _ => false }
+}
+
+@intent("Return true if BmType represents Float")
+pub fn ec_is_float(ty: BmType) -> Bool {
+    match ty { BmType::TyNamed(n) => n == "Float" || n == "f64", _ => false }
+}
+
+@intent("Return true if BmType represents Unit")
+pub fn ec_is_unit(ty: BmType) -> Bool {
+    match ty { BmType::TyUnit => true, BmType::TyNamed(n) => n == "Unit", _ => false }
+}
+
+@intent("Return true if a match pattern condition matches Str/Int/Bool/Char/variant")
+pub fn ec_pat_cond(pat: BmPat, scr_name: Str) -> Str {
+    if pat.kind == "str" { return "bm_str_eq(" + scr_name + ", " + ec_bm_str(pat.name) + ")"; };
+    if pat.kind == "int" { return "(" + scr_name + " == " + pat.name + "LL)"; };
+    if pat.kind == "bool" { return "(" + scr_name + " == " + pat.name + ")"; };
+    if pat.kind == "char" { return "(" + scr_name + " == " + ec_c_str(pat.name) + "[0])"; };
+    if pat.kind == "builtin_var" {
+        if pat.var_name == "Ok" { return scr_name + ".is_ok"; };
+        if pat.var_name == "Err" { return "!" + scr_name + ".is_ok"; };
+        if pat.var_name == "Some" { return scr_name + ".is_some"; };
+        if pat.var_name == "None" { return "!" + scr_name + ".is_some"; };
+    }
+    if pat.kind == "variant" {
+        return "(" + scr_name + ".tag == " + ec_mangle(pat.name) + "_TAG_" + ec_mangle(pat.var_name) + ")";
+    };
+    "true"
+}
+
+test "emit_c_ctx manages temps scopes and type predicates" {
+    let tab = ec_build_symtab([ast_empty_module("", "")]);
+    let ce = CEmit {
+        sb: StrBuf.new(), tab: tab, tmp_id: 0,
+        var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
+        cur_ret: BmType::TyNamed("Int"), cur_file: "t.bm", in_test: false,
+    };
+    let t = ec_fresh_tmp(ce, "x");
+    assert_eq(t.name, "__bm_x_1");
+    let ce2 = ec_bind_var(t.ce, "a", "_a", BmType::TyNamed("Str"));
+    assert_eq(ec_find_var(ce2, "a"), 1);
+    let ce3 = ec_restore_scope(ce2, 1);
+    assert_eq(ec_find_var(ce3, "a"), 0 - 1);
+    assert(ec_is_str(BmType::TyNamed("Str")), "is_str");
+    assert(ec_is_float(BmType::TyNamed("Float")), "is_float");
+    assert(ec_is_unit(BmType::TyUnit), "is_unit");
+    assert(ec_checked_i64_op(BmBinOp::Add, "1", "2").contains("bm_checked_add_i64"), "checked add");
+    let empty_binds: List<Str> = [""];
+    assert(ec_pat_cond(BmPat { kind: "int", name: "7", var_name: "", binds: empty_binds }, "s").contains("7LL"), "pat cond");
+}

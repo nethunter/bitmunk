@@ -1,0 +1,221 @@
+module bitmunkc::sema uses {}
+
+import ast
+import parser_items
+
+@desc("Structured compiler diagnostic serialized deterministically to JSON")
+pub struct Diag {
+    pub severity: Str,
+    pub code: Str,
+    pub message: Str,
+    pub file: Str,
+    pub line: Int,
+    pub col: Int,
+}
+
+@desc("Aggregated semantic verification result")
+pub struct SemaResult {
+    pub ok: Bool,
+    pub uses_ai: Bool,
+    pub diags: List<Diag>,
+}
+
+@desc("Flags indicating AI usage and forbidden stub calls in an expression")
+struct ExprFlags {
+    ai: Bool,
+    stub: Bool,
+}
+
+@desc("Result of checking a single function body")
+struct SemaFnRes {
+    ai: Bool,
+    diags: List<Diag>,
+}
+
+@intent("Create a sentinel Diag for typed list initialization")
+pub fn sema_seed_diag() -> Diag {
+    Diag { severity: "", code: "", message: "", file: "", line: 0, col: 0 }
+}
+
+@intent("Construct an error diagnostic record")
+pub fn sema_err(code: Str, msg: Str, file: Str, line: Int, col: Int) -> Diag {
+    Diag { severity: "error", code: code, message: msg, file: file, line: line, col: col }
+}
+
+@intent("Check whether a capability list contains the given capability")
+fn sema_has_cap(caps: List<Str>, cap: Str) -> Bool {
+    let mut i = 1;
+    let n = caps.len();
+    while i < n {
+        if caps[i] == cap {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Detect whether an expression calls AI primitives or forbidden stubs")
+fn sema_expr_flags(e: BmExpr) -> ExprFlags {
+    match e {
+        BmExpr::EDecide(_, _, _) => ExprFlags { ai: true, stub: false },
+        BmExpr::EAnswer(_, _, _) => ExprFlags { ai: true, stub: false },
+        BmExpr::ECall(name, _) => ExprFlags { ai: false, stub: name == "todo" || name == "unimplemented" },
+        BmExpr::EUnary(_, inner) => sema_expr_flags(inner),
+        BmExpr::ETry(inner) => sema_expr_flags(inner),
+        BmExpr::EBinary(_, l, r) => sema_merge_flags(sema_expr_flags(l), sema_expr_flags(r)),
+        _ => ExprFlags { ai: false, stub: false },
+    }
+}
+
+@intent("Combine two ExprFlags records with logical OR")
+fn sema_merge_flags(a: ExprFlags, b: ExprFlags) -> ExprFlags {
+    ExprFlags { ai: a.ai || b.ai, stub: a.stub || b.stub }
+}
+
+@intent("Check a single function declaration for budget limits, stubs, and AI usage")
+fn sema_check_fn(f: BmFnDecl, file: Str, max_fn_lines: Int, diags_in: List<Diag>) -> SemaFnRes {
+    let mut diags = diags_in;
+    let mut uses_ai = false;
+    let span_lines = f.end_line - f.start_line + 1;
+    if f.end_line >= f.start_line && span_lines > max_fn_lines {
+        diags.push(sema_err("E_BUDGET_EXCEEDED", "function " + f.name + " exceeds max_fn_lines", file, f.start_line, 1));
+    }
+    if f.body.len() <= 1 {
+        diags.push(sema_err("E_STUB_FORBIDDEN", "function " + f.name + " has empty body", file, f.start_line, 1));
+        return SemaFnRes { ai: false, diags: diags };
+    }
+    let mut si = 1;
+    let sn = f.body.len();
+    let mut ast_nodes = 0;
+    while si < sn {
+        let st = f.body[si];
+        let fl = match st {
+            BmStmt::SLet(_, _, _, _, v) => { ast_nodes = ast_nodes + ast_expr_size(v); sema_expr_flags(v) },
+            BmStmt::SAssign(_, v) => { ast_nodes = ast_nodes + ast_expr_size(v); sema_expr_flags(v) },
+            BmStmt::SReturn(has_v, v) => match has_v { true => sema_expr_flags(v), false => ExprFlags { ai: false, stub: false } },
+            BmStmt::SExpr(ex, _) => { ast_nodes = ast_nodes + ast_expr_size(ex); sema_expr_flags(ex) },
+            BmStmt::SWhile(c, _) => sema_expr_flags(c),
+            BmStmt::SFor(_, it, _) => sema_expr_flags(it),
+            BmStmt::SDefer(_) => ExprFlags { ai: false, stub: false },
+            BmStmt::SBreak => ExprFlags { ai: false, stub: false },
+            BmStmt::SContinue => ExprFlags { ai: false, stub: false },
+        };
+        if fl.ai {
+            uses_ai = true;
+        }
+        if fl.stub {
+            diags.push(sema_err("E_STUB_FORBIDDEN", "stub call forbidden in " + f.name, file, f.start_line, 1));
+        }
+        si = si + 1;
+    }
+    if ast_nodes > 5000 {
+        diags.push(sema_err("E_BUDGET_EXCEEDED", "function " + f.name + " exceeds AST node budget", file, f.start_line, 1));
+    }
+    SemaFnRes { ai: uses_ai, diags: diags }
+}
+
+@intent("Check a single test block for empty or tautological body")
+fn sema_check_test(td: BmTestDecl, file: Str, diags_in: List<Diag>) -> List<Diag> {
+    let mut diags = diags_in;
+    if td.body.len() <= 1 {
+        diags.push(sema_err("E_TAUTOLOGICAL_TEST", "test " + td.name + " has empty body", file, td.line, 1));
+    }
+    diags
+}
+
+@intent("Run budget, stub, AI capability, and test checks across all loaded modules")
+pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_lines: Int) -> SemaResult {
+    let mut diags: List<Diag> = [sema_seed_diag()];
+    let mut uses_ai = false;
+    let mut mi = 1;
+    let mn = mods.len();
+    while mi < mn {
+        let m = mods[mi];
+        if m.line_count > max_file_lines {
+            diags.push(sema_err("E_BUDGET_EXCEEDED", "file " + m.file + " exceeds max_file_lines", m.file, 1, 1));
+        }
+        let mut fi = 1;
+        let fn_cnt = m.fns.len();
+        while fi < fn_cnt {
+            let fr = sema_check_fn(m.fns[fi], m.file, max_fn_lines, diags);
+            diags = fr.diags;
+            if fr.ai {
+                uses_ai = true;
+                if !sema_has_cap(m.uses_caps, "ai.decide") && !sema_has_cap(m.uses_caps, "ai.answer") {
+                    diags.push(sema_err("E_MISSING_CAPABILITY", "AI expression requires ai.decide or ai.answer", m.file, m.fns[fi].start_line, 1));
+                };
+            }
+            fi = fi + 1;
+        }
+        let mut ti = 1;
+        let tn = m.tests.len();
+        while ti < tn {
+            diags = sema_check_test(m.tests[ti], m.file, diags);
+            ti = ti + 1;
+        }
+        mi = mi + 1;
+    }
+    let ok = diags.len() == 1;
+    SemaResult { ok: ok, uses_ai: uses_ai, diags: diags }
+}
+
+@intent("Escape a string for valid JSON output")
+pub fn sema_json_escape(s: Str) -> Str {
+    let sb = StrBuf.new();
+    let mut i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        let mapped = match ch {
+            "\"" => "\\\"",
+            "\\" => "\\\\",
+            "\n" => "\\n",
+            "\r" => "\\r",
+            "\t" => "\\t",
+            _ => ch,
+        };
+        sb.push(mapped);
+        i = i + 1;
+    }
+    sb.finish()
+}
+
+@intent("Serialize a diagnostic list deterministically as a JSON array")
+pub fn sema_diags_to_json(diags: List<Diag>) -> Str {
+    let sb = StrBuf.new();
+    sb.push("[");
+    let mut i = 1;
+    let n = diags.len();
+    while i < n {
+        if i > 1 {
+            sb.push(",");
+        }
+        let d = diags[i];
+        sb.push("{\"severity\":\"" + sema_json_escape(d.severity));
+        sb.push("\",\"code\":\"" + sema_json_escape(d.code));
+        sb.push("\",\"message\":\"" + sema_json_escape(d.message));
+        sb.push("\",\"file\":\"" + sema_json_escape(d.file));
+        sb.push("\",\"line\":" + Str.from_int(d.line));
+        sb.push(",\"col\":" + Str.from_int(d.col) + "}");
+        i = i + 1;
+    }
+    sb.push("]");
+    sb.finish()
+}
+
+test "sema catches empty stubs and formats JSON diagnostics" {
+    let good = parse_source("module ok uses {}\npub fn f(x: Int) -> Int { x + 1 }\ntest \"t\" { assert_eq(f(1), 2); }", "ok.bm");
+    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    mods.push(good.mod_val);
+    let r_ok = sema_check_modules(mods, 500, 100);
+    assert(r_ok.ok, "valid module passes sema");
+    assert(!r_ok.uses_ai, "pure module does not use AI");
+    let bad = parse_source("module bad uses {}\npub fn g() -> Int { }", "bad.bm");
+    let mut bmods: List<BmModule> = [ast_empty_module("", "")];
+    bmods.push(bad.mod_val);
+    let r_bad = sema_check_modules(bmods, 500, 100);
+    assert(!r_bad.ok, "empty function rejected");
+    let js = sema_diags_to_json(r_bad.diags);
+    assert(js.contains("E_STUB_FORBIDDEN"), "diagnostic JSON includes stub error");
+}

@@ -1,0 +1,62 @@
+module main uses { io, crypto }
+import bm_web_kit::security;
+import orders;
+
+@intent("Build sample request payloads including an XSS attempt for verification")
+fn sample_payloads() -> List<Str> {
+    return [
+        "{\"order_id\":\"ord-101\",\"customer_name\":\"Alice <script>alert(1)</script>\",\"customer_email\":\"alice@example.com\",\"unit_price\":\"19.99\",\"quantity\":1}",
+        "{\"order_id\":\"ord-102\",\"customer_name\":\"Bob\",\"customer_email\":\"bob@example.com\",\"unit_price\":\"10.00\",\"quantity\":2}",
+    ];
+}
+
+@intent("Run the web primitives PoC with redacted config and concurrent par_map batch")
+pub fn main() -> Int {
+    let api_key: Secret<Str> = Secret.new("sk-live-do-not-log-12345");
+    println(redact_secret(api_key));
+
+    let payloads = sample_payloads();
+    let results = handle_batch(payloads, api_key, "");
+    let n = results.len();
+    let mut i = 0;
+    while i < n {
+        println(results[i]);
+        i = i + 1;
+    }
+    return 0;
+}
+
+test "exact decimal billing avoids floating point drift" {
+    let total = compute_total(19.99d, 1);
+    assert(total == 21.5892d);
+    let two = compute_total(10.00d, 2);
+    assert(two == 21.6000d);
+}
+
+test "process_order escapes XSS, redacts secrets, and accepts DI fake signature" {
+    let key: Secret<Str> = Secret.new("test-only-secret");
+    assert_eq(redact_secret(key), "[REDACTED]");
+    let raw: Untrusted<Str> = Untrusted.new("{\"order_id\":\"ord-9\",\"customer_name\":\"<img src=x onerror=alert(1)>\",\"customer_email\":\"eve@example.com\",\"unit_price\":\"10.00\",\"quantity\":1}");
+    let res = process_order(raw, key, "mock-sig-di");
+    match res {
+        Ok(receipt) => {
+            assert_eq(receipt.order_id, "ord-9");
+            assert_eq(receipt.signature, "mock-sig-di");
+            assert(receipt.rendered_html.contains("&lt;img"));
+            assert(!receipt.rendered_html.contains("<img"));
+        },
+        Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}
+
+test "handle_batch executes concurrently via par_map" {
+    let key: Secret<Str> = Secret.new("batch-secret");
+    let payloads = sample_payloads();
+    let out = handle_batch(payloads, key, "stub-sig");
+    assert_eq(out.len(), 2);
+    assert(out[0].contains("&lt;script&gt;"));
+    assert(out[1].contains("Bob"));
+}

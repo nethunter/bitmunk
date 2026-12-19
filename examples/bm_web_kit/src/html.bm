@@ -1,0 +1,59 @@
+module html
+
+@intent("Escape HTML metacharacters to prevent reflected and stored XSS")
+pub fn escape_html(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    let n = raw.len();
+    let mut i = 0;
+    while i < n {
+        let ch = raw.slice(i, i + 1);
+        if ch == "&" {
+            sb.push("&amp;");
+        } else if ch == "<" {
+            sb.push("&lt;");
+        } else if ch == ">" {
+            sb.push("&gt;");
+        } else if ch == "\"" {
+            sb.push("&quot;");
+        } else if ch == "'" {
+            sb.push("&#x27;");
+        } else {
+            sb.push(ch);
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render a tagged HTML greeting fragment using escaped user text")
+pub fn greeting_template(name: Str) -> Interp {
+    let safe_name = escape_html(name);
+    return html"<h1>Hello {safe_name}</h1>";
+}
+
+@intent("Render a full escaped order receipt card as HTML")
+pub fn order_card_html(order_id: Str, customer_name: Str, total_label: Str) -> Str {
+    let safe_id = escape_html(order_id);
+    let safe_name = escape_html(customer_name);
+    let safe_total = escape_html(total_label);
+    let sb = StrBuf.new();
+    sb.push("<section class=\"order\"><h2>Order ");
+    sb.push(safe_id);
+    sb.push("</h2><p>");
+    sb.push(safe_name);
+    sb.push(": ");
+    sb.push(safe_total);
+    sb.push("</p></section>");
+    return sb.finish();
+}
+
+test "escape_html neutralizes XSS payloads" {
+    let escaped = escape_html("<script>alert('x')</script>");
+    assert(!escaped.contains("<script>"));
+    assert(escaped.contains("&lt;script&gt;"));
+    assert(escaped.contains("&#x27;"));
+    let card = order_card_html("42", "<b>Eve</b>", "19.99");
+    assert(card.contains("&lt;b&gt;Eve&lt;/b&gt;"));
+    let tpl = greeting_template("<img src=x>");
+    let _tref = tpl;
+}

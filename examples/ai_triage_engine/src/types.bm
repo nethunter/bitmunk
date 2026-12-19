@@ -1,0 +1,58 @@
+module types
+
+@desc("Non-empty customer email address containing an at-sign")
+pub type Email = Str where self != "" && self.contains("@")
+
+@desc("Support routing queue for incoming customer tickets")
+pub enum Queue {
+    @desc("Billing inquiries, invoices, duplicate charges, and refunds")
+    Billing,
+    @desc("Technical bugs, outages, API errors, and troubleshooting")
+    Technical,
+    @desc("General account questions, feedback, or uncategorized requests")
+    Other,
+}
+
+@intent("Validated inbound support ticket with non-negative monetary impact")
+pub struct Ticket {
+    @desc("Unique ticket identifier")
+    pub id: Uuid,
+    @desc("Verified customer contact email")
+    pub customer_email: Email,
+    @desc("Monetary amount referenced by the ticket")
+    pub amount: Decimal,
+    @desc("Short ticket subject line")
+    pub subject: Str,
+    @desc("Full ticket description")
+    pub body: Str,
+} where self.amount >= 0.00d && self.subject != "" && self.body != ""
+
+@intent("Structured customer-facing reply produced by answer<DraftReply>")
+pub struct DraftReply {
+    @desc("Concise email subject line for the reply")
+    pub subject: Str,
+    @desc("Helpful, polite customer response body")
+    pub body: Str,
+} where self.subject != "" && self.body != ""
+
+@intent("Final triage decision including escalation status and optional draft reply")
+pub struct TriageOutcome {
+    pub ticket_id: Uuid,
+    pub queue: Queue,
+    pub urgency: Int,
+    pub is_urgent: Bool,
+    pub confidence: Float,
+    pub escalated: Bool,
+    pub review_reason: Str,
+    pub reply_subject: Str,
+    pub reply_body: Str,
+}
+
+@intent("Convert a Queue variant to a canonical display label")
+pub fn queue_label(q: Queue) -> Str {
+    return match q {
+        Queue::Billing => "billing",
+        Queue::Technical => "technical",
+        Queue::Other => "other",
+    };
+}

@@ -1,0 +1,497 @@
+module bitmunkc::emit_c_types uses {}
+
+import ast
+import parser_items
+
+@desc("Type/symbol lookup table built from all loaded modules before C11 emission")
+pub struct SymTab {
+    pub structs: List<BmStructDecl>,
+    pub enums: List<BmEnumDecl>,
+    pub fns: List<BmFnDecl>,
+    pub tests: List<BmTestDecl>,
+    pub wrap_keys: List<Str>,
+    pub wrap_kinds: List<Str>,
+    pub wrap_a: List<BmType>,
+    pub wrap_b: List<BmType>,
+}
+
+@intent("Check whether a Str list already contains target starting at index 1")
+pub fn ec_str_list_has(xs: List<Str>, target: Str) -> Bool {
+    let mut i = 1;
+    let n = xs.len();
+    while i < n {
+        if xs[i] == target {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Escape a string as a valid C11 double-quoted string literal")
+pub fn ec_c_str(s: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("\"");
+    let mut i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        let mapped = match ch {
+            "\\" => "\\\\",
+            "\"" => "\\\"",
+            "\n" => "\\n",
+            "\r" => "\\r",
+            "\t" => "\\t",
+            _ => ch,
+        };
+        sb.push(mapped);
+        i = i + 1;
+    }
+    sb.push("\"");
+    sb.finish()
+}
+
+@intent("Emit a C11 BmStr literal expression")
+pub fn ec_bm_str(s: Str) -> Str {
+    "bm_str_lit(" + ec_c_str(s) + ")"
+}
+
+@intent("Mangle a Bitmunk identifier or name to a C-safe identifier")
+pub fn ec_mangle(s: Str) -> Str {
+    let sb = StrBuf.new();
+    let mut i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        if ch == ":" || ch == "." || ch == "-" || ch == "<" || ch == ">" || ch == "," || ch == " " {
+            sb.push("_");
+        } else {
+            sb.push(ch);
+        }
+        i = i + 1;
+    }
+    sb.finish()
+}
+
+@intent("Map a BmType to its C11 ABI type name")
+pub fn ec_c_type(ty: BmType) -> Str {
+    match ty {
+        BmType::TyNamed(n) => match n {
+            "Int" => "int64_t", "i64" => "int64_t",
+            "Float" => "double", "f64" => "double",
+            "Decimal" => "BmDecimal", "Bool" => "bool",
+            "Byte" => "uint8_t", "u8" => "uint8_t",
+            "Char" => "uint32_t", "Unit" => "BmUnit",
+            "Duration" => "BmDuration", "Instant" => "BmInstant",
+            "Uuid" => "BmUuid", "Str" => "BmStr",
+            "Bytes" => "BmBytes", "StrBuf" => "BmStrBuf*",
+            "Json" => "BmJson*", "Interp" => "BmInterp",
+            _ => ec_mangle(n),
+        },
+        BmType::TyList(_) => "BmList*",
+        BmType::TyMap(_, _) => "BmMap*",
+        BmType::TySet(_) => "BmSet*",
+        BmType::TyOption(_) => "BmOption_" + ast_type_key(ty),
+        BmType::TyResult(_, _) => "BmResult_" + ast_type_key(ty),
+        BmType::TyScore(_, _) => "int64_t",
+        BmType::TyDecision(_) => "BmDecision_" + ast_type_key(ty),
+        BmType::TyStrBuf => "BmStrBuf*",
+        BmType::TyUnit => "BmUnit",
+    }
+}
+
+@intent("Return the C11 zero initializer for a given BmType")
+pub fn ec_zero_val(ty: BmType) -> Str {
+    match ty {
+        BmType::TyNamed(n) => match n {
+            "Int" => "0", "i64" => "0", "Byte" => "0", "u8" => "0",
+            "Char" => "0", "Unit" => "0", "Float" => "0.0", "f64" => "0.0",
+            "Bool" => "false", "StrBuf" => "NULL", "Json" => "NULL",
+            _ => "((" + ec_c_type(ty) + "){0})",
+        },
+        BmType::TyList(_) => "NULL",
+        BmType::TyMap(_, _) => "NULL",
+        BmType::TySet(_) => "NULL",
+        BmType::TyStrBuf => "NULL",
+        BmType::TyUnit => "0",
+        BmType::TyScore(_, _) => "0",
+        _ => "((" + ec_c_type(ty) + "){0})",
+    }
+}
+
+@intent("Register an Option or Result wrapper type in SymTab if not already present")
+pub fn ec_reg_wrapper(tab_in: SymTab, ty: BmType) -> SymTab {
+    let mut tab = tab_in;
+    let key = ast_type_key(ty);
+    if ec_str_list_has(tab.wrap_keys, key) {
+        return tab;
+    }
+    match ty {
+        BmType::TyOption(inner) => {
+            tab = ec_reg_wrapper(tab, inner);
+            tab.wrap_keys.push(key);
+            tab.wrap_kinds.push("opt");
+            tab.wrap_a.push(inner);
+            tab.wrap_b.push(BmType::TyUnit);
+        },
+        BmType::TyResult(ok_ty, err_ty) => {
+            tab = ec_reg_wrapper(tab, ok_ty);
+            tab = ec_reg_wrapper(tab, err_ty);
+            tab.wrap_keys.push(key);
+            tab.wrap_kinds.push("res");
+            tab.wrap_a.push(ok_ty);
+            tab.wrap_b.push(err_ty);
+        },
+        BmType::TyList(inner) => {
+            tab = ec_reg_wrapper(tab, inner);
+        },
+        _ => {},
+    }
+    tab
+}
+
+@intent("Build a deterministic SymTab from all loaded modules")
+pub fn ec_build_symtab(mods: List<BmModule>) -> SymTab {
+    let mut tab = SymTab {
+        structs: [ast_seed_struct()],
+        enums: [ast_seed_enum()],
+        fns: [ast_seed_fn()],
+        tests: [ast_seed_test()],
+        wrap_keys: [""], wrap_kinds: [""],
+        wrap_a: [BmType::TyUnit], wrap_b: [BmType::TyUnit],
+    };
+    tab = ec_reg_wrapper(tab, BmType::TyResult(BmType::TyNamed("Str"), BmType::TyNamed("Str")));
+    tab = ec_reg_wrapper(tab, BmType::TyResult(BmType::TyUnit, BmType::TyNamed("Str")));
+    tab = ec_reg_wrapper(tab, BmType::TyOption(BmType::TyNamed("Str")));
+    let mut mi = 1;
+    let mn = mods.len();
+    while mi < mn {
+        let m = mods[mi];
+        let mut si = 1;
+        while si < m.structs.len() {
+            let st = m.structs[si];
+            tab.structs.push(st);
+            let mut fi = 1;
+            while fi < st.fields.len() {
+                tab = ec_reg_wrapper(tab, st.fields[fi].ty);
+                fi = fi + 1;
+            }
+            si = si + 1;
+        }
+        let mut ei = 1;
+        while ei < m.enums.len() {
+            tab.enums.push(m.enums[ei]);
+            ei = ei + 1;
+        }
+        let mut fi = 1;
+        while fi < m.fns.len() {
+            let fd = m.fns[fi];
+            tab.fns.push(fd);
+            tab = ec_reg_wrapper(tab, fd.ret_ty);
+            let mut pi = 1;
+            while pi < fd.params.len() {
+                tab = ec_reg_wrapper(tab, fd.params[pi].ty);
+                pi = pi + 1;
+            }
+            fi = fi + 1;
+        }
+        let mut ti = 1;
+        while ti < m.tests.len() {
+            tab.tests.push(m.tests[ti]);
+            ti = ti + 1;
+        }
+        mi = mi + 1;
+    }
+    tab
+}
+
+@intent("Check whether a BmType directly references the named enum (triggers ARC boxing)")
+fn ec_is_rec_field(ty: BmType, enum_name: Str) -> Bool {
+    match ty {
+        BmType::TyNamed(n) => n == enum_name,
+        _ => false,
+    }
+}
+
+@intent("Check whether a named type is a known enum in SymTab")
+pub fn ec_is_enum_name(tab: SymTab, name: Str) -> Bool {
+    let mut i = 1;
+    let n = tab.enums.len();
+    while i < n {
+        if tab.enums[i].name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Check whether a named type is a known struct in SymTab")
+pub fn ec_is_struct_name(tab: SymTab, name: Str) -> Bool {
+    let mut i = 1;
+    let n = tab.structs.len();
+    while i < n {
+        if tab.structs[i].name == name {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+@intent("Emit C11 headers and runtime preamble helpers")
+pub fn ec_emit_preamble(sb: StrBuf, uses_ai: Bool, is_test: Bool) {
+    sb.push("/* Generated by bitmunkc (self-hosted strict C11) */\n");
+    sb.push("#include \"bitmunk_rt.h\"\n");
+    if uses_ai {
+        sb.push("#include \"bitmunk_ai.h\"\n");
+        sb.push("extern void bm_ai_set_compiled_profile(BmStr profile);\n");
+    }
+    sb.push("#include <stdio.h>\n#include <inttypes.h>\n#include <math.h>\n");
+    if is_test {
+        sb.push("#include <setjmp.h>\n");
+    }
+    sb.push("\ntypedef uint8_t BmUnit;\nstatic const BmUnit BM_UNIT = 0;\n");
+    sb.push("static inline bool __bm_str_neq(BmStr a, BmStr b) { return !bm_str_eq(a, b); }\n");
+    sb.push("static inline BmDecimal __bm_dec_lit(const char* l) { BmDecimal d={{0}}; bm_dec_from_str(bm_str_lit(l),&d); return d; }\n");
+    sb.push("static inline BmDuration __bm_dur_ns(int64_t ns) { BmDuration d; d.nanos=ns; return d; }\n");
+    sb.push("static inline BmStr __bm_char_to_str(uint32_t c) { BmStrBuf* b=bm_strbuf_new(); bm_strbuf_push_char(b,c); BmStr s=bm_strbuf_finish(b); bm_strbuf_free(b); return s; }\n");
+    sb.push("static inline void __bm_cov_hit(uint64_t id, size_t max_c, _Atomic uint64_t* cnt) { if (id < max_c) atomic_fetch_add_explicit(&cnt[id], 1ULL, memory_order_relaxed); }\n\n");
+    if is_test {
+        sb.push("static jmp_buf __bm_test_jmp;\nstatic bool __bm_test_failed = false;\nstatic char __bm_test_fail_msg[1024];\n");
+        sb.push("static inline void __bm_test_assert(bool cond, const char* msg, const char* file, int32_t line) {\n");
+        sb.push("    if (!cond) { __bm_test_failed = true; snprintf(__bm_test_fail_msg, sizeof(__bm_test_fail_msg), \"%s (%s:%d)\", msg?msg:\"assert\", file?file:\"?\", line); longjmp(__bm_test_jmp, 1); }\n}\n\n");
+    }
+}
+
+@intent("Emit one C11 tagged-union enum with ARC drop, retain, release, and constructors")
+fn ec_emit_one_enum(sb: StrBuf, en: BmEnumDecl) {
+    let cname = ec_mangle(en.name);
+    let mut has_payload = false;
+    let mut vi = 1;
+    while vi < en.variants.len() {
+        if en.variants[vi].fields.len() > 1 {
+            has_payload = true;
+        }
+        vi = vi + 1;
+    }
+    sb.push("struct " + cname + " {\n    " + cname + "_Tag tag;\n");
+    if has_payload {
+        sb.push("    union {\n");
+        vi = 1;
+        while vi < en.variants.len() {
+            let v = en.variants[vi];
+            if v.fields.len() > 1 {
+                sb.push("        struct {\n");
+                let mut fi = 1;
+                while fi < v.fields.len() {
+                    let fty = v.fields[fi];
+                    let ct = ec_c_type(fty);
+                    let ptr = match ec_is_rec_field(fty, en.name) { true => "*", false => "" };
+                    sb.push("            " + ct + ptr + " f" + Str.from_int(fi - 1) + ";\n");
+                    fi = fi + 1;
+                }
+                sb.push("        } " + ec_mangle(v.name) + ";\n");
+            }
+            vi = vi + 1;
+        }
+        sb.push("    } data;\n");
+    }
+    sb.push("};\n");
+    sb.push("static void __bm_drop_" + cname + "(void* _raw) {\n    " + cname + "* _v = (" + cname + "*)_raw;\n    if (!_v) return;\n");
+    if has_payload {
+        sb.push("    switch (_v->tag) {\n");
+        vi = 1;
+        while vi < en.variants.len() {
+            let v = en.variants[vi];
+            let vn = ec_mangle(v.name);
+            let mut fi = 1;
+            let mut any = false;
+            while fi < v.fields.len() {
+                if ec_is_rec_field(v.fields[fi], en.name) { any = true; }
+                fi = fi + 1;
+            }
+            if any {
+                sb.push("    case " + cname + "_TAG_" + vn + ":\n");
+                fi = 1;
+                while fi < v.fields.len() {
+                    if ec_is_rec_field(v.fields[fi], en.name) {
+                        sb.push("        if (_v->data." + vn + ".f" + Str.from_int(fi - 1) + ") bm_arc_release(_v->data." + vn + ".f" + Str.from_int(fi - 1) + ");\n");
+                    }
+                    fi = fi + 1;
+                }
+                sb.push("        break;\n");
+            }
+            vi = vi + 1;
+        }
+        sb.push("    default: break;\n    }\n");
+    }
+    sb.push("}\n");
+    vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        let vn = ec_mangle(v.name);
+        sb.push("static inline " + cname + " __bm_mk_" + cname + "_" + vn + "(");
+        if v.fields.len() <= 1 {
+            sb.push("void");
+        } else {
+            let mut fi = 1;
+            while fi < v.fields.len() {
+                if fi > 1 { sb.push(", "); }
+                sb.push(ec_c_type(v.fields[fi]) + " _a" + Str.from_int(fi - 1));
+                fi = fi + 1;
+            }
+        }
+        sb.push(") {\n    " + cname + " _o = {0};\n    _o.tag = " + cname + "_TAG_" + vn + ";\n");
+        let mut fi = 1;
+        while fi < v.fields.len() {
+            let fty = v.fields[fi];
+            let fsuf = Str.from_int(fi - 1);
+            if ec_is_rec_field(fty, en.name) {
+                let ct = ec_c_type(fty);
+                sb.push("    " + ct + "* _b" + fsuf + " = (" + ct + "*)bm_arc_alloc(sizeof(" + ct + "), __bm_drop_" + cname + ");\n");
+                sb.push("    *_b" + fsuf + " = _a" + fsuf + ";\n");
+                sb.push("    _o.data." + vn + ".f" + fsuf + " = _b" + fsuf + ";\n");
+            } else {
+                sb.push("    _o.data." + vn + ".f" + fsuf + " = _a" + fsuf + ";\n");
+            }
+            fi = fi + 1;
+        }
+        sb.push("    return _o;\n}\n");
+        vi = vi + 1;
+    }
+    sb.push("\n");
+}
+
+@intent("Check whether all non-boxed field types of a struct or enum are already emitted")
+fn ec_ty_ready(ty: BmType, done: List<Str>, self_name: Str) -> Bool {
+    match ty {
+        BmType::TyNamed(n) => {
+            if n == self_name { return true; }
+            match n {
+                "Int" => true, "i64" => true, "Float" => true, "f64" => true,
+                "Decimal" => true, "Bool" => true, "Byte" => true, "u8" => true,
+                "Char" => true, "Unit" => true, "Duration" => true, "Instant" => true,
+                "Uuid" => true, "Str" => true, "Bytes" => true, "StrBuf" => true,
+                "Json" => true, "Interp" => true,
+                _ => ec_str_list_has(done, n),
+            }
+        },
+        _ => true,
+    }
+}
+
+@intent("Emit all forward typedefs, enum tags, structs, enums, wrappers, and liveness globals")
+pub fn ec_emit_all_types(sb: StrBuf, tab: SymTab) {
+    let mut i = 1;
+    while i < tab.structs.len() {
+        let cn = ec_mangle(tab.structs[i].name);
+        sb.push("typedef struct " + cn + " " + cn + ";\n");
+        i = i + 1;
+    }
+    i = 1;
+    while i < tab.enums.len() {
+        let cn = ec_mangle(tab.enums[i].name);
+        sb.push("typedef struct " + cn + " " + cn + ";\ntypedef enum " + cn + "_Tag { ");
+        let mut vi = 1;
+        while vi < tab.enums[i].variants.len() {
+            if vi > 1 { sb.push(", "); }
+            sb.push(cn + "_TAG_" + ec_mangle(tab.enums[i].variants[vi].name) + " = " + Str.from_int(vi - 1));
+            vi = vi + 1;
+        }
+        sb.push(" } " + cn + "_Tag;\n");
+        i = i + 1;
+    }
+    i = 1;
+    while i < tab.wrap_keys.len() {
+        let k = tab.wrap_keys[i];
+        let pfx = match tab.wrap_kinds[i] { "opt" => "BmOption_", _ => "BmResult_" };
+        sb.push("typedef struct " + pfx + k + " " + pfx + k + ";\n");
+        i = i + 1;
+    }
+    sb.push("\n");
+    let mut done: List<Str> = [""];
+    let total = tab.structs.len() + tab.enums.len();
+    let mut pass = 0;
+    while pass <= total {
+        i = 1;
+        while i < tab.enums.len() {
+            let en = tab.enums[i];
+            if !ec_str_list_has(done, en.name) {
+                let mut ok = true;
+                let mut vi = 1;
+                while vi < en.variants.len() {
+                    let mut fi = 1;
+                    while fi < en.variants[vi].fields.len() {
+                        if !ec_ty_ready(en.variants[vi].fields[fi], done, en.name) { ok = false; }
+                        fi = fi + 1;
+                    }
+                    vi = vi + 1;
+                }
+                if ok { ec_emit_one_enum(sb, en); done.push(en.name); }
+            }
+            i = i + 1;
+        }
+        i = 1;
+        while i < tab.structs.len() {
+            let st = tab.structs[i];
+            if !ec_str_list_has(done, st.name) {
+                let mut ok = true;
+                let mut fi = 1;
+                while fi < st.fields.len() {
+                    if !ec_ty_ready(st.fields[fi].ty, done, "") { ok = false; }
+                    fi = fi + 1;
+                }
+                if ok {
+                    let cn = ec_mangle(st.name);
+                    sb.push("struct " + cn + " {\n");
+                    let mut fi = 1;
+                    while fi < st.fields.len() {
+                        sb.push("    " + ec_c_type(st.fields[fi].ty) + " " + ec_mangle(st.fields[fi].name) + ";\n");
+                        fi = fi + 1;
+                    }
+                    sb.push("};\n\n");
+                    done.push(st.name);
+                }
+            }
+            i = i + 1;
+        }
+        pass = pass + 1;
+    }
+    i = 1;
+    while i < tab.wrap_keys.len() {
+        let k = tab.wrap_keys[i];
+        let ta = ec_c_type(tab.wrap_a[i]);
+        let tb = ec_c_type(tab.wrap_b[i]);
+        if tab.wrap_kinds[i] == "opt" {
+            sb.push("struct BmOption_" + k + " { bool is_some; " + ta + " value; };\n");
+            sb.push("static inline BmOption_" + k + " __bm_some_" + k + "(" + ta + " _v) { BmOption_" + k + " _o={true,_v}; return _o; }\n");
+            sb.push("static inline BmOption_" + k + " __bm_none_" + k + "(void) { BmOption_" + k + " _o={0}; return _o; }\n");
+        } else {
+            sb.push("struct BmResult_" + k + " { bool is_ok; union { " + ta + " ok; " + tb + " err; } data; };\n");
+            sb.push("static inline BmResult_" + k + " __bm_ok_" + k + "(" + ta + " _v) { BmResult_" + k + " _r={0}; _r.is_ok=true; _r.data.ok=_v; return _r; }\n");
+            sb.push("static inline BmResult_" + k + " __bm_err_" + k + "(" + tb + " _e) { BmResult_" + k + " _r={0}; _r.is_ok=false; _r.data.err=_e; return _r; }\n");
+        }
+        i = i + 1;
+    }
+    sb.push("\nstatic _Atomic uint64_t __bm_cov_counters[" + Str.from_int(tab.fns.len() + 1) + "];\n\n");
+}
+
+test "emit_c_types emits recursive enum ARC helpers and strict C11 types" {
+    let res = parse_source("module t uses {}\nenum Expr { Num(Int), Add(Expr, Expr) }\nstruct Boxed { v: Int }\npub fn f(x: Int) -> Result<Int, Str> { Ok(x) }", "t.bm");
+    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    mods.push(res.mod_val);
+    let tab = ec_build_symtab(mods);
+    let sb = StrBuf.new();
+    ec_emit_preamble(sb, false, false);
+    ec_emit_all_types(sb, tab);
+    let c = sb.finish();
+    assert(c.contains("bm_arc_alloc"), "recursive enum emits ARC box");
+    assert(c.contains("__bm_drop_Expr"), "recursive enum emits drop helper");
+    assert(c.contains("BmResult_Result_Int_Str"), "wrapper struct emitted");
+    assert(!c.contains("bitmunk_ai.h"), "pure program does not include AI header");
+    assert_eq(ec_bm_str("hi"), "bm_str_lit(\"hi\")");
+    assert_eq(ec_zero_val(BmType::TyNamed("Bool")), "false");
+    assert(ec_is_enum_name(tab, "Expr"), "enum found");
+    assert(ec_is_struct_name(tab, "Boxed"), "struct found");
+}

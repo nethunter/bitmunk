@@ -1,0 +1,309 @@
+module bitmunkc::parser_core uses {}
+
+import token
+import ast
+
+@desc("Immutable-style parser state passed explicitly between parse functions")
+pub struct Parser {
+    pub tokens: List<Token>,
+    pub pos: Int,
+    pub count: Int,
+    pub ok: Bool,
+    pub err_code: Str,
+    pub err_msg: Str,
+    pub err_line: Int,
+    pub err_col: Int,
+}
+
+@desc("Parser paired with a parsed identifier or string")
+pub struct PStrRes {
+    pub p: Parser,
+    pub val: Str,
+}
+
+@desc("Parser paired with a parsed type")
+pub struct PTypeRes {
+    pub p: Parser,
+    pub ty: BmType,
+}
+
+@desc("Parser paired with a parsed expression")
+pub struct PExprRes {
+    pub p: Parser,
+    pub expr: BmExpr,
+}
+
+@desc("Parser paired with a parsed statement list")
+pub struct PStmtsRes {
+    pub p: Parser,
+    pub stmts: List<BmStmt>,
+}
+
+@intent("Create a new parser starting at index 1 past the sentinel EOF token")
+pub fn p_new(tokens: List<Token>) -> Parser {
+    Parser {
+        tokens: tokens, pos: 1, count: tokens.len(),
+        ok: true, err_code: "", err_msg: "", err_line: 0, err_col: 0,
+    }
+}
+
+@intent("Peek the current token or EOF if past end")
+pub fn p_peek(p: Parser) -> Token {
+    if p.pos >= p.count {
+        return tok_eof(0, 0);
+    }
+    p.tokens[p.pos]
+}
+
+@intent("Peek a token at relative offset from current position")
+pub fn p_peek_at(p: Parser, off: Int) -> Token {
+    let idx = p.pos + off;
+    if idx < 1 || idx >= p.count {
+        return tok_eof(0, 0);
+    }
+    p.tokens[idx]
+}
+
+@intent("Return true if parser has reached EOF or recorded an error")
+pub fn p_done(p: Parser) -> Bool {
+    !p.ok || p_peek(p).kind == TokKind::Eof
+}
+
+@intent("Record a parse error if no earlier error is stored")
+pub fn p_fail(p: Parser, msg: Str) -> Parser {
+    if !p.ok {
+        return p;
+    }
+    let t = p_peek(p);
+    Parser {
+        tokens: p.tokens, pos: p.pos, count: p.count,
+        ok: false, err_code: "E_PARSE_ERROR", err_msg: msg, err_line: t.line, err_col: t.col,
+    }
+}
+
+@intent("Advance parser position by one token")
+pub fn p_bump(p: Parser) -> Parser {
+    if p.pos >= p.count {
+        return p;
+    }
+    Parser {
+        tokens: p.tokens, pos: p.pos + 1, count: p.count,
+        ok: p.ok, err_code: p.err_code, err_msg: p.err_msg, err_line: p.err_line, err_col: p.err_col,
+    }
+}
+
+@intent("Check if current token matches kind without consuming")
+pub fn p_at(p: Parser, kind: TokKind) -> Bool {
+    tok_is(p_peek(p), kind)
+}
+
+@intent("Consume current token if it matches kind, returning updated parser")
+pub fn p_eat(p: Parser, kind: TokKind) -> Parser {
+    if p_at(p, kind) {
+        return p_bump(p);
+    }
+    p
+}
+
+@intent("Require current token to match kind, advancing or setting parse error")
+pub fn p_expect(p: Parser, kind: TokKind, label: Str) -> Parser {
+    if !p.ok {
+        return p;
+    }
+    if p_at(p, kind) {
+        return p_bump(p);
+    }
+    let got = tok_kind_name(p_peek(p).kind);
+    p_fail(p, "expected " + label + ", found " + got)
+}
+
+@intent("Consume an identifier or self token and return its lexeme")
+pub fn p_expect_name(p: Parser, label: Str) -> PStrRes {
+    if !p.ok {
+        return PStrRes { p: p, val: "" };
+    }
+    let t = p_peek(p);
+    if t.kind == TokKind::Ident || t.kind == TokKind::KwSelf || t.kind == TokKind::KwWith {
+        return PStrRes { p: p_bump(p), val: t.lexeme };
+    }
+    if t.kind == TokKind::KwType || t.kind == TokKind::KwMock {
+        return PStrRes { p: p_bump(p), val: t.lexeme };
+    }
+    PStrRes { p: p_fail(p, "expected " + label + ", found " + tok_kind_name(t.kind)), val: "" }
+}
+
+@intent("Skip zero or more @attr or @attr(...) annotations and return last @desc string")
+pub fn p_skip_attrs(p_in: Parser) -> PStrRes {
+    let mut p = p_in;
+    let mut desc = "";
+    while p.ok && p_at(p, TokKind::At) {
+        p = p_bump(p);
+        let nr = p_expect_name(p, "attribute name");
+        p = nr.p;
+        if p_at(p, TokKind::LParen) {
+            p = p_bump(p);
+            let mut depth = 1;
+            let mut first_arg = true;
+            while p.ok && depth > 0 && !p_at(p, TokKind::Eof) {
+                let t = p_peek(p);
+                if first_arg && nr.val == "desc" && t.kind == TokKind::StrLit {
+                    desc = t.lexeme;
+                }
+                first_arg = false;
+                if t.kind == TokKind::LParen {
+                    depth = depth + 1;
+                } else if t.kind == TokKind::RParen {
+                    depth = depth - 1;
+                }
+                p = p_bump(p);
+            }
+        }
+    }
+    PStrRes { p: p, val: desc }
+}
+
+@intent("Skip optional generic parameter list <T, U>")
+pub fn p_skip_type_params(p_in: Parser) -> Parser {
+    if !p_at(p_in, TokKind::Lt) {
+        return p_in;
+    }
+    let mut p = p_bump(p_in);
+    let mut depth = 1;
+    while p.ok && depth > 0 && !p_at(p, TokKind::Eof) {
+        let k = p_peek(p).kind;
+        if k == TokKind::Lt {
+            depth = depth + 1;
+        } else if k == TokKind::Gt {
+            depth = depth - 1;
+        }
+        p = p_bump(p);
+    }
+    p
+}
+
+@intent("Check whether tokens starting at offset form a plausible generic argument list ending with (")
+pub fn p_looks_like_call_targs(p: Parser) -> Bool {
+    if !p_at(p, TokKind::Lt) {
+        return false;
+    }
+    let mut idx = p.pos + 1;
+    let mut depth = 1;
+    while idx < p.count && depth > 0 {
+        let k = p.tokens[idx].kind;
+        if k == TokKind::Lt {
+            depth = depth + 1;
+        } else if k == TokKind::Gt {
+            depth = depth - 1;
+        } else if k == TokKind::Semi || k == TokKind::LBrace || k == TokKind::RBrace || k == TokKind::Eof {
+            return false;
+        } else if k == TokKind::Eq || k == TokKind::EqEq || k == TokKind::AndAnd || k == TokKind::OrOr {
+            return false;
+        }
+        idx = idx + 1;
+    }
+    if depth != 0 || idx >= p.count {
+        return false;
+    }
+    let after = p.tokens[idx].kind;
+    after == TokKind::LParen
+}
+
+@intent("Parse a Bitmunk type expression including List, Map, Set, Option, Result, Score, Decision")
+pub fn p_parse_type(p_in: Parser) -> PTypeRes {
+    if !p_in.ok {
+        return PTypeRes { p: p_in, ty: BmType::TyUnit };
+    }
+    if p_at(p_in, TokKind::LParen) {
+        let mut p = p_bump(p_in);
+        if p_at(p, TokKind::RParen) {
+            return PTypeRes { p: p_bump(p), ty: BmType::TyUnit };
+        }
+        let inner = p_parse_type(p);
+        p = p_expect(inner.p, TokKind::RParen, "`)`");
+        return PTypeRes { p: p, ty: inner.ty };
+    }
+    let nr = p_expect_name(p_in, "type name");
+    let mut p = nr.p;
+    let mut name = nr.val;
+    while p.ok && p_at(p, TokKind::ColonColon) {
+        p = p_bump(p);
+        let seg = p_expect_name(p, "type segment");
+        p = seg.p;
+        name = seg.val;
+    }
+    if name == "StrBuf" {
+        return PTypeRes { p: p, ty: BmType::TyStrBuf };
+    }
+    if name == "Unit" {
+        return PTypeRes { p: p, ty: BmType::TyUnit };
+    }
+    if !p_at(p, TokKind::Lt) {
+        return PTypeRes { p: p, ty: BmType::TyNamed(name) };
+    }
+    p = p_bump(p);
+    if name == "Score" {
+        let mn = p_peek(p).int_val;
+        p = p_bump(p);
+        p = p_expect(p, TokKind::Comma, "`,`");
+        let mx = p_peek(p).int_val;
+        p = p_bump(p);
+        p = p_expect(p, TokKind::Gt, "`>`");
+        return PTypeRes { p: p, ty: BmType::TyScore(mn, mx) };
+    }
+    let a1 = p_parse_type(p);
+    p = a1.p;
+    if p_at(p, TokKind::Comma) {
+        p = p_bump(p);
+        let a2 = p_parse_type(p);
+        p = p_expect(a2.p, TokKind::Gt, "`>`");
+        if name == "Map" {
+            return PTypeRes { p: p, ty: BmType::TyMap(a1.ty, a2.ty) };
+        }
+        if name == "Result" {
+            return PTypeRes { p: p, ty: BmType::TyResult(a1.ty, a2.ty) };
+        }
+        return PTypeRes { p: p, ty: BmType::TyNamed(name) };
+    }
+    p = p_expect(p, TokKind::Gt, "`>`");
+    if name == "List" {
+        return PTypeRes { p: p, ty: BmType::TyList(a1.ty) };
+    }
+    if name == "Set" {
+        return PTypeRes { p: p, ty: BmType::TySet(a1.ty) };
+    }
+    if name == "Option" {
+        return PTypeRes { p: p, ty: BmType::TyOption(a1.ty) };
+    }
+    if name == "Decision" {
+        return PTypeRes { p: p, ty: BmType::TyDecision(a1.ty) };
+    }
+    PTypeRes { p: p, ty: BmType::TyNamed(name) }
+}
+
+@intent("Check whether an identifier starts with an ASCII uppercase letter")
+pub fn p_is_upper_ident(s: Str) -> Bool {
+    if s.len() == 0 {
+        return false;
+    }
+    let first = s.slice(0, 1);
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    upper.contains(first)
+}
+
+test "parser_core parses generic types and skips attributes" {
+    let lex = lex_source("@intent(\"demo\") @desc(\"hi\") Result<List<Str>, Int>");
+    assert(lex.ok, "lex ok");
+    let p0 = p_new(lex.tokens);
+    let ar = p_skip_attrs(p0);
+    assert_eq(ar.val, "hi");
+    assert(p_peek_at(ar.p, 0).kind == TokKind::Ident, "type starts with ident");
+    assert(!p_done(ar.p), "not done");
+    let tr = p_parse_type(ar.p);
+    assert(tr.p.ok, "type parsed");
+    assert_eq(ast_type_key(tr.ty), "Result_List_Str_Int");
+    assert(p_is_upper_ident("Token"), "upper ident");
+    assert(!p_is_upper_ident("token"), "lower ident");
+    let p1 = p_skip_type_params(p_new(lex_source("<T, U>").tokens));
+    assert(p_done(p1), "type params skipped");
+    assert(!p_looks_like_call_targs(p_new(lex_source("< 5").tokens)), "comparison not generic");
+}

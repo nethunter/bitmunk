@@ -1,0 +1,110 @@
+module triage uses { ai.decide, ai.answer }
+import types;
+
+@intent("Decode and validate untrusted JSON payload into a Ticket")
+pub fn parse_ticket(raw: Untrusted<Str>) -> Result<Ticket, Str> {
+    let ticket = Json.decode_validated<Ticket>(raw)?;
+    return Ok(ticket);
+}
+
+@intent("Assemble sanitized model context string from a validated Ticket")
+pub fn build_context(ticket: Ticket) -> Str {
+    let sb = StrBuf.new();
+    sb.push("Subject: ");
+    sb.push(ticket.subject);
+    sb.push("\nFrom: ");
+    sb.push(ticket.customer_email);
+    sb.push("\nBody: ");
+    sb.push(ticket.body);
+    return sb.finish();
+}
+
+@intent("Compute minimum confidence across two scores")
+pub fn min_float(a: Float, b: Float) -> Float {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+@intent("Format human-review audit line exercised on high-risk or low-confidence escalations")
+pub fn format_escalation_audit(ticket: Ticket, q: Queue, urgency: Int, reason: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("ESCALATE queue=");
+    sb.push(queue_label(q));
+    sb.push(" urgency=");
+    sb.push(Str.from_int(urgency));
+    sb.push(" subject=");
+    sb.push(ticket.subject);
+    sb.push(" reason=");
+    sb.push(reason);
+    return sb.finish();
+}
+
+@intent("Classify ticket concurrently via decide<T>, apply confidence gate, and draft reply via answer<DraftReply>")
+pub fn triage_ticket(raw: Untrusted<Str>) -> Result<TriageOutcome, Str> {
+    let ticket = parse_ticket(raw)?;
+    let ctx = build_context(ticket);
+
+    let batch = par {
+        route_dec: decide<Queue>(ctx, "Which support queue owns this customer ticket?"),
+        urg_dec: decide<Score<1, 5>>(ctx, "Rate ticket urgency from 1 (low) to 5 (critical)."),
+        urgent_flag: decide<Bool>(ctx, "Does this ticket require immediate human escalation?"),
+    } timeout(10s);
+
+    let route = match batch.route_dec {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(e);
+        },
+    };
+    let urg = match batch.urg_dec {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(e);
+        },
+    };
+    let flag = match batch.urgent_flag {
+        Ok(d) => d,
+        Err(e) => {
+            return Err(e);
+        },
+    };
+
+    let min_conf = min_float(min_float(route.confidence, urg.confidence), flag.confidence);
+    let low_conf = route.route_review || urg.route_review || flag.route_review || min_conf < 0.70;
+    let high_risk = flag.value || urg.value >= 5 || ticket.amount >= 5000.00d;
+
+    if low_conf || high_risk {
+        let reason = if low_conf {
+            "low_confidence"
+        } else {
+            "high_risk_escalation"
+        };
+        let audit = format_escalation_audit(ticket, route.value, urg.value, reason);
+        return Ok(TriageOutcome {
+            ticket_id: ticket.id,
+            queue: route.value,
+            urgency: urg.value,
+            is_urgent: flag.value,
+            confidence: min_conf,
+            escalated: true,
+            review_reason: audit,
+            reply_subject: "",
+            reply_body: "",
+        });
+    }
+
+    let draft = answer<DraftReply>(ctx, "Write a concise, polite customer support reply JSON with subject and body.")?;
+    return Ok(TriageOutcome {
+        ticket_id: ticket.id,
+        queue: route.value,
+        urgency: urg.value,
+        is_urgent: flag.value,
+        confidence: min_conf,
+        escalated: false,
+        review_reason: "",
+        reply_subject: draft.subject,
+        reply_body: draft.body,
+    });
+}

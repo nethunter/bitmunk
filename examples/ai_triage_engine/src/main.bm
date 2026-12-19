@@ -1,0 +1,151 @@
+module main uses { io, env, ai.decide, ai.answer }
+import types;
+import triage;
+
+@intent("Provide default sample billing ticket JSON when no CLI arg is passed")
+fn default_ticket_json() -> Str {
+    return "{\"id\":\"550e8400-e29b-41d4-a716-446655440000\",\"customer_email\":\"alex@example.com\",\"amount\":\"49.99\",\"subject\":\"Duplicate charge on invoice\",\"body\":\"I was charged twice for my monthly subscription. Please refund the extra payment.\"}";
+}
+
+@intent("Format triage outcome for CLI output")
+fn format_outcome(outcome: TriageOutcome) -> Str {
+    let sb = StrBuf.new();
+    sb.push("queue=");
+    sb.push(queue_label(outcome.queue));
+    sb.push(" urgency=");
+    sb.push(Str.from_int(outcome.urgency));
+    sb.push(" escalated=");
+    sb.push(Str.from_bool(outcome.escalated));
+    sb.push(" confidence=");
+    sb.push(Str.from_float(outcome.confidence));
+    if outcome.escalated {
+        sb.push(" review=");
+        sb.push(outcome.review_reason);
+    } else {
+        sb.push(" reply_subject=");
+        sb.push(outcome.reply_subject);
+        sb.push(" reply_body=");
+        sb.push(outcome.reply_body);
+    }
+    return sb.finish();
+}
+
+@intent("CLI entrypoint for triaging a ticket JSON payload")
+pub fn main() -> Int {
+    let args = env.args();
+    let raw_str = if args.len() > 1 {
+        args[1]
+    } else {
+        default_ticket_json()
+    };
+    let payload: Untrusted<Str> = Untrusted.new(raw_str);
+    let result = triage_ticket(payload);
+    return match result {
+        Ok(outcome) => {
+            println(format_outcome(outcome));
+            0
+        },
+        Err(err) => {
+            eprintln(err);
+            1
+        },
+    };
+}
+
+test "queue labels and min_float work" {
+    assert_eq(queue_label(Queue::Billing), "billing");
+    assert_eq(queue_label(Queue::Technical), "technical");
+    assert_eq(queue_label(Queue::Other), "other");
+    assert(min_float(0.65, 0.90) == 0.65);
+    assert(min_float(0.92, 0.71) == 0.71);
+}
+
+test "ticket parsing and context builder validate input" {
+    let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
+    let parsed = parse_ticket(sample);
+    match parsed {
+        Ok(t) => {
+            let ctx = build_context(t);
+            assert(ctx.contains("Duplicate charge"));
+            let audit = format_escalation_audit(t, Queue::Other, 2, "unit_test");
+            assert(audit.contains("ESCALATE queue=other"));
+            let line = format_outcome(TriageOutcome {
+                ticket_id: t.id,
+                queue: Queue::Billing,
+                urgency: 3,
+                is_urgent: false,
+                confidence: 0.95,
+                escalated: false,
+                review_reason: "",
+                reply_subject: "Re: Charge",
+                reply_body: "Refund queued.",
+            });
+            assert(line.contains("queue=billing"));
+        },
+        Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}
+
+test "mocked confident billing ticket drafts reply" with mock {
+    decide<Queue> => Queue::Billing,
+    decide<Score<1, 5>> => 3,
+    decide<Bool> => false,
+    answer<DraftReply> => "{\"subject\":\"Re: Duplicate Charge\",\"body\":\"We confirmed the duplicate charge and issued a full refund.\"}",
+} {
+    let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
+    let res = triage_ticket(sample);
+    match res {
+        Ok(o) => {
+            assert(o.queue == Queue::Billing);
+            assert_eq(o.urgency, 3);
+            assert(!o.escalated);
+            assert(o.reply_subject.contains("Duplicate Charge"));
+        },
+        Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}
+
+test "mocked urgent technical ticket triggers escalation audit" with mock {
+    decide<Queue> => Queue::Technical,
+    decide<Score<1, 5>> => 5,
+    decide<Bool> => true,
+    answer<DraftReply> => "{\"subject\":\"Escalated\",\"body\":\"On-call engineer assigned.\"}",
+} {
+    let sample: Untrusted<Str> = Untrusted.new("{\"id\":\"550e8400-e29b-41d4-a716-446655440001\",\"customer_email\":\"ops@example.com\",\"amount\":\"0.00\",\"subject\":\"Production API down\",\"body\":\"All checkout requests return 503.\"}");
+    let res = triage_ticket(sample);
+    match res {
+        Ok(o) => {
+            assert(o.queue == Queue::Technical);
+            assert(o.escalated);
+            assert(o.review_reason.contains("ESCALATE queue=technical"));
+        },
+        Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}
+
+@live_ai
+test "live cloud or local triage end-to-end" {
+    let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
+    let res = triage_ticket(sample);
+    match res {
+        Ok(o) => {
+            assert(o.confidence >= 0.0 && o.confidence <= 1.0);
+            assert(o.urgency >= 1 && o.urgency <= 5);
+            assert(o.escalated || o.reply_body != "");
+            println(format_outcome(o));
+        },
+        Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}

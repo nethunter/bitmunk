@@ -1,0 +1,35 @@
+module sql
+
+@intent("Build a tagged parameterized SQL lookup query keeping bound values separated from SQL literals")
+pub fn select_order_by_id(order_id: Str) -> Interp {
+    return sql"SELECT id, customer_email, total FROM orders WHERE id = {order_id}";
+}
+
+@intent("Build a tagged parameterized SQL insert statement for an order record")
+pub fn insert_order_query(order_id: Str, email: Str, total_str: Str) -> Interp {
+    return sql"INSERT INTO orders (id, customer_email, total) VALUES ({order_id}, {email}, {total_str})";
+}
+
+@intent("Check that an untrusted identifier fragment contains no SQL statement terminators or comments")
+pub fn is_safe_sql_value(value: Str) -> Bool {
+    if value.contains(";") {
+        return false;
+    }
+    if value.contains("--") {
+        return false;
+    }
+    if value.contains("/*") {
+        return false;
+    }
+    return true;
+}
+
+test "sql query builders and value guard work" {
+    let q = select_order_by_id("ord-123");
+    let ins = insert_order_query("ord-123", "a@b.com", "19.99");
+    assert(is_safe_sql_value("ord-123"));
+    assert(!is_safe_sql_value("1; DROP TABLE orders;"));
+    assert(!is_safe_sql_value("admin -- comment"));
+    let _qref = q;
+    let _iref = ins;
+}

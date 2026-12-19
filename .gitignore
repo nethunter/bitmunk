@@ -1,0 +1,19 @@
+# Build artifacts
+target/
+**/target/
+*.o
+*.a
+*.so
+*.dylib
+*.ll
+*.s
+
+# Bitmunk runtime liveness & scratch outputs
+.bitmunk/
+**/.bitmunk/
+*.c.tmp
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~

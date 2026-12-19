@@ -1,0 +1,13 @@
+module lib uses { crypto }
+import sql;
+import html;
+import security;
+
+@intent("Return package version label for bm_web_kit")
+pub fn kit_version() -> Str {
+    return "bm_web_kit/0.1.0";
+}
+
+test "kit_version returns version string" {
+    assert(kit_version().starts_with("bm_web_kit/"));
+}
