@@ -109,7 +109,8 @@ fn push_blob(
     }
 
     let init_url = base_url + "/v2/" + repo + "/blobs/uploads/";
-    let post_resp = authed_http_request("POST", init_url, empty_hdrs, Bytes.from_str(""), token)?;
+    let init_hdrs: List<Str> = ["Content-Length: 0"];
+    let post_resp = authed_http_request("POST", init_url, init_hdrs, Bytes.from_str(""), token)?;
     if post_resp.status != 202 && post_resp.status != 201 {
         return .Err("blob upload initiation failed (HTTP " + Str.from_int(post_resp.status) + "): " + post_resp.body);
     }
