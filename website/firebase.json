@@ -1,0 +1,20 @@
+{
+  "hosting": {
+    "site": "elite-lantern-1g33w",
+    "public": "hosting-public",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "bitmunk-ai",
+          "region": "us-east1"
+        }
+      }
+    ]
+  }
+}

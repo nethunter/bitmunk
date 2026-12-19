@@ -54,13 +54,13 @@ pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
         return http_response("204 No Content", "image/x-icon", "");
     }
     if is_get && (path == "/" || path == "/index.html") {
-        return http_response("200 OK", "text/html; charset=utf-8", render_index_html());
+        return http_response_cached("200 OK", "text/html; charset=utf-8", "public, max-age=60, s-maxage=600", render_index_html());
     }
     if is_get && path == "/styles.css" {
-        return http_response("200 OK", "text/css; charset=utf-8", styles_base_css() + styles_interactive_css());
+        return http_response_cached("200 OK", "text/css; charset=utf-8", "public, max-age=300, s-maxage=3600", styles_base_css() + styles_interactive_css());
     }
     if is_get && path == "/app.js" {
-        return http_response("200 OK", "application/javascript; charset=utf-8", client_core_js() + client_explorer_js());
+        return http_response_cached("200 OK", "application/javascript; charset=utf-8", "public, max-age=300, s-maxage=3600", client_core_js() + client_explorer_js());
     }
     if is_get && (path == "/healthz" || path == "/health") {
         return http_response("200 OK", "application/json; charset=utf-8", "{\"status\":\"ok\",\"engine\":\"bitmunk\",\"scratch_ready\":true}");
@@ -106,15 +106,23 @@ pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
 }
 
 test "router serves html, assets, runtime, demos, acorn explorer, and 404" {
-    assert(handle_http_request("GET", "/", "").contains("<!DOCTYPE html>"));
-    assert(handle_http_request("GET", "/styles.css", "").contains("text/css"));
-    assert(handle_http_request("GET", "/app.js", "").contains("application/javascript"));
+    let idx = handle_http_request("GET", "/", "");
+    assert(idx.contains("<!DOCTYPE html>"));
+    assert(idx.contains("Cache-Control: public, max-age=60, s-maxage=600"));
+    let css = handle_http_request("GET", "/styles.css", "");
+    assert(css.contains("text/css"));
+    assert(css.contains("Cache-Control: public, max-age=300, s-maxage=3600"));
+    let js = handle_http_request("GET", "/app.js", "");
+    assert(js.contains("application/javascript"));
+    assert(js.contains("Cache-Control: public, max-age=300, s-maxage=3600"));
     assert(handle_http_request("GET", "/healthz", "").contains("scratch_ready"));
     let health = handle_http_request("GET", "/health", "");
     assert(health.contains("200 OK"));
     assert(health.contains("scratch_ready"));
+    assert(health.contains("Cache-Control: no-store"));
     let rt = handle_http_request("GET", "/api/runtime", "");
     assert(rt.contains("21.5892"));
+    assert(rt.contains("Cache-Control: no-store"));
     assert(handle_http_request("OPTIONS", "/api/demo/triage", "").contains("204 No Content"));
     let tr = handle_http_request("POST", "/api/demo/triage", "{\"customer_name\":\"Bob\",\"customer_email\":\"bob@example.com\",\"subject\":\"Invoice\",\"message\":\"Need refund\",\"amount\":\"50.00\",\"mode\":\"sandbox\"}");
     assert(tr.contains("\"queue\":\"billing\""));

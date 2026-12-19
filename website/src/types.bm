@@ -268,13 +268,15 @@ pub fn parse_port(raw: Str, fallback: Int) -> Int {
     return acc;
 }
 
-@intent("Build a complete HTTP/1.1 response with security headers and CORS support")
-pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
+@intent("Build a complete HTTP/1.1 response with explicit Cache-Control, security headers, and CORS support")
+pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: Str, body: Str) -> Str {
     let sb = StrBuf.new();
     sb.push_str("HTTP/1.1 ");
     sb.push_str(status_line);
     sb.push_str("\r\nContent-Type: ");
     sb.push_str(content_type);
+    sb.push_str("\r\nCache-Control: ");
+    sb.push_str(cache_control);
     sb.push_str("\r\nX-Content-Type-Options: nosniff");
     sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
     sb.push_str("\r\nX-Powered-By: Bitmunk/0.1.0");
@@ -284,6 +286,11 @@ pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
     sb.push_str("\r\nConnection: close\r\n\r\n");
     sb.push_str(body);
     return sb.finish();
+}
+
+@intent("Build a non-cacheable HTTP/1.1 response with security headers and CORS support")
+pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
+    return http_response_cached(status_line, content_type, "no-store", body);
 }
 
 @intent("Lowercase ASCII letters for case-insensitive keyword matching")
@@ -402,5 +409,8 @@ test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing
     assert(!csv_contains("io, crypto", "proc"));
     let resp = http_response("200 OK", "text/plain", "ok");
     assert(resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert(resp.contains("Cache-Control: no-store"));
     assert(resp.contains("X-Powered-By: Bitmunk/0.1.0"));
+    let cached = http_response_cached("200 OK", "text/css", "public, max-age=300, s-maxage=3600", "body{}");
+    assert(cached.contains("Cache-Control: public, max-age=300, s-maxage=3600"));
 }
