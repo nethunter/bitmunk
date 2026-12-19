@@ -1,0 +1,85 @@
+module registry.ui_js uses {}
+import types;
+
+@intent("Return the client-side JS powering search, package inspection, and policy verification")
+pub fn registry_js() -> Str {
+    let parts: List<Str> = [
+        "(function(){",
+        "let pkgs=[];let selected=null;",
+        "const listEl=document.getElementById('pkg-list');",
+        "const inspEl=document.getElementById('inspector');",
+        "const statsEl=document.getElementById('stats');",
+        "const qEl=document.getElementById('q');",
+        "const catEl=document.getElementById('cat');",
+        "const capEl=document.getElementById('cap');",
+        "const aiEl=document.getElementById('ai-free');",
+        "function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}",
+        "function statusBadge(st){if(st==='verified')return '<span class=\"badge badge-ok\">verified</span>';if(st==='bundled')return '<span class=\"badge badge-accent\">bundled</span>';return '<span class=\"badge badge-warm\">'+esc(st)+'</span>';}",
+        "function renderList(){",
+        "if(!pkgs.length){listEl.innerHTML='<div class=\"pkg-card\"><p class=\"pkg-sum\">No packages match the current filter.</p></div>';return;}",
+        "listEl.innerHTML=pkgs.map(p=>{",
+        "const caps=(p.capabilities||[]).map(c=>'<span class=\"badge\">'+esc(c)+'</span>').join('');",
+        "const ai=p.ai_free?'<span class=\"badge badge-ok\">ai-free</span>':'<span class=\"badge badge-warm\">ai:'+esc(p.ai_profile)+'</span>';",
+        "const act=selected&&selected.name===p.name?' active':'';",
+        "return '<article class=\"pkg-card'+act+'\" data-name=\"'+esc(p.name)+'\">'+",
+        "'<div class=\"pkg-top\"><div><span class=\"pkg-name\">'+esc(p.name)+'</span><span class=\"pkg-ver\">v'+esc(p.version)+'</span></div>'+statusBadge(p.status)+'</div>'+",
+        "'<p class=\"pkg-sum\">'+esc(p.summary)+'</p>'+",
+        "'<div class=\"badge-row\">'+ai+caps+'<span class=\"badge\">'+esc((p.merkle_sha256||'').slice(0,12))+'</span></div></article>';",
+        "}).join('');",
+        "listEl.querySelectorAll('.pkg-card[data-name]').forEach(el=>el.addEventListener('click',()=>selectPkg(el.dataset.name)));",
+        "}",
+        "async function selectPkg(name){",
+        "const r=await fetch('/v1/packages/'+encodeURIComponent(name));if(!r.ok)return;",
+        "const d=await r.json();selected=d.package||d;renderList();renderInspector(selected);",
+        "}",
+        "function renderInspector(p){",
+        "const capsStr=(p.capabilities||[]).join(',');",
+        "inspEl.innerHTML='<h2>'+esc(p.name)+' <span class=\"pkg-ver\">v'+esc(p.version)+'</span></h2>'+",
+        "'<div class=\"badge-row\">'+statusBadge(p.status)+'<span class=\"badge\">'+esc(p.category)+'</span><span class=\"badge\">'+esc(p.symbol_count)+' symbols</span><span class=\"badge\">'+esc(p.test_count)+' tests</span></div>'+",
+        "'<div class=\"meta-hash\">sha256: '+esc(p.merkle_sha256)+'</div>'+",
+        "'<p class=\"pkg-sum\">'+esc(p.summary)+'</p>'+",
+        "'<div style=\"font-size:12.5px;font-weight:600;\">acorn.bm dependency</div>'+",
+        "'<div class=\"code-box\" id=\"dep-snippet\">'+esc(p.manifest_text)+'</div>'+",
+        "'<div style=\"display:flex;gap:8px;margin-bottom:10px;\"><button class=\"btn btn-secondary\" id=\"copy-dep\" type=\"button\">Copy Dep</button><a class=\"btn btn-secondary\" href=\"'+esc(p.repository)+'\" target=\"_blank\" rel=\"noopener\">Source</a></div>'+",
+        "'<div style=\"font-size:12.5px;font-weight:600;\">Example</div>'+",
+        "'<div class=\"code-box\">'+esc(p.source_snippet)+'</div>'+",
+        "'<form class=\"verify-form\" id=\"verify-form\"><div style=\"font-size:13px;font-weight:600;\">Verify capability ceiling</div>'+",
+        "'<input class=\"search-input\" id=\"v-caps\" value=\"'+esc(capsStr)+'\" placeholder=\"allow_uses (comma-separated)\">'+",
+        "'<input class=\"search-input\" id=\"v-hash\" value=\"'+esc(p.merkle_sha256)+'\" placeholder=\"expected sha256\">'+",
+        "'<button class=\"btn btn-primary\" type=\"submit\">Verify against registry</button>'+",
+        "'<div id=\"v-out\"></div></form>';",
+        "document.getElementById('copy-dep').addEventListener('click',()=>{navigator.clipboard&&navigator.clipboard.writeText(p.manifest_text);});",
+        "document.getElementById('verify-form').addEventListener('submit',async ev=>{",
+        "ev.preventDefault();const out=document.getElementById('v-out');",
+        "const res=await fetch('/v1/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package_name:p.name,allow_uses:document.getElementById('v-caps').value,lock_hash:document.getElementById('v-hash').value})});",
+        "const v=await res.json();",
+        "if(v.verified){out.className='verify-out verify-ok';out.textContent='VERIFIED — capability ceiling and Merkle hash match.';}",
+        "else{out.className='verify-out verify-err';out.textContent='BLOCKED — '+(v.error||'policy mismatch');}",
+        "});",
+        "}",
+        "async function loadPackages(){",
+        "const params=new URLSearchParams();",
+        "if(qEl.value.trim())params.set('q',qEl.value.trim());",
+        "if(catEl.value!=='all')params.set('cat',catEl.value);",
+        "if(capEl.value!=='all')params.set('cap',capEl.value);",
+        "if(aiEl.checked)params.set('ai_free','1');",
+        "const r=await fetch('/v1/packages?'+params.toString());const d=await r.json();",
+        "pkgs=d.packages||[];",
+        "statsEl.textContent=pkgs.length+' package(s) • backend: '+(d.backend||'seed')+' • db: '+(d.database||'acorns-db')+' • region: us-east1';",
+        "renderList();",
+        "if(pkgs.length&&(!selected||!pkgs.some(x=>x.name===selected.name))){selected=pkgs[0];renderInspector(selected);renderList();}",
+        "}",
+        "[qEl,catEl,capEl,aiEl].forEach(el=>el.addEventListener(el===qEl?'input':'change',loadPackages));",
+        "loadPackages();",
+        "})();",
+    ];
+    return join_chunks(parts);
+}
+
+test "registry_js wires live /v1/packages and /v1/verify endpoints" {
+    let js = registry_js();
+    assert(js.contains("/v1/packages"));
+    assert(js.contains("/v1/verify"));
+    assert(js.contains("verify-form"));
+    assert(js.contains("merkle_sha256"));
+}

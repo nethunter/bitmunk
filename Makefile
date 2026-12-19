@@ -1,4 +1,4 @@
-.PHONY: all bootstrap selfhost runtime runtime-musl stage0 acorn bmdock test test-selfhost test-acorn test-examples test-bmdock test-website test-runtime test-stage0 clean
+.PHONY: all bootstrap selfhost runtime runtime-musl stage0 acorn bmdock test test-selfhost test-acorn test-examples test-bmdock test-website test-registry test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
@@ -45,7 +45,7 @@ bmdock:
 	@mkdir -p $(ROOT)/bin
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build bmdock --release -o $(ROOT)/bin/bmdock
 
-test: test-selfhost test-acorn test-examples test-bmdock test-website test-runtime test-stage0
+test: test-selfhost test-acorn test-examples test-bmdock test-website test-registry test-runtime test-stage0
 
 test-selfhost:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ROOT)" --json
@@ -67,6 +67,10 @@ test-bmdock:
 test-website:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify website --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test website --json
+
+test-registry:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify registry --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test registry --json
 
 test-runtime:
 	cargo test --manifest-path $(ROOT)/runtime/Cargo.toml

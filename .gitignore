@@ -24,3 +24,5 @@ target/
 # Cloud Run starter-tier deploy staging and local project binding
 website/deploy-starter/
 website/.firebaserc
+registry/deploy-starter/
+registry/.firebaserc

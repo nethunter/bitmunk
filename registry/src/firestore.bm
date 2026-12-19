@@ -1,0 +1,236 @@
+module registry.firestore uses { env, net, crypto, secret.expose }
+import types;
+import json_util;
+import seed;
+
+@intent("Load Firestore REST configuration from environment variables with safe defaults")
+pub fn load_fs_config() -> FsConfig {
+    let project = match env.get("ACORN_GCP_PROJECT") {
+        .Some(v) => if v.trim() != "" { v.trim() } else { "elite-lantern-1g33w" },
+        .None => "elite-lantern-1g33w",
+    };
+    let db = match env.get("ACORN_FIRESTORE_DB") {
+        .Some(v) => if v.trim() != "" { v.trim() } else { "acorns-db" },
+        .None => "acorns-db",
+    };
+    let region = match env.get("ACORN_REGION") {
+        .Some(v) => if v.trim() != "" { v.trim() } else { "us-east1" },
+        .None => "us-east1",
+    };
+    let tok = match env.get("ACORN_FIRESTORE_TOKEN") {
+        .Some(v) => v.trim(),
+        .None => "",
+    };
+    return FsConfig { project_id: project, database_id: db, region: region, token_override: tok };
+}
+
+@intent("Build the Firestore REST v1 collection URL for packages")
+pub fn fs_collection_url(cfg: FsConfig) -> Str {
+    return f"https://firestore.googleapis.com/v1/projects/{cfg.project_id}/databases/{cfg.database_id}/documents/packages";
+}
+
+@intent("Build the Firestore REST v1 document URL for a single package")
+pub fn fs_doc_url(cfg: FsConfig, doc_id: Str) -> Str {
+    return f"{fs_collection_url(cfg)}/{doc_id}";
+}
+
+@intent("Encode a RegPkg as a Firestore REST v1 document JSON payload")
+pub fn pkg_to_firestore_doc(pkg: RegPkg) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"fields\":{");
+    sb.push_str("\"name\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.name));
+    sb.push_str("\"},\"version\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.version));
+    sb.push_str("\"},\"summary\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.summary));
+    sb.push_str("\"},\"category\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.category));
+    sb.push_str("\"},\"capabilities\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.capabilities));
+    sb.push_str("\"},\"deps\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.deps));
+    sb.push_str("\"},\"ai_profile\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.ai_profile));
+    sb.push_str("\"},\"merkle_sha256\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.merkle_sha256));
+    sb.push_str("\"},\"repository\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.repository));
+    sb.push_str("\"},\"author\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.author));
+    sb.push_str("\"},\"manifest_text\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.manifest_text));
+    sb.push_str("\"},\"source_snippet\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.source_snippet));
+    sb.push_str("\"},\"status\":{\"stringValue\":\""); sb.push_str(json_escape(pkg.status));
+    sb.push_str("\"},\"symbol_count\":{\"integerValue\":\""); sb.push_str(Str.from_int(pkg.symbol_count));
+    sb.push_str("\"},\"test_count\":{\"integerValue\":\""); sb.push_str(Str.from_int(pkg.test_count));
+    sb.push_str("\"},\"line_count\":{\"integerValue\":\""); sb.push_str(Str.from_int(pkg.line_count));
+    sb.push_str("\"}}}");
+    return sb.finish();
+}
+
+@intent("Decode a Firestore REST v1 document JSON string into a RegPkg")
+pub fn parse_firestore_doc(raw: Str) -> Option<RegPkg> {
+    let name = fs_field_str(raw, "name");
+    if name == "" { return .None; }
+    return .Some(RegPkg {
+        name: name,
+        version: fs_field_str(raw, "version"),
+        summary: fs_field_str(raw, "summary"),
+        category: fs_field_str(raw, "category"),
+        capabilities: fs_field_str(raw, "capabilities"),
+        deps: fs_field_str(raw, "deps"),
+        ai_profile: fs_field_str(raw, "ai_profile"),
+        merkle_sha256: fs_field_str(raw, "merkle_sha256"),
+        repository: fs_field_str(raw, "repository"),
+        author: fs_field_str(raw, "author"),
+        manifest_text: fs_field_str(raw, "manifest_text"),
+        source_snippet: fs_field_str(raw, "source_snippet"),
+        symbol_count: fs_field_int(raw, "symbol_count", 0),
+        test_count: fs_field_int(raw, "test_count", 0),
+        line_count: fs_field_int(raw, "line_count", 0),
+        status: fs_field_str(raw, "status"),
+    });
+}
+
+@intent("Parse a Firestore REST v1 listDocuments response into a List<RegPkg>")
+pub fn parse_firestore_list(raw: Str) -> List<RegPkg> {
+    var out: List<RegPkg> = [];
+    var pos = 0;
+    while pos < raw.len() {
+        let tail = raw.slice(pos, raw.len());
+        let marker = str_find(tail, "\"fields\"");
+        if marker < 0 { return out; }
+        let start = pos + marker;
+        let rest = raw.slice(start + 8, raw.len());
+        let next_m = str_find(rest, "\"fields\"");
+        let chunk = if next_m < 0 {
+            raw.slice(start, raw.len())
+        } else {
+            raw.slice(start, start + 8 + next_m)
+        };
+        match parse_firestore_doc(chunk) {
+            .Some(pkg) => { out.push(pkg); },
+            .None => {},
+        }
+        if next_m < 0 { return out; }
+        pos = start + 8 + next_m;
+    }
+    return out;
+}
+
+@intent("Obtain an OAuth2 access token from override config or GCP metadata server on Cloud Run")
+pub fn fs_fetch_token(cfg: FsConfig) -> Result<Secret<Str>, Str> {
+    if cfg.token_override != "" {
+        return .Ok(Secret.new(cfg.token_override));
+    }
+    let on_cloud_run = match env.get("K_SERVICE") {
+        .Some(v) => v.trim() != "",
+        .None => false,
+    };
+    if !on_cloud_run {
+        return .Err("not running on Cloud Run and ACORN_FIRESTORE_TOKEN is unset");
+    }
+    let hdrs: List<Str> = ["Metadata-Flavor: Google"];
+    let url = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
+    let raw = http.request("GET", url, hdrs, Bytes.from_str(""))?;
+    let resp = Json.decode_validated<HttpResp>(raw)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(f"metadata token HTTP {resp.status}");
+    }
+    let tok = json_get_str(resp.body, "access_token");
+    if tok == "" { return .Err("metadata token missing access_token"); }
+    return .Ok(Secret.new(tok));
+}
+
+@intent("Execute an authenticated HTTP request against the Firestore REST API")
+@allow_untested
+fn fs_http(method: Str, url: Str, body: Str, token: Secret<Str>) -> Result<HttpResp, Str> {
+    let raw = Secret.expose(token, fn(tok: Str) -> Result<Str, Str> {
+        let hdrs: List<Str> = [
+            "Authorization: Bearer " + tok,
+            "Content-Type: application/json",
+        ];
+        return http.request(method, url, hdrs, Bytes.from_str(body));
+    })?;
+    return Json.decode_validated<HttpResp>(raw);
+}
+
+@intent("List all Acorn packages stored in Firestore")
+@allow_untested
+pub fn fs_list_packages(cfg: FsConfig) -> Result<List<RegPkg>, Str> {
+    let token = fs_fetch_token(cfg)?;
+    let url = fs_collection_url(cfg) + "?pageSize=100";
+    let resp = fs_http("GET", url, "", token)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(f"firestore list HTTP {resp.status}");
+    }
+    return .Ok(parse_firestore_list(resp.body));
+}
+
+@intent("Fetch a single Acorn package by name from Firestore")
+@allow_untested
+pub fn fs_get_package(cfg: FsConfig, name: Str) -> Result<Option<RegPkg>, Str> {
+    let token = fs_fetch_token(cfg)?;
+    let resp = fs_http("GET", fs_doc_url(cfg, name), "", token)?;
+    if resp.status == 404 { return .Ok(.None); }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(f"firestore get HTTP {resp.status}");
+    }
+    return .Ok(parse_firestore_doc(resp.body));
+}
+
+@intent("Upsert a RegPkg document in Firestore by package name")
+@allow_untested
+pub fn fs_upsert_package(cfg: FsConfig, pkg: RegPkg) -> Result<Str, Str> {
+    let token = fs_fetch_token(cfg)?;
+    let resp = fs_http("PATCH", fs_doc_url(cfg, pkg.name), pkg_to_firestore_doc(pkg), token)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(f"firestore upsert HTTP {resp.status}");
+    }
+    return .Ok(pkg.name);
+}
+
+@intent("Seed Firestore packages collection on startup when empty")
+@allow_untested
+pub fn fs_seed_if_empty(cfg: FsConfig) -> Int {
+    match fs_list_packages(cfg) {
+        .Ok(existing) => {
+            if existing.len() > 0 { return 0; }
+            let seeds = seed_packages();
+            var wrote = 0;
+            var i = 0;
+            while i < seeds.len() {
+                match fs_upsert_package(cfg, seeds[i]) {
+                    .Ok(_) => { wrote = wrote + 1; },
+                    .Err(e) => { let _d = e.len(); },
+                }
+                i = i + 1;
+            }
+            return wrote;
+        },
+        .Err(e) => {
+            let _d = e.len();
+            return 0;
+        },
+    }
+}
+
+test "firestore config URLs encoding decoding and token override work offline" {
+    let cfg = load_fs_config();
+    assert(cfg.project_id.len() > 0);
+    assert_eq(cfg.database_id, "acorns-db");
+    assert_eq(fs_collection_url(cfg), "https://firestore.googleapis.com/v1/projects/elite-lantern-1g33w/databases/acorns-db/documents/packages");
+    assert(fs_doc_url(cfg, "bm_web_kit").ends_with("/packages/bm_web_kit"));
+    let seeds = seed_packages();
+    let encoded = pkg_to_firestore_doc(seeds[0]);
+    match parse_firestore_doc(encoded) {
+        .Some(p) => {
+            assert_eq(p.name, "bm_web_kit");
+            assert_eq(p.symbol_count, 12);
+            assert_eq(p.merkle_sha256, seeds[0].merkle_sha256);
+        },
+        .None => assert(false),
+    }
+    let list_json = "{\"documents\":[" + pkg_to_firestore_doc(seeds[0]) + "," + pkg_to_firestore_doc(seeds[1]) + "]}";
+    let parsed_list = parse_firestore_list(list_json);
+    assert_eq(parsed_list.len(), 2);
+    assert_eq(parsed_list[1].name, "bmdock");
+    let tok_cfg = FsConfig { project_id: "p", database_id: "d", region: "r", token_override: "override-tok" };
+    match fs_fetch_token(tok_cfg) {
+        .Ok(sec) => {
+            let ok = Secret.expose(sec, fn(t: Str) -> Bool { return t == "override-tok"; });
+            assert(ok);
+        },
+        .Err(_) => assert(false),
+    }
+}

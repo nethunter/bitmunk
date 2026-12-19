@@ -1,0 +1,20 @@
+{
+  "hosting": {
+    "site": "acorns-bitmunk-ai",
+    "public": "hosting-public",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "run": {
+          "serviceId": "acorns-registry",
+          "region": "us-east1"
+        }
+      }
+    ]
+  }
+}

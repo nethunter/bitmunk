@@ -1,0 +1,72 @@
+module registry.ui_html uses {}
+import types;
+
+@intent("Return the inline Option 5 faceted teal-and-gold Acorn SVG mark")
+pub fn acorn_mark_svg() -> Str {
+    let parts: List<Str> = [
+        "<svg viewBox=\"0 0 36 36\" fill=\"none\" aria-hidden=\"true\">",
+        "<path d=\"M17.2 8.4C17.4 5.4 18.6 3.6 20.8 2.6L22.6 4.4C21.0 5.4 20.2 6.8 20.0 8.6Z\" fill=\"#0D9488\" stroke=\"#131B1A\" stroke-width=\"1.75\" stroke-linejoin=\"round\"/>",
+        "<path d=\"M9.0 17.2L27.0 17.2C27.2 24.2 24.0 29.0 18.0 33.2C12.0 29.0 8.8 24.2 9.0 17.2Z\" fill=\"#FACC15\" stroke=\"#131B1A\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",
+        "<path d=\"M9.2 17.4L13.6 17.4L14.2 25.8L11.6 27.6C9.6 24.6 9.0 21.2 9.2 17.4Z\" fill=\"#FEF08A\"/>",
+        "<path d=\"M22.4 17.4L26.8 17.4C27.0 21.2 26.4 24.6 24.4 27.6L21.8 25.8Z\" fill=\"#B45309\"/>",
+        "<path d=\"M14.2 25.8L21.8 25.8L18.0 32.8Z\" fill=\"#D97706\"/>",
+        "<path d=\"M6.4 15.0L8.6 10.6C11.6 8.8 14.8 8.0 18.0 8.0C21.2 8.0 24.4 8.8 27.4 10.6L29.6 15.0L27.8 18.0C21.6 16.4 14.4 16.4 8.2 18.0Z\" fill=\"#0D9488\" stroke=\"#131B1A\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>",
+        "<path d=\"M6.6 15.0L8.8 10.8L17.8 8.2L12.6 13.2L8.4 17.6Z\" fill=\"#2DD4BF\" opacity=\"0.65\"/>",
+        "</svg>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render the full acorns.bitmunk.ai package registry HTML document")
+pub fn render_registry_html() -> Str {
+    let parts: List<Str> = [
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+        "<title>acorns.bitmunk.ai — Acorn Package Registry for Bitmunk</title>",
+        "<meta name=\"description\" content=\"SHA-256 Merkle hash-locked, capability-sandboxed package registry for Bitmunk, built in native Bitmunk.\">",
+        "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">",
+        "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap\">",
+        "<link rel=\"stylesheet\" href=\"/styles.css\">",
+        "</head><body>",
+        "<header class=\"topbar\"><div class=\"wrap topbar-inner\">",
+        "<a class=\"brand\" href=\"/\">", acorn_mark_svg(), "<span>acorns.bitmunk.ai</span><span class=\"brand-sub\">native Bitmunk</span></a>",
+        "<nav class=\"nav-links\"><a href=\"#packages\">Packages</a><a href=\"#api\">REST API</a><a href=\"https://bitmunk.ai\">bitmunk.ai</a><a href=\"https://github.com/nethunter/bitmunk\">GitHub</a></nav>",
+        "</div></header>",
+        "<section class=\"hero\"><div class=\"wrap\">",
+        "<h1>Verified Acorn packages</h1>",
+        "<p class=\"hero-lead\">Every package in the Bitmunk ecosystem is pinned by deterministic SHA-256 Merkle digest and bounded by an explicit <code>allow_uses</code> capability ceiling. Powered by a pure Bitmunk server and Firestore.</p>",
+        "<div class=\"search-row\">",
+        "<input id=\"q\" class=\"search-input\" type=\"search\" placeholder=\"Search packages (e.g. bmdock, web, crypto, sqlite)...\" aria-label=\"Search packages\">",
+        "<select id=\"cat\" class=\"search-select\" aria-label=\"Category\"><option value=\"all\">All categories</option><option value=\"core\">core</option><option value=\"web\">web</option><option value=\"container\">container</option><option value=\"ai\">ai</option><option value=\"database\">database</option><option value=\"macos\">macos</option><option value=\"android\">android</option></select>",
+        "<select id=\"cap\" class=\"search-select\" aria-label=\"Capability\"><option value=\"all\">All capabilities</option><option value=\"io\">io</option><option value=\"fs\">fs</option><option value=\"net\">net</option><option value=\"crypto\">crypto</option><option value=\"env\">env</option><option value=\"proc\">proc</option><option value=\"secret.expose\">secret.expose</option><option value=\"ai.decide\">ai.decide</option></select>",
+        "<label class=\"check-pill\"><input id=\"ai-free\" type=\"checkbox\"> AI-free only</label>",
+        "</div>",
+        "<div id=\"stats\" class=\"stats-bar\">Loading registry from Firestore...</div>",
+        "</div></section>",
+        "<main id=\"packages\" class=\"wrap main-grid\">",
+        "<section id=\"pkg-list\" class=\"pkg-list\" aria-live=\"polite\"></section>",
+        "<aside id=\"inspector\" class=\"inspector\"><h2>Select a package</h2><p class=\"pkg-sum\">Inspect its verified Merkle hash, capability ceiling, manifest snippet, and test policy compliance.</p></aside>",
+        "</main>",
+        "<section id=\"api\" class=\"api-section\"><div class=\"wrap\">",
+        "<h2 style=\"margin:0;font-family:var(--font-display);font-size:22px;\">Registry REST API</h2>",
+        "<div class=\"api-grid\">",
+        "<div class=\"api-card\"><code>GET /v1/packages</code><p>Filter catalog with <code>?q=</code>, <code>?cat=</code>, <code>?cap=</code>, and <code>?ai_free=1</code>.</p></div>",
+        "<div class=\"api-card\"><code>GET /v1/packages/:name</code><p>Fetch full package metadata, manifest snippet, and SHA-256 Merkle hash.</p></div>",
+        "<div class=\"api-card\"><code>POST /v1/verify</code><p>Verify consumer <code>allow_uses</code> ceiling and expected lockfile hash.</p></div>",
+        "<div class=\"api-card\"><code>POST /v1/packages</code><p>Publish or update a package record (requires server publish token).</p></div>",
+        "</div></div></section>",
+        "<footer><div class=\"wrap foot-row\"><span>Built 100% in Bitmunk &middot; Deployed on Cloud Run + Firebase Hosting CDN + Firestore</span><span><a href=\"/health\">/health</a> &middot; <a href=\"https://bitmunk.ai\">bitmunk.ai</a></span></div></footer>",
+        "<script src=\"/app.js\" defer></script></body></html>",
+    ];
+    return join_chunks(parts);
+}
+
+test "render_registry_html emits Acorn mark filters API docs and script tags" {
+    let html = render_registry_html();
+    assert(html.contains("<!DOCTYPE html>"));
+    assert(html.contains("acorns.bitmunk.ai"));
+    assert(html.contains("<svg viewBox=\"0 0 36 36\""));
+    assert(html.contains("/v1/packages"));
+    assert(html.contains("/styles.css"));
+    assert(html.contains("/app.js"));
+}

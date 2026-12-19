@@ -1,0 +1,43 @@
+module main uses { io, env, net, crypto, secret.expose }
+import types;
+import firestore;
+import router;
+
+@intent("Resolve bind host from HOST environment variable defaulting to 0.0.0.0")
+fn resolve_host() -> Str {
+    return match env.get("HOST") {
+        .Some(v) => if v.trim() != "" { v.trim() } else { "0.0.0.0" },
+        .None => "0.0.0.0",
+    };
+}
+
+@intent("Resolve listening port from PORT environment variable defaulting to 8080")
+fn resolve_port() -> Int {
+    return match env.get("PORT") {
+        .Some(v) => parse_port(v, 8080),
+        .None => 8080,
+    };
+}
+
+@intent("Seed Firestore if empty and start the native Bitmunk Acorn registry HTTP server")
+pub fn main() -> Int {
+    let host = resolve_host();
+    let port = resolve_port();
+    let cfg = load_fs_config();
+    let seeded = fs_seed_if_empty(cfg);
+    println(f"acorns.bitmunk.ai listening on http://{host}:{port} (db={cfg.database_id}, seeded={seeded})");
+    let res = http.serve(host, port, handle_http_request);
+    return match res {
+        .Ok(_) => 0,
+        .Err(msg) => {
+            eprintln("registry server error: " + msg);
+            yield 1;
+        },
+    };
+}
+
+test "main host and port resolvers return safe defaults" {
+    assert(resolve_host().len() > 0);
+    assert(resolve_port() > 0);
+    assert(resolve_port() <= 65535);
+}

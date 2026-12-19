@@ -1,0 +1,205 @@
+module registry.json_util uses {}
+import types;
+
+@intent("Escape a UTF-8 string for safe embedding inside a JSON double-quoted string")
+pub fn json_escape(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < raw.len() {
+        let ch = raw.slice(i, i + 1);
+        if ch == "\"" { sb.push_str("\\\""); }
+        else if ch == "\\" { sb.push_str("\\\\"); }
+        else if ch == "\n" { sb.push_str("\\n"); }
+        else if ch == "\r" { sb.push_str("\\r"); }
+        else if ch == "\t" { sb.push_str("\\t"); }
+        else { sb.push_str(ch); }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Format a comma-separated string list as a JSON string array")
+pub fn csv_to_json_array(csv: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    if csv.trim() != "" {
+        var pos = 0;
+        var first = true;
+        while pos <= csv.len() {
+            let tail = csv.slice(pos, csv.len());
+            let c = str_find(tail, ",");
+            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+            if seg != "" {
+                if !first { sb.push_str(","); }
+                sb.push_str("\"");
+                sb.push_str(json_escape(seg));
+                sb.push_str("\"");
+                first = false;
+            }
+            pos = if c < 0 { csv.len() + 1 } else { pos + c + 1 };
+        }
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+@intent("Skip whitespace starting at index pos in a JSON string")
+fn skip_ws(raw: Str, pos: Int) -> Int {
+    var i = pos;
+    while i < raw.len() {
+        let ch = raw.slice(i, i + 1);
+        if ch == " " || ch == "\n" || ch == "\r" || ch == "\t" {
+            i = i + 1;
+        } else {
+            return i;
+        }
+    }
+    return i;
+}
+
+@intent("Read and unescape a JSON string literal starting at the opening quote")
+fn read_json_quoted(raw: Str, open_idx: Int) -> Str {
+    if open_idx >= raw.len() || raw.slice(open_idx, open_idx + 1) != "\"" {
+        return "";
+    }
+    let sb = StrBuf.new();
+    var i = open_idx + 1;
+    while i < raw.len() {
+        let ch = raw.slice(i, i + 1);
+        if ch == "\\" && i + 1 < raw.len() {
+            let esc = raw.slice(i + 1, i + 2);
+            if esc == "n" { sb.push_str("\n"); }
+            else if esc == "r" { sb.push_str("\r"); }
+            else if esc == "t" { sb.push_str("\t"); }
+            else { sb.push_str(esc); }
+            i = i + 2;
+        } else if ch == "\"" {
+            return sb.finish();
+        } else {
+            sb.push_str(ch);
+            i = i + 1;
+        }
+    }
+    return sb.finish();
+}
+
+@intent("Extract the string value of a JSON object property by key")
+pub fn json_get_str(raw: Str, key: Str) -> Str {
+    let needle = "\"" + key + "\"";
+    let idx = str_find(raw, needle);
+    if idx < 0 { return ""; }
+    var p = skip_ws(raw, idx + needle.len());
+    if p >= raw.len() || raw.slice(p, p + 1) != ":" { return ""; }
+    p = skip_ws(raw, p + 1);
+    return read_json_quoted(raw, p);
+}
+
+@intent("Extract an integer value of a JSON object property by key")
+pub fn json_get_int(raw: Str, key: Str, fallback: Int) -> Int {
+    let needle = "\"" + key + "\"";
+    let idx = str_find(raw, needle);
+    if idx < 0 { return fallback; }
+    var p = skip_ws(raw, idx + needle.len());
+    if p >= raw.len() || raw.slice(p, p + 1) != ":" { return fallback; }
+    p = skip_ws(raw, p + 1);
+    if p < raw.len() && raw.slice(p, p + 1) == "\"" {
+        return parse_int_or(read_json_quoted(raw, p), fallback);
+    }
+    var end = p;
+    while end < raw.len() && is_digit_char(raw.slice(end, end + 1)) {
+        end = end + 1;
+    }
+    if end == p { return fallback; }
+    return parse_int_or(raw.slice(p, end), fallback);
+}
+
+@intent("Extract a Firestore REST stringValue for a named field inside a document JSON")
+pub fn fs_field_str(doc_json: Str, key: Str) -> Str {
+    let needle = "\"" + key + "\"";
+    let idx = str_find(doc_json, needle);
+    if idx < 0 { return ""; }
+    let tail = doc_json.slice(idx + needle.len(), doc_json.len());
+    let sv = str_find(tail, "\"stringValue\"");
+    if sv < 0 || sv > 40 { return ""; }
+    var p = skip_ws(tail, sv + 13);
+    if p >= tail.len() || tail.slice(p, p + 1) != ":" { return ""; }
+    p = skip_ws(tail, p + 1);
+    return read_json_quoted(tail, p);
+}
+
+@intent("Extract a Firestore REST integerValue for a named field inside a document JSON")
+pub fn fs_field_int(doc_json: Str, key: Str, fallback: Int) -> Int {
+    let needle = "\"" + key + "\"";
+    let idx = str_find(doc_json, needle);
+    if idx < 0 { return fallback; }
+    let tail = doc_json.slice(idx + needle.len(), doc_json.len());
+    let iv = str_find(tail, "\"integerValue\"");
+    if iv < 0 || iv > 40 { return fallback; }
+    var p = skip_ws(tail, iv + 14);
+    if p >= tail.len() || tail.slice(p, p + 1) != ":" { return fallback; }
+    p = skip_ws(tail, p + 1);
+    if p < tail.len() && tail.slice(p, p + 1) == "\"" {
+        return parse_int_or(read_json_quoted(tail, p), fallback);
+    }
+    return fallback;
+}
+
+@intent("Serialize a RegPkg record to public API JSON format")
+pub fn pkg_to_json(pkg: RegPkg) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"name\":\""); sb.push_str(json_escape(pkg.name));
+    sb.push_str("\",\"version\":\""); sb.push_str(json_escape(pkg.version));
+    sb.push_str("\",\"summary\":\""); sb.push_str(json_escape(pkg.summary));
+    sb.push_str("\",\"category\":\""); sb.push_str(json_escape(pkg.category));
+    sb.push_str("\",\"capabilities\":"); sb.push_str(csv_to_json_array(pkg.capabilities));
+    sb.push_str(",\"deps\":"); sb.push_str(csv_to_json_array(pkg.deps));
+    sb.push_str(",\"ai_profile\":\""); sb.push_str(json_escape(pkg.ai_profile));
+    sb.push_str("\",\"ai_free\":"); sb.push_str(Str.from_bool(pkg.ai_profile == "none"));
+    sb.push_str(",\"merkle_sha256\":\""); sb.push_str(json_escape(pkg.merkle_sha256));
+    sb.push_str("\",\"repository\":\""); sb.push_str(json_escape(pkg.repository));
+    sb.push_str("\",\"author\":\""); sb.push_str(json_escape(pkg.author));
+    sb.push_str("\",\"status\":\""); sb.push_str(json_escape(pkg.status));
+    sb.push_str("\",\"manifest_text\":\""); sb.push_str(json_escape(pkg.manifest_text));
+    sb.push_str("\",\"source_snippet\":\""); sb.push_str(json_escape(pkg.source_snippet));
+    sb.push_str("\",\"symbol_count\":"); sb.push_str(Str.from_int(pkg.symbol_count));
+    sb.push_str(",\"test_count\":"); sb.push_str(Str.from_int(pkg.test_count));
+    sb.push_str(",\"line_count\":"); sb.push_str(Str.from_int(pkg.line_count));
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Serialize a list of RegPkg records to a JSON array")
+pub fn pkgs_to_json_array(pkgs: List<RegPkg>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    var i = 0;
+    while i < pkgs.len() {
+        if i > 0 { sb.push_str(","); }
+        sb.push_str(pkg_to_json(pkgs[i]));
+        i = i + 1;
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+test "json_util escapes reads extracts firestore fields and serializes packages" {
+    assert_eq(json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    assert_eq(csv_to_json_array("io, crypto"), "[\"io\",\"crypto\"]");
+    assert_eq(json_get_str("{\"name\":\"bmdock\",\"msg\":\"hi\\nthere\"}", "msg"), "hi\nthere");
+    assert_eq(json_get_int("{\"count\":42,\"s\":\"9\"}", "count", 0), 42);
+    assert_eq(json_get_int("{\"s\":\"9\"}", "s", 0), 9);
+    let fdoc = "{\"fields\":{\"name\":{\"stringValue\":\"acorn\"},\"symbol_count\":{\"integerValue\":\"80\"}}}";
+    assert_eq(fs_field_str(fdoc, "name"), "acorn");
+    assert_eq(fs_field_int(fdoc, "symbol_count", 0), 80);
+    let sample = RegPkg {
+        name: "demo_pkg", version: "0.1.0", summary: "Demo", category: "core",
+        capabilities: "crypto", deps: "", ai_profile: "none",
+        merkle_sha256: "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5",
+        repository: "https://github.com/nethunter/bitmunk", author: "nethunter",
+        manifest_text: "Dep {}", source_snippet: "fn f() -> Int { return 1; }",
+        symbol_count: 1, test_count: 1, line_count: 10, status: "verified",
+    };
+    let arr = pkgs_to_json_array([sample]);
+    assert(arr.contains("\"name\":\"demo_pkg\""));
+    assert(arr.contains("\"ai_free\":true"));
+}

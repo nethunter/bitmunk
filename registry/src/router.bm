@@ -1,0 +1,242 @@
+module registry.router uses { io, env, net, crypto, secret.expose }
+import types;
+import json_util;
+import seed;
+import firestore;
+import styles;
+import ui_html;
+import ui_js;
+import bm_web_kit.security;
+
+@intent("Filter a package list by free-text query, capability, category, and ai_free flag")
+pub fn filter_packages(pkgs: List<RegPkg>, q: Str, cap: Str, cat: Str, ai_free: Bool) -> List<RegPkg> {
+    let ql = to_lower(q.trim());
+    let cap_t = cap.trim();
+    let cat_t = to_lower(cat.trim());
+    var out: List<RegPkg> = [];
+    var i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        let hay = to_lower(p.name + " " + p.summary + " " + p.category + " " + p.capabilities + " " + p.status);
+        let ok_q = ql == "" || hay.contains(ql);
+        let ok_cap = cap_t == "" || cap_t == "all" || csv_contains(p.capabilities, cap_t);
+        let ok_cat = cat_t == "" || cat_t == "all" || to_lower(p.category) == cat_t;
+        let ok_ai = !ai_free || p.ai_profile == "none";
+        if ok_q && ok_cap && ok_cat && ok_ai {
+            out.push(p);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Check whether all capabilities required by pkg are permitted by allow_uses_csv")
+pub fn missing_capabilities(pkg: RegPkg, allow_uses_csv: Str) -> Str {
+    if pkg.capabilities.trim() == "" { return ""; }
+    let sb = StrBuf.new();
+    var pos = 0;
+    var first = true;
+    while pos <= pkg.capabilities.len() {
+        let tail = pkg.capabilities.slice(pos, pkg.capabilities.len());
+        let c = str_find(tail, ",");
+        let need = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+        if need != "" && !csv_contains(allow_uses_csv, need) {
+            if !first { sb.push_str(","); }
+            sb.push_str(need);
+            first = false;
+        }
+        pos = if c < 0 { pkg.capabilities.len() + 1 } else { pos + c + 1 };
+    }
+    return sb.finish();
+}
+
+@intent("Verify consumer allow_uses and expected SHA-256 lock hash against a package record")
+pub fn verify_pkg_policy(pkg: RegPkg, allow_uses_csv: Str, expected_hash: Str) -> Str {
+    let missing = missing_capabilities(pkg, allow_uses_csv);
+    let exp = expected_hash.trim();
+    let hash_ok = exp == "" || exp == pkg.merkle_sha256;
+    if missing != "" {
+        return "{\"ok\":false,\"verified\":false,\"package\":\"" + json_escape(pkg.name) + "\",\"error\":\"E_DEP_CAPABILITY_VIOLATION: missing allow_uses [" + json_escape(missing) + "]\"}";
+    }
+    if !hash_ok {
+        return "{\"ok\":false,\"verified\":false,\"package\":\"" + json_escape(pkg.name) + "\",\"error\":\"E_LOCKFILE_MISMATCH: expected sha256 does not match registry\"}";
+    }
+    return "{\"ok\":true,\"verified\":true,\"package\":\"" + json_escape(pkg.name) + "\",\"version\":\"" + json_escape(pkg.version) + "\",\"sha256_merkle\":\"" + json_escape(pkg.merkle_sha256) + "\"}";
+}
+
+@desc("Loaded package catalog with backend source indicator")
+struct CatalogResult {
+    pkgs: List<RegPkg>,
+    backend: Str,
+}
+
+@intent("Load packages from Firestore falling back to canonical seed catalog when offline")
+fn load_catalog(cfg: FsConfig) -> CatalogResult {
+    match fs_list_packages(cfg) {
+        .Ok(list) => {
+            if list.len() > 0 {
+                return CatalogResult { pkgs: list, backend: "firestore" };
+            }
+            return CatalogResult { pkgs: seed_packages(), backend: "seed" };
+        },
+        .Err(e) => {
+            let _d = e.len();
+            return CatalogResult { pkgs: seed_packages(), backend: "seed" };
+        },
+    }
+}
+
+@intent("Verify publish token securely using Secret.expose and HMAC-SHA256")
+pub fn check_publish_token(expected: Secret<Str>, provided: Str) -> Bool {
+    if provided.trim() == "" { return false; }
+    return Secret.expose(expected, fn(secret_raw: Str) -> Bool {
+        let sig = hmac_sign("acorn-publish-v1", provided);
+        return hmac_verify("acorn-publish-v1", secret_raw, sig);
+    });
+}
+
+@intent("Handle POST /v1/packages with Secret token verification and schema validation")
+pub fn handle_publish_package(body: Str, cfg: FsConfig) -> Str {
+    let env_tok = match env.get("ACORN_PUBLISH_TOKEN") {
+        .Some(v) => v.trim(),
+        .None => "",
+    };
+    if env_tok == "" {
+        return http_response("503 Service Unavailable", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"ACORN_PUBLISH_TOKEN is not configured\"}");
+    }
+    let provided = json_get_str(body, "token");
+    if !check_publish_token(Secret.new(env_tok), provided) {
+        return http_response("401 Unauthorized", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"invalid publish token\"}");
+    }
+    let name = json_get_str(body, "name");
+    let ver = json_get_str(body, "version");
+    let summary = json_get_str(body, "summary");
+    if !is_valid_pkg_name(name) || !is_valid_version(ver) || summary.trim() == "" || summary.len() > 500 {
+        return http_response("422 Unprocessable Entity", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"invalid name, version, or summary\"}");
+    }
+    let caps = json_get_str(body, "capabilities");
+    let ai_raw = json_get_str(body, "ai_profile");
+    let ai_prof = if ai_raw == "" { "none" } else { ai_raw };
+    let cat_raw = json_get_str(body, "category");
+    let cat = if cat_raw == "" { "core" } else { cat_raw };
+    let pkg = mk_seed_pkg(
+        name, ver, summary, cat, caps,
+        json_get_str(body, "deps"), ai_prof,
+        json_get_str(body, "merkle_sha256"),
+        json_get_str(body, "source_snippet"),
+        json_get_int(body, "symbol_count", 0),
+        json_get_int(body, "test_count", 0),
+        json_get_int(body, "line_count", 0),
+        "verified",
+    );
+    match fs_upsert_package(cfg, pkg) {
+        .Ok(_) => {
+            return http_response("201 Created", "application/json; charset=utf-8", "{\"ok\":true,\"package\":" + pkg_to_json(pkg) + "}");
+        },
+        .Err(err) => {
+            return http_response("502 Bad Gateway", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}");
+        },
+    }
+}
+
+@intent("Dispatch HTTP requests for acorns.bitmunk.ai across UI, health, and REST API routes")
+pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let path = strip_query(raw_path);
+    let is_get = method == "GET" || method == "HEAD";
+    if method == "OPTIONS" { return http_response("204 No Content", "text/plain; charset=utf-8", ""); }
+    if is_get && path == "/favicon.ico" { return http_response("204 No Content", "image/x-icon", ""); }
+    if is_get && (path == "/" || path == "/index.html") {
+        return http_response_cached("200 OK", "text/html; charset=utf-8", "public, max-age=60, s-maxage=300", render_registry_html());
+    }
+    if is_get && path == "/styles.css" {
+        return http_response_cached("200 OK", "text/css; charset=utf-8", "public, max-age=300, s-maxage=3600", registry_css());
+    }
+    if is_get && path == "/app.js" {
+        return http_response_cached("200 OK", "application/javascript; charset=utf-8", "public, max-age=300, s-maxage=3600", registry_js());
+    }
+    let cfg = load_fs_config();
+    if is_get && path == "/health" {
+        let cat = load_catalog(cfg);
+        let payload = f"\{\"status\":\"ok\",\"service\":\"acorns-registry\",\"engine\":\"Bitmunk 0.1.0\",\"database\":\"{json_escape(cfg.database_id)}\",\"region\":\"{json_escape(cfg.region)}\",\"backend\":\"{cat.backend}\",\"package_count\":{cat.pkgs.len()}}";
+        return http_response("200 OK", "application/json; charset=utf-8", payload);
+    }
+    if is_get && path == "/v1/packages" {
+        let cat = load_catalog(cfg);
+        let q = query_param(raw_path, "q");
+        let cap = query_param(raw_path, "cap");
+        let ctg = query_param(raw_path, "cat");
+        let ai_raw = query_param(raw_path, "ai_free");
+        let ai_free = ai_raw == "1" || ai_raw == "true";
+        let matched = filter_packages(cat.pkgs, q, cap, ctg, ai_free);
+        let body_out = f"\{\"ok\":true,\"backend\":\"{cat.backend}\",\"database\":\"{json_escape(cfg.database_id)}\",\"count\":{matched.len()},\"packages\":{pkgs_to_json_array(matched)}}";
+        return http_response_cached("200 OK", "application/json; charset=utf-8", "public, max-age=15, s-maxage=60", body_out);
+    }
+    if is_get && path.starts_with("/v1/packages/") {
+        let name = path.slice(13, path.len());
+        if !is_valid_pkg_name(name) {
+            return http_response("400 Bad Request", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"invalid package name\"}");
+        }
+        let cat = load_catalog(cfg);
+        match find_pkg_by_name(cat.pkgs, name) {
+            .Some(pkg) => {
+                let b = f"\{\"ok\":true,\"backend\":\"{cat.backend}\",\"package\":{pkg_to_json(pkg)}}";
+                return http_response_cached("200 OK", "application/json; charset=utf-8", "public, max-age=30, s-maxage=120", b);
+            },
+            .None => {
+                return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"package not found\"}");
+            },
+        }
+    }
+    if method == "POST" && path == "/v1/verify" {
+        match Json.decode_validated<VerifyReq>(body) {
+            .Ok(req) => {
+                let cat = load_catalog(cfg);
+                match find_pkg_by_name(cat.pkgs, req.package_name) {
+                    .Some(pkg) => {
+                        let out = verify_pkg_policy(pkg, req.allow_uses, req.lock_hash);
+                        let st = if out.contains("\"ok\":true") { "200 OK" } else { "422 Unprocessable Entity" };
+                        return http_response(st, "application/json; charset=utf-8", out);
+                    },
+                    .None => {
+                        return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"verified\":false,\"error\":\"package not found\"}");
+                    },
+                }
+            },
+            .Err(err) => {
+                return http_response("422 Unprocessable Entity", "application/json; charset=utf-8", "{\"ok\":false,\"verified\":false,\"error\":\"" + json_escape(err) + "\"}");
+            },
+        }
+    }
+    if method == "POST" && path == "/v1/packages" {
+        return handle_publish_package(body, cfg);
+    }
+    return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"route not found\"}");
+}
+
+test "router serves cached UI, health, filtered catalog, verify, and publish auth checks" {
+    let idx = handle_http_request("GET", "/", "");
+    assert(idx.contains("<!DOCTYPE html>"));
+    assert(idx.contains("Cache-Control: public, max-age=60, s-maxage=300"));
+    assert(handle_http_request("GET", "/styles.css", "").contains("Cache-Control: public, max-age=300, s-maxage=3600"));
+    assert(handle_http_request("GET", "/app.js", "").contains("Cache-Control: public, max-age=300, s-maxage=3600"));
+    let h = handle_http_request("GET", "/health", "");
+    assert(h.contains("\"service\":\"acorns-registry\""));
+    assert(h.contains("Cache-Control: no-store"));
+    let pkgs = handle_http_request("GET", "/v1/packages?q=bmdock&ai_free=1", "");
+    assert(pkgs.contains("bmdock"));
+    assert(pkgs.contains("Cache-Control: public, max-age=15, s-maxage=60"));
+    let one = handle_http_request("GET", "/v1/packages/bm_web_kit", "");
+    assert(one.contains("d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5"));
+    assert(handle_http_request("GET", "/v1/packages/missing_pkg", "").contains("404 Not Found"));
+    assert(handle_http_request("GET", "/v1/packages/BAD!", "").contains("400 Bad Request"));
+    let ok_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"\"}");
+    assert(ok_ver.contains("\"verified\":true"));
+    let bad_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bmdock\",\"allow_uses\":\"io\",\"lock_hash\":\"\"}");
+    assert(bad_ver.contains("E_DEP_CAPABILITY_VIOLATION"));
+    assert(handle_http_request("POST", "/v1/packages", "{}").contains("503 Service Unavailable"));
+    assert(check_publish_token(Secret.new("abc"), "abc"));
+    assert(!check_publish_token(Secret.new("abc"), "xyz"));
+    assert_eq(handle_publish_package("{}", load_fs_config()).contains("503"), true);
+    assert_eq(missing_capabilities(seed_packages()[0], "io"), "crypto");
+    assert_eq(filter_packages(seed_packages(), "", "crypto", "web", true).len(), 2);
+}

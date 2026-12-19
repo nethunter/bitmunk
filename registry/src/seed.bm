@@ -1,0 +1,176 @@
+module registry.seed uses { crypto }
+import types;
+import bm_web_kit.security;
+
+@intent("Format a Dep manifest snippet for acorn.bm")
+pub fn mk_dep_snippet(name: Str, caps: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("Dep { name: \"");
+    sb.push_str(name);
+    sb.push_str("\", path: \"store:<sha256>\", allow_uses: [");
+    if caps.trim() != "" {
+        var pos = 0;
+        var first = true;
+        while pos <= caps.len() {
+            let tail = caps.slice(pos, caps.len());
+            let c = str_find(tail, ",");
+            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+            if seg != "" {
+                if !first { sb.push_str(", "); }
+                sb.push_str("\"");
+                sb.push_str(seg);
+                sb.push_str("\"");
+                first = false;
+            }
+            pos = if c < 0 { caps.len() + 1 } else { pos + c + 1 };
+        }
+    }
+    sb.push_str("] }");
+    return sb.finish();
+}
+
+@intent("Construct a verified RegPkg record computing a fallback SHA-256 when hash is blank")
+pub fn mk_seed_pkg(
+    name: Str,
+    version: Str,
+    summary: Str,
+    category: Str,
+    capabilities: Str,
+    deps: Str,
+    ai_profile: Str,
+    merkle: Str,
+    snippet: Str,
+    symbol_count: Int,
+    test_count: Int,
+    line_count: Int,
+    status: Str,
+) -> RegPkg {
+    let digest = if is_sha256_hex(merkle) {
+        merkle
+    } else {
+        sha256_text(name + "@" + version + "|" + capabilities + "|" + ai_profile)
+    };
+    return RegPkg {
+        name: name,
+        version: version,
+        summary: summary,
+        category: category,
+        capabilities: capabilities,
+        deps: deps,
+        ai_profile: ai_profile,
+        merkle_sha256: digest,
+        repository: "https://github.com/nethunter/bitmunk",
+        author: "nethunter",
+        manifest_text: mk_dep_snippet(name, capabilities),
+        source_snippet: snippet,
+        symbol_count: symbol_count,
+        test_count: test_count,
+        line_count: line_count,
+        status: status,
+    };
+}
+
+@intent("Return the canonical seed catalog of real Bitmunk packages and planned bindings")
+pub fn seed_packages() -> List<RegPkg> {
+    let p1 = mk_seed_pkg(
+        "bm_web_kit", "0.1.0",
+        "Zero-dependency web security kit with parameterized sql, XSS-safe html, HMAC signing, and Secret redaction.",
+        "web", "crypto", "", "none",
+        "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5",
+        "pub fn greeting_template(name: Str) -> Interp {\n    return html\"<h1>Hello {escape_html(name)}</h1>\";\n}",
+        12, 4, 163, "verified",
+    );
+    let p2 = mk_seed_pkg(
+        "bmdock", "0.1.0",
+        "Daemonless FROM scratch OCI and Docker container compiler written purely in Bitmunk.",
+        "container", "io,fs,env,proc,crypto,net,secret.expose", "", "none",
+        "b7e11b5fbbf321fa4b52b7a11d97b036372c905ad40f968006c757683127800b",
+        "let bundle = build_oci_bundle(app, elf_bytes, img_ref, \"65532:65532\", \"8080/tcp\", prov);",
+        36, 8, 1369, "verified",
+    );
+    let p3 = mk_seed_pkg(
+        "acorn", "0.1.0",
+        "Standalone SHA-256 Merkle hash-locked, capability-sandboxed package manager for Bitmunk.",
+        "core", "io,fs,env,crypto,proc", "", "none",
+        "4d50c11368e54603cff90fcd97af6d855fa969184a47985a8a9dae99135c44d6",
+        "let ok = cmd_verify(\".\", true);",
+        80, 10, 1420, "verified",
+    );
+    let p4 = mk_seed_pkg(
+        "bitmunk", "0.1.0",
+        "Self-hosted offline Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
+        "core", "io,fs,env,crypto,proc", "", "none",
+        "8c4d898aca5c952d2fcf88c256775f58fe35c9f8bddd9723b94f763549313ad0",
+        "pub fn main() -> Int {\n    return drv_execute(drv_parse_args(env.args()));\n}",
+        455, 37, 8950, "verified",
+    );
+    let p5 = mk_seed_pkg(
+        "web_primitives_poc", "0.1.0",
+        "End-to-end web showcase combining Decimal billing, defer cleanup, and bounded par_map.",
+        "web", "io,crypto", "bm_web_kit", "none", "",
+        "let out = par_map(orders, limit: 4, timeout: 2s, fn(item: Str) -> Str {\n    return process_order(item);\n});",
+        8, 3, 172, "bundled",
+    );
+    let p6 = mk_seed_pkg(
+        "ai_triage_engine", "0.1.0",
+        "Concurrent support triage engine powered by decide<T>, Score<1, 5>, and answer<DraftReply>.",
+        "ai", "io,ai.decide,ai.answer", "", "cascade", "",
+        "let batch = par {\n    route: decide<Queue>(ctx, \"Which queue?\"),\n    urg: decide<Score<1, 5>>(ctx, \"Urgency?\"),\n} timeout(10s);",
+        14, 5, 290, "bundled",
+    );
+    let p7 = mk_seed_pkg(
+        "sqlite_kit", "0.1.0",
+        "Embedded SQLite driver accepting only parameterized sql\"...\" tagged Interp queries.",
+        "database", "fs", "bm_web_kit", "none", "",
+        "let rows = db.query(conn, sql\"SELECT * FROM pkgs WHERE name = {name}\")?;",
+        10, 4, 240, "planned-binding",
+    );
+    let p8 = mk_seed_pkg(
+        "macos_ui", "0.1.0",
+        "Native macOS AppKit and SwiftUI bindings for declarative Bitmunk desktop apps.",
+        "macos", "io", "", "none", "",
+        "let win = macos.window(\"Bitmunk\", 960, 640);",
+        12, 3, 280, "planned-binding",
+    );
+    let p9 = mk_seed_pkg(
+        "android_sdk", "0.1.0",
+        "Android NDK and Jetpack Compose activity, deep-link intent, and UI bindings.",
+        "android", "io,fs,net", "", "none", "",
+        "let route = android.intent_route(intent_uri);",
+        14, 4, 310, "planned-binding",
+    );
+    return [p1, p2, p3, p4, p5, p6, p7, p8, p9];
+}
+
+@intent("Look up a package by exact name in a list")
+pub fn find_pkg_by_name(pkgs: List<RegPkg>, target: Str) -> Option<RegPkg> {
+    var i = 0;
+    while i < pkgs.len() {
+        if pkgs[i].name == target { return .Some(pkgs[i]); }
+        i = i + 1;
+    }
+    return .None;
+}
+
+test "seed catalog provides verified hashes manifests and lookups" {
+    let all = seed_packages();
+    assert_eq(all.len(), 9);
+    var i = 0;
+    while i < all.len() {
+        assert(is_valid_pkg_name(all[i].name));
+        assert(is_sha256_hex(all[i].merkle_sha256));
+        assert(all[i].manifest_text.contains(all[i].name));
+        i = i + 1;
+    }
+    match find_pkg_by_name(all, "bm_web_kit") {
+        .Some(p) => assert_eq(p.merkle_sha256, "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5"),
+        .None => assert(false),
+    }
+    var found_missing = false;
+    match find_pkg_by_name(all, "missing_pkg") {
+        .Some(_) => { found_missing = true; },
+        .None => { found_missing = false; },
+    }
+    assert(!found_missing);
+    assert(mk_dep_snippet("foo", "io,crypto").contains("\"crypto\""));
+}
