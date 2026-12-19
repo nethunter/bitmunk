@@ -191,3 +191,12 @@ Commands (standalone `acorn` binary built from `acorn/`):
 - **Capability DI**: `uses { ... }` modules are auditable and swappable in unit tests via `with mock { ... }` and helper injection.
 - **Scoped cleanup**: `defer { ... }` guarantees LIFO transaction rollback or resource cleanup on every exit path.
 - **Exact money & stdlib**: `Decimal` (`19.99d`), `Uuid.v4()` / `Uuid.parse()`, `crypto.sha256_hex` / `hmac_sha256_hex` / `argon2_hash` / `argon2_verify`, `http.get` / `http.post_json`, and `par_map` M:N request handling.
+
+## 8. Mandatory Container Packaging & Deployment (`bmdock`)
+
+Every Bitmunk service or binary container build and deployment (Cloud Run `BYOP`, Docker, OCI registries) MUST use **`bmdock`** to build a minimal, daemonless **`FROM scratch`** static musl OCI container image instead of `--no-build --base-image=osonly24` or hand-written Dockerfiles:
+
+- Build & package via `bitmunk build <path> --release --static --docker -t <registry>/<repo>/<image>:<tag>` (or `bin/bmdock build <path> --tag <image:tag> [--push] [--load] [--port 8080/tcp]`), pushing directly to Artifact Registry / your OCI registry and deploying to Cloud Run via `gcloud run deploy <service> --image=<registry>/<repo>/<image>:<tag> ...`.
+- Only fall back to `--no-build --base-image=osonly24 --run-upload` when deploying to a **Starter Tier** GCP project that blocks custom images / Artifact Registry.
+- Bitmunk's musl runtime embeds `rustls` and `webpki-roots` directly into the static ELF binary, so `FROM scratch` images require zero OS base layer and no `/etc/ssl/certs`.
+
