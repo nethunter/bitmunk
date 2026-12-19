@@ -13,6 +13,7 @@ pub struct AcornArch {
 @desc("Declared package dependency in acorn.bm")
 pub struct AcornDep {
     pub name: Str,
+    pub version: Str,
     pub path: Str,
     pub git: Str,
     pub allow_uses: List<Str>,
@@ -31,6 +32,7 @@ pub struct AcornManifest {
 @desc("Single pinned dependency entry in acorn.lock.json")
 pub struct AcornLockEntry {
     pub name: Str,
+    pub version: Str,
     pub source: Str,
     pub merkle_sha256: Str,
     pub allow_uses: List<Str>,
@@ -50,13 +52,13 @@ pub fn manifest_default_arch() -> AcornArch {
 @intent("Create a sentinel empty AcornDep for 1-indexed typed lists")
 pub fn manifest_seed_dep() -> AcornDep {
     let empty: List<Str> = [""];
-    AcornDep { name: "", path: "", git: "", allow_uses: empty }
+    AcornDep { name: "", version: "", path: "", git: "", allow_uses: empty }
 }
 
 @intent("Create a sentinel empty AcornLockEntry for 1-indexed typed lists")
 pub fn manifest_seed_lock() -> AcornLockEntry {
     let empty: List<Str> = [""];
-    AcornLockEntry { name: "", source: "", merkle_sha256: "", allow_uses: empty }
+    AcornLockEntry { name: "", version: "", source: "", merkle_sha256: "", allow_uses: empty }
 }
 
 @intent("Create a default AcornManifest when acorn.bm is absent")
@@ -154,7 +156,9 @@ fn mc_parse_dep(c_in: ManCur) -> ManDepRes {
         if mc_peek(c) == ":" { c = mc_bump(c); };
         c = mc_skip_ws(c);
         if kr.val == "name" { let sr = mc_read_str(c); c = sr.cur; dep.name = sr.val; }
-        else if kr.val == "path" {
+        else if kr.val == "version" {
+            if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; dep.version = sr.val; } else { c = mc_skip_val(c); };
+        } else if kr.val == "path" {
             if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; dep.path = sr.val; } else { c = mc_skip_val(c); };
         } else if kr.val == "git" {
             if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; dep.git = sr.val; } else { c = mc_skip_val(c); };
@@ -248,6 +252,7 @@ pub fn manifest_format_bm(m: AcornManifest) -> Str {
         while i < m.deps.len() {
             let d = m.deps[i];
             sb.push("        Dep {\n            name: \"" + man_escape_str(d.name) + "\"");
+            if d.version != "" { sb.push(",\n            version: \"" + man_escape_str(d.version) + "\""); };
             if d.path != "" { sb.push(",\n            path: \"" + man_escape_str(d.path) + "\""); };
             if d.git != "" { sb.push(",\n            git: \"" + man_escape_str(d.git) + "\""); };
             let caps = man_sort_dedup_strs(d.allow_uses);
@@ -346,7 +351,7 @@ pub fn manifest_build_lock(proj_dir: Str, m: AcornManifest) -> List<AcornLockEnt
             src = d.git;
             sha = crypto.sha256_hex(d.git);
         };
-        out.push(AcornLockEntry { name: d.name, source: src, merkle_sha256: sha, allow_uses: caps });
+        out.push(AcornLockEntry { name: d.name, version: d.version, source: src, merkle_sha256: sha, allow_uses: caps });
         i = i + 1;
     }
     out
@@ -361,6 +366,7 @@ pub fn manifest_format_lock_json(entries: List<AcornLockEntry>) -> Str {
     while i < entries.len() {
         let e = entries[i];
         sb.push("  \"" + man_escape_str(e.name) + "\": {\n");
+        if e.version != "" { sb.push("    \"version\": \"" + man_escape_str(e.version) + "\",\n"); };
         if e.source != "" { sb.push("    \"path\": \"" + man_escape_str(e.source) + "\",\n"); };
         sb.push("    \"sha256_merkle\": \"" + man_escape_str(e.merkle_sha256) + "\",\n");
         let caps = man_sort_dedup_strs(e.allow_uses);
@@ -400,6 +406,7 @@ pub fn manifest_parse_lock_json(raw: Str) -> List<AcornLockEntry> {
             if mc_peek(sub) == "}" { c = mc_bump(sub); } else { c = sub; };
         } else if mc_peek(c) == "{" {
             c = mc_bump(c);
+            let mut ver = "";
             let mut src = "";
             let mut sha = "";
             let mut caps: List<Str> = [""];
@@ -410,7 +417,9 @@ pub fn manifest_parse_lock_json(raw: Str) -> List<AcornLockEntry> {
                 c = mc_skip_ws(fk.cur);
                 if mc_peek(c) == ":" { c = mc_bump(c); };
                 c = mc_skip_ws(c);
-                if (fk.val == "path" || fk.val == "source") && mc_peek(c) == "\"" {
+                if fk.val == "version" && mc_peek(c) == "\"" {
+                    let sr = mc_read_str(c); c = sr.cur; ver = sr.val;
+                } else if (fk.val == "path" || fk.val == "source") && mc_peek(c) == "\"" {
                     let sr = mc_read_str(c); c = sr.cur; src = sr.val;
                 } else if (fk.val == "sha256_merkle" || fk.val == "merkle_sha256") && mc_peek(c) == "\"" {
                     let sr = mc_read_str(c); c = sr.cur; sha = sr.val;
@@ -420,7 +429,7 @@ pub fn manifest_parse_lock_json(raw: Str) -> List<AcornLockEntry> {
                 c = mc_skip_ws(c);
                 if mc_peek(c) == "," { c = mc_bump(c); };
             }
-            if kr.val != "" { out.push(AcornLockEntry { name: kr.val, source: src, merkle_sha256: sha, allow_uses: caps }); };
+            if kr.val != "" { out.push(AcornLockEntry { name: kr.val, version: ver, source: src, merkle_sha256: sha, allow_uses: caps }); };
         } else { c = mc_skip_val(c); };
         c = mc_skip_ws(c);
         if mc_peek(c) == "," { c = mc_bump(c); };

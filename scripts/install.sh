@@ -150,9 +150,7 @@ if [ -f "${EXTRACTED}/README.md" ]; then
     cp "${EXTRACTED}/README.md" "${INSTALL_DIR}/README.md"
 fi
 chmod 0755 "${INSTALL_DIR}/bin/bitmunk"
-if [ ! -e "${INSTALL_DIR}/bin/acorn" ] && [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
-    ln -sf bitmunk "${INSTALL_DIR}/bin/acorn"
-elif [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
+if [ -f "${INSTALL_DIR}/bin/acorn" ] && [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
     chmod 0755 "${INSTALL_DIR}/bin/acorn"
 fi
 if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
@@ -164,8 +162,8 @@ fi
 
 echo ""
 echo "Installed Bitmunk ${VERSION} to ${INSTALL_DIR}"
-echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk (self-hosted)"
-echo "  acorn:   ${INSTALL_DIR}/bin/acorn (self-hosted -> bitmunk)"
+echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk (offline self-hosted)"
+echo "  acorn:   ${INSTALL_DIR}/bin/acorn (standalone package manager)"
 if [ -f "${INSTALL_DIR}/bin/bmdock" ]; then
     echo "  bmdock:  ${INSTALL_DIR}/bin/bmdock"
 fi

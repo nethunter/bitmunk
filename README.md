@@ -153,8 +153,8 @@ make selfhost
 - **One-time bootstrap & runtime build only**: **Rust** (`rustc`/`cargo`) to compile `runtime/` (`libbitmunk_rt.a`, `libbitmunk_ai.a`) and the frozen minimal bootstrap seed in `stage0/`.
 
 Once bootstrapped, artifacts live in `bin/` and `lib/`:
-- `bin/bitmunk` — **Unified self-hosted Bitmunk compiler** (built from `src/`)
-- `bin/acorn` — **Self-hosted Acorn package manager CLI** (multi-call symlink `-> bitmunk`)
+- `bin/bitmunk` — **Offline self-hosted Bitmunk compiler** (built from `src/`, zero `net` capability)
+- `bin/acorn` — **Standalone Acorn package manager** (built from `acorn/` by `bin/bitmunk`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (from `stage0/`, used only to compile `src/` into Stage 1)
 - `lib/libbitmunk_rt.a` — Core native runtime (ARC, collections, M:N scheduler, HTTP, crypto, liveness)
 - `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
@@ -175,22 +175,26 @@ git push origin v0.1.0
 ```bash
 export PATH="$PWD/bin:$PATH"
 
-# Use the default self-hosted Bitmunk compiler
+# Use the offline self-hosted Bitmunk compiler
 bitmunk --version
 bitmunk check . --json
 bitmunk test .
 bitmunk run path/to/hello.bm
 bitmunk build path/to/app -o /tmp/app --emit-c /tmp/app.c
 
-# Use Acorn (self-hosted multi-call CLI -> bin/bitmunk) for package management
-# and full compiler workflows (AI operators, concurrency, deadcode telemetry, symbol maps)
-acorn new hello_bm
+# Use standalone Acorn for templates, content-addressable store, and package workflows
+acorn templates
+acorn new hello_bm --template cli
+acorn new my_mac_app --template macos-ui
+acorn new my_android_app --template android-app
 acorn check hello_bm --json
 acorn test hello_bm --json
 acorn build hello_bm
 ./hello_bm/target/hello_bm
 acorn deadcode hello_bm --json
 acorn map hello_bm --json
+acorn store status
+acorn search macos
 # Compile directly to a single-binary FROM scratch Docker/OCI image (powered by bmdock)
 make runtime-musl
 bitmunk build examples/web_primitives_poc --docker -t bitmunk/web_primitives_poc:v1 --load
@@ -200,7 +204,7 @@ docker run --rm --read-only bitmunk/web_primitives_poc:v1
 BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 ```
 
-> **Note**: Both `bin/bitmunk` and `bin/acorn` (`-> bitmunk`) are built 100% from the self-hosted compiler in `src/` with full language, AI (`decide<T>`/`answer<T>`), concurrency (`par`/`par_map`/`race`), Acorn package management, `deadcode`, `map`, `--static`, `--docker`, `--emit-llvm`, and `--emit-asm` support. `stage0/` is a frozen minimal bootstrap-only seed that never needs new language or CLI features.
+> **Note**: `bin/bitmunk` (`src/`) is the offline self-hosted compiler (automatically enforcing `acorn.lock.json` Merkle hashes unless `--unlocked` is passed), and `bin/acorn` (`acorn/`) is a standalone Bitmunk package manager with a `pnpm`-style content-addressable store (`~/.acorn/store/v1/<sha256_merkle>`) and quick-start/platform binding templates. `stage0/` is a frozen minimal bootstrap-only seed that never needs new language or CLI features.
 
 ---
 
@@ -220,7 +224,8 @@ BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 bitmunk/
 ├── acorn.bm                    # Root Bitmunk compiler package manifest
 ├── acorn.lock.json             # Deterministic lockfile for the root package
-├── src/                        # Unified self-hosted Bitmunk compiler & Acorn CLI (.bm modules)
+├── src/                        # Offline self-hosted Bitmunk compiler (.bm modules)
+├── acorn/                      # Standalone Acorn package manager, store & templates (.bm package)
 ├── bmdock/                     # Native scratch Docker/OCI container compiler written in Bitmunk (.bm)
 ├── examples/                   # ai_triage_engine, bm_web_kit, web_primitives_poc
 ├── website/                    # Native Bitmunk HTTP server powering bitmunk.ai
@@ -233,8 +238,8 @@ bitmunk/
 │   └── ai/                     # libbitmunk_ai.a (Laya, Gemini Decision 2, Cascade, Qwen, Gemini)
 ├── stage0/                     # Frozen minimal Stage-0 bootstrap-only seed compiler (Rust)
 ├── scripts/
-│   └── bootstrap.sh            # Builds runtime/, minimal stage0/, and proves Stage 0 -> 1 -> 2 == 3
-├── Makefile                    # Entrypoints: make, make selfhost, make runtime-musl, make bmdock, make test
+│   └── bootstrap.sh            # Builds runtime/, minimal stage0/, Stage 0 -> 1 -> 2 == 3, and acorn/
+├── Makefile                    # Entrypoints: make, make selfhost, make acorn, make bmdock, make test
 ├── skill/SKILL.md              # Agent skill for writing and maintaining Bitmunk code
 └── docs/                       # Full language, AI, Acorn, diagnostic, and compiler documentation
 ```

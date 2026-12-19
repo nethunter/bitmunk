@@ -1,0 +1,224 @@
+module acorn.store uses { fs, crypto, env, io }
+
+import scan
+import manifest
+
+@desc("Ecosystem catalog entry for acorn search preview")
+pub struct CatalogEntry {
+    pub name: Str,
+    pub version: Str,
+    pub category: Str,
+    pub caps: Str,
+    pub status: Str,
+    pub summary: Str,
+}
+
+@intent("Resolve the content-addressable Acorn package store root directory")
+pub fn store_root() -> Str {
+    match env.get("ACORN_STORE_DIR") {
+        Some(v) => { if v != "" { return path_strip_slash(v); }; },
+        None => {},
+    }
+    match env.get("HOME") {
+        Some(h) => { if h != "" { return path_strip_slash(h) + "/.acorn/store/v1"; }; },
+        None => {},
+    }
+    ".acorn/store/v1"
+}
+
+@intent("Return the store directory path for a given package Merkle SHA-256")
+pub fn store_pkg_dir(sha: Str) -> Str {
+    store_root() + "/" + sha
+}
+
+@intent("Return true if a Merkle-hashed package directory exists in the local store")
+pub fn store_has(sha: Str) -> Bool {
+    sha != "" && fs.is_dir(store_pkg_dir(sha))
+}
+
+@intent("Copy a package directory tree into the store skipping build and VCS directories")
+fn store_copy_tree(src_root: Str, dest_root: Str) -> Result<Unit, Str> {
+    let files = man_sort_dedup_strs(man_collect_rel_files(src_root, "", [""]));
+    let mut i = 1;
+    while i < files.len() {
+        let rel = files[i];
+        let src_file = src_root + "/" + rel;
+        let dest_file = dest_root + "/" + rel;
+        let parent = path_dirname(dest_file);
+        match fs.mkdir_all(parent) {
+            Ok(_) => {},
+            Err(e) => { return Err("failed to create store dir `" + parent + "`: " + e); },
+        }
+        match fs.read_bytes(src_file) {
+            Ok(data) => {
+                match fs.write_bytes(dest_file, data) {
+                    Ok(_) => {},
+                    Err(e) => { return Err("failed to write `" + dest_file + "`: " + e); },
+                }
+            },
+            Err(e) => { return Err("failed to read `" + src_file + "`: " + e); },
+        }
+        i = i + 1;
+    }
+    Ok(())
+}
+
+@intent("Compute Merkle SHA-256 and import a package directory into the content-addressable store")
+pub fn store_import_dir(src_dir: Str) -> Result<Str, Str> {
+    if !fs.is_dir(src_dir) {
+        return Err("source directory `" + src_dir + "` does not exist");
+    }
+    let sha = manifest_dir_merkle_sha256(src_dir);
+    let dest = store_pkg_dir(sha);
+    if fs.is_dir(dest) {
+        let existing = manifest_dir_merkle_sha256(dest);
+        if existing == sha { return Ok(sha); };
+    }
+    match fs.mkdir_all(dest) {
+        Ok(_) => {},
+        Err(e) => { return Err("failed to create store entry `" + dest + "`: " + e); },
+    }
+    match store_copy_tree(src_dir, dest) {
+        Ok(_) => Ok(sha),
+        Err(e) => Err(e),
+    }
+}
+
+@intent("List Merkle SHA-256 entries currently stored under store_root")
+fn store_list_entries() -> List<Str> {
+    let root = store_root();
+    let mut out: List<Str> = [""];
+    if !fs.is_dir(root) { return out; };
+    match fs.read_dir(root) {
+        Ok(items) => {
+            let mut i = 0;
+            while i < items.len() {
+                let name = items[i];
+                if fs.is_dir(root + "/" + name) { out.push(name); };
+                i = i + 1;
+            }
+        },
+        Err(e) => { let _d = e.len(); },
+    }
+    man_sort_dedup_strs(out)
+}
+
+@intent("Inspect local content-addressable Acorn store status or path")
+pub fn cmd_store(subcmd: Str, json: Bool) -> Int {
+    let root = store_root();
+    if subcmd == "path" {
+        if json { println("{\"store\":\"" + man_escape_str(root) + "\"}"); }
+        else { println(root); };
+        return 0;
+    }
+    let entries = store_list_entries();
+    let mut ok_count = 0;
+    let mut bad_count = 0;
+    let sb = StrBuf.new();
+    sb.push("[");
+    let mut i = 1;
+    while i < entries.len() {
+        let sha = entries[i];
+        let dir = store_pkg_dir(sha);
+        let m = manifest_load(dir);
+        let valid = manifest_dir_merkle_sha256(dir) == sha;
+        if valid { ok_count = ok_count + 1; } else { bad_count = bad_count + 1; };
+        if i > 1 { sb.push(","); };
+        sb.push("{\"sha256_merkle\":\"" + man_escape_str(sha) + "\",\"name\":\"" + man_escape_str(m.name) + "\",\"version\":\"" + man_escape_str(m.version) + "\",\"valid\":" + Str.from_bool(valid) + "}");
+        if !json {
+            let status = if valid { "ok" } else { "corrupt" };
+            let short_sha = if sha.len() > 12 { sha.slice(0, 12) } else { sha };
+            println("  " + m.name + " v" + m.version + " (" + short_sha + ", " + status + ")");
+        };
+        i = i + 1;
+    }
+    sb.push("]");
+    if json {
+        println("{\"store\":\"" + man_escape_str(root) + "\",\"count\":" + Str.from_int(entries.len() - 1) + ",\"valid\":" + Str.from_int(ok_count) + ",\"corrupt\":" + Str.from_int(bad_count) + ",\"entries\":" + sb.finish() + "}");
+    } else {
+        println("store: " + root + " (" + Str.from_int(ok_count) + " valid, " + Str.from_int(bad_count) + " corrupt)");
+    };
+    if bad_count > 0 { 1 } else { 0 }
+}
+
+@intent("Return built-in ecosystem catalog entries including planned platform bindings")
+pub fn builtin_catalog() -> List<CatalogEntry> {
+    let mut out: List<CatalogEntry> = [];
+    out.push(CatalogEntry { name: "bm_web_kit", version: "0.1.0", category: "web", caps: "crypto", status: "bundled", summary: "Parameterized SQL/HTML builders, session signing, and CSRF primitives." });
+    out.push(CatalogEntry { name: "bmdock", version: "0.1.0", category: "container", caps: "io,fs,env,proc,crypto,net,secret.expose", status: "bundled", summary: "Scratch OCI/Docker image compiler and registry pusher written in Bitmunk." });
+    out.push(CatalogEntry { name: "macos_ui", version: "0.1.0", category: "macos", caps: "io", status: "planned-binding", summary: "Native macOS AppKit/SwiftUI bindings for declarative desktop apps." });
+    out.push(CatalogEntry { name: "android_sdk", version: "0.1.0", category: "android", caps: "io,fs,net", status: "planned-binding", summary: "Android NDK/Jetpack activity, intent, and UI bindings." });
+    out.push(CatalogEntry { name: "metal_gpu", version: "0.1.0", category: "gpu", caps: "io", status: "planned-binding", summary: "Apple Metal compute and render pipeline bindings." });
+    out.push(CatalogEntry { name: "sqlite_kit", version: "0.1.0", category: "database", caps: "fs", status: "planned-binding", summary: "Embedded SQLite driver with sql tagged-string bindings." });
+    out
+}
+
+@intent("Search cached store entries and built-in ecosystem catalog packages")
+pub fn cmd_search(query: Str, json: Bool) -> Int {
+    let q = query.trim();
+    let cat = builtin_catalog();
+    let store_entries = store_list_entries();
+    let sb = StrBuf.new();
+    sb.push("[");
+    let mut shown = 0;
+    let mut i = 1;
+    while i < store_entries.len() {
+        let sha = store_entries[i];
+        let m = manifest_load(store_pkg_dir(sha));
+        let hay = m.name + " " + sha;
+        if q == "" || hay.contains(q) {
+            if shown > 0 { sb.push(","); };
+            sb.push("{\"name\":\"" + man_escape_str(m.name) + "\",\"version\":\"" + man_escape_str(m.version) + "\",\"category\":\"local-store\",\"caps\":\"\",\"status\":\"cached\",\"sha256_merkle\":\"" + man_escape_str(sha) + "\",\"summary\":\"Cached in local content-addressable store\"}");
+            if !json { println(m.name + " v" + m.version + " [cached] " + sha.slice(0, 12)); };
+            shown = shown + 1;
+        };
+        i = i + 1;
+    }
+    let mut ci = 0;
+    while ci < cat.len() {
+        let e = cat[ci];
+        let hay = e.name + " " + e.category + " " + e.summary + " " + e.status;
+        if q == "" || hay.contains(q) {
+            if shown > 0 { sb.push(","); };
+            sb.push("{\"name\":\"" + man_escape_str(e.name) + "\",\"version\":\"" + man_escape_str(e.version) + "\",\"category\":\"" + man_escape_str(e.category) + "\",\"caps\":\"" + man_escape_str(e.caps) + "\",\"status\":\"" + man_escape_str(e.status) + "\",\"summary\":\"" + man_escape_str(e.summary) + "\"}");
+            if !json { println(e.name + " v" + e.version + " [" + e.status + "] (" + e.category + ") - " + e.summary); };
+            shown = shown + 1;
+        };
+        ci = ci + 1;
+    }
+    sb.push("]");
+    if json {
+        println("{\"query\":\"" + man_escape_str(q) + "\",\"count\":" + Str.from_int(shown) + ",\"results\":" + sb.finish() + "}");
+    } else if shown == 0 {
+        println("no packages matched `" + q + "` (remote registry not yet configured)");
+    };
+    0
+}
+
+test "store imports verifies lists and searches content-addressable packages" {
+    let base = "/tmp/acorn_store_unit_test";
+    let pkg = base + "/sample_lib";
+    let _ = fs.mkdir_all(pkg + "/src");
+    let _ = fs.write_str(pkg + "/acorn.bm", manifest_format_bm(manifest_default("sample_lib")));
+    let _ = fs.write_str(pkg + "/src/lib.bm", "module sample_lib uses {}\npub fn twice(n: Int) -> Int { n * 2 }\n");
+    let imp = store_import_dir(pkg);
+    match imp {
+        Ok(sha) => {
+            assert_eq(sha.len(), 64);
+            assert(store_has(sha), "store has imported sha");
+            assert_eq(cmd_store("path", true), 0);
+            assert_eq(cmd_store("status", true), 0);
+            assert_eq(cmd_search("macos", true), 0);
+            assert_eq(cmd_search("sample_lib", false), 0);
+            assert_eq(cmd_search("zzz_no_match_zzz", false), 0);
+        },
+        Err(e) => {
+            assert(false, "store_import_dir failed: " + e);
+        },
+    }
+    let bad = store_import_dir(base + "/does_not_exist");
+    match bad {
+        Ok(_) => { assert(false, "expected error for missing dir"); },
+        Err(e) => { assert(e.contains("does not exist"), "missing dir error"); },
+    }
+}

@@ -15,7 +15,7 @@ echo "==> [2/3] Building frozen minimal Stage-0 bootstrap seed (stage0/)"
 cargo build --release --manifest-path "$REPO_ROOT/stage0/Cargo.toml"
 cp "$REPO_ROOT/stage0/target/release/bitmunk-stage0" "$REPO_ROOT/bin/bitmunk-stage0"
 
-echo "==> [3/3] Bootstrapping self-hosted Bitmunk compiler & Acorn CLI (Stage 0 -> 1 -> 2 == 3)"
+echo "==> [3/4] Bootstrapping self-hosted Bitmunk compiler (Stage 0 -> 1 -> 2 == 3)"
 BITMUNK_HOME="$REPO_ROOT" "$REPO_ROOT/bin/bitmunk-stage0" build "$REPO_ROOT" \
     -o "$BOOTSTRAP_DIR/bitmunk-stage1"
 
@@ -41,12 +41,25 @@ echo "==> Running self-hosted inline tests (Stage 2)"
 BITMUNK_HOME="$REPO_ROOT" "$BOOTSTRAP_DIR/bitmunk-stage2" test "$REPO_ROOT"
 
 cp "$BOOTSTRAP_DIR/bitmunk-stage2" "$REPO_ROOT/bin/bitmunk"
-ln -sf bitmunk "$REPO_ROOT/bin/acorn"
+rm -f "$REPO_ROOT/bin/acorn"
+
+echo "==> [4/4] Building standalone Acorn package manager (acorn/)"
+BITMUNK_HOME="$REPO_ROOT" "$REPO_ROOT/bin/bitmunk" build "$REPO_ROOT/acorn" \
+    --release \
+    -o "$REPO_ROOT/bin/acorn" \
+    --emit-c "$BOOTSTRAP_DIR/acorn.c"
+
+ACORN_AI_SYMS="$(nm "$REPO_ROOT/bin/acorn" | grep -c 'bm_ai_' || true)"
+if [ "$ACORN_AI_SYMS" != "0" ]; then
+    echo "error: expected 0 bm_ai_ symbols in bin/acorn, found $ACORN_AI_SYMS" >&2
+    exit 1
+fi
+echo "    zero AI symbols verified in bin/acorn"
 
 echo ""
 echo "Bootstrap complete:"
-echo "  bin/bitmunk         (default self-hosted Bitmunk compiler)"
-echo "  bin/acorn           (self-hosted multi-call Acorn CLI -> bitmunk)"
+echo "  bin/bitmunk         (offline self-hosted Bitmunk compiler)"
+echo "  bin/acorn           (standalone Acorn package manager)"
 echo "  bin/bitmunk-stage0  (frozen minimal Stage-0 bootstrap seed)"
 echo "  lib/libbitmunk_rt.a (core native runtime)"
 echo "  lib/libbitmunk_ai.a (optional AI operator runtime)"

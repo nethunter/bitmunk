@@ -9,7 +9,6 @@ import parser_expr
 import parser_items
 import manifest_scan
 import manifest
-import acorn_cmd
 import sema_types
 import sema_arch
 import sema
@@ -28,13 +27,11 @@ import driver_opts
 import driver_build
 import driver
 
-@intent("Unified self-hosted Bitmunk compiler and Acorn package manager entrypoint")
+@intent("Offline self-hosted Bitmunk compiler entrypoint")
 pub fn main() -> Int {
     let args: List<Str> = env.args();
     if args.len() <= 1 {
-        let mut exe = "";
-        if args.len() > 0 { exe = args[0]; };
-        return drv_usage(drv_is_acorn_exe(exe));
+        return drv_usage();
     }
     drv_main(args)
 }

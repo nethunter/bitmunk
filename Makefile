@@ -1,4 +1,4 @@
-.PHONY: all bootstrap selfhost runtime runtime-musl stage0 bmdock test test-selfhost test-examples test-bmdock test-website test-runtime test-stage0 clean
+.PHONY: all bootstrap selfhost runtime runtime-musl stage0 acorn bmdock test test-selfhost test-acorn test-examples test-bmdock test-website test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
@@ -15,8 +15,9 @@ selfhost:
 	BITMUNK_HOME="$(ROOT)" $(BOOTSTRAP_DIR)/bitmunk-next build "$(ROOT)" -o $(BOOTSTRAP_DIR)/bitmunk-verify --emit-c $(BOOTSTRAP_DIR)/verify.c
 	diff -u $(BOOTSTRAP_DIR)/next.c $(BOOTSTRAP_DIR)/verify.c
 	cp $(BOOTSTRAP_DIR)/bitmunk-next $(ROOT)/bin/bitmunk
-	ln -sf bitmunk $(ROOT)/bin/acorn
-	@echo "Self-hosted rebuild complete: bin/bitmunk + bin/acorn (fixed-point verified)"
+	rm -f $(ROOT)/bin/acorn
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(ROOT)/acorn" --release -o $(ROOT)/bin/acorn --emit-c $(BOOTSTRAP_DIR)/acorn.c
+	@echo "Self-hosted rebuild complete: bin/bitmunk + standalone bin/acorn (fixed-point verified)"
 
 runtime:
 	@mkdir -p $(ROOT)/lib
@@ -35,15 +36,24 @@ stage0:
 	cargo build --release --manifest-path $(ROOT)/stage0/Cargo.toml
 	cp $(ROOT)/stage0/target/release/bitmunk-stage0 $(ROOT)/bin/bitmunk-stage0
 
+acorn:
+	@mkdir -p $(ROOT)/bin $(BOOTSTRAP_DIR)
+	rm -f $(ROOT)/bin/acorn
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(ROOT)/acorn" --release -o $(ROOT)/bin/acorn --emit-c $(BOOTSTRAP_DIR)/acorn.c
+
 bmdock:
 	@mkdir -p $(ROOT)/bin
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build bmdock --release -o $(ROOT)/bin/bmdock
 
-test: test-selfhost test-examples test-bmdock test-website test-runtime test-stage0
+test: test-selfhost test-acorn test-examples test-bmdock test-website test-runtime test-stage0
 
 test-selfhost:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ROOT)" --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test "$(ROOT)"
+
+test-acorn:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ROOT)/acorn" --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test "$(ROOT)/acorn"
 
 test-examples:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/bm_web_kit --json
@@ -65,4 +75,4 @@ test-stage0:
 	cargo test --manifest-path $(ROOT)/stage0/Cargo.toml
 
 clean:
-	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(ROOT)/runtime/target $(ROOT)/stage0/target $(ROOT)/bmdock/target
+	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(ROOT)/runtime/target $(ROOT)/stage0/target $(ROOT)/acorn/target $(ROOT)/bmdock/target

@@ -1,22 +1,24 @@
 # Compiler Architecture & Self-Hosting Bootstrap
 
-Bitmunk is a **self-hosting** compiled language whose unified compiler and Acorn package manager (`bin/bitmunk` + multi-call symlink `bin/acorn`) live directly at the repository root ([`acorn.bm`](../acorn.bm) and [`src/`](../src/)). It lowers `.bm` source to strict, UB-free C11 (`-std=c11 -O2/-O3`) linked against C-ABI static runtime libraries built from [`runtime/`](../runtime/) (`libbitmunk_rt.a` and, optionally, `libbitmunk_ai.a`).
+Bitmunk is a **self-hosting** compiled language whose offline compiler (`bin/bitmunk`) lives directly at the repository root ([`acorn.bm`](../acorn.bm) and [`src/`](../src/)). It lowers `.bm` source to strict, UB-free C11 (`-std=c11 -O2/-O3`) linked against C-ABI static runtime libraries built from [`runtime/`](../runtime/) (`libbitmunk_rt.a` and, optionally, `libbitmunk_ai.a`).
 
-A **frozen minimal bootstrap-only seed** (`bin/bitmunk-stage0`) lives separately in [`stage0/`](../stage0/) solely to compile `src/` into `bitmunk-stage1` on a fresh checkout; all language, semantic, codegen, and Acorn features live exclusively in `src/` and `runtime/`.
+The **standalone Acorn package manager** (`bin/acorn`) lives in its own Bitmunk package ([`acorn/`](../acorn/)) compiled by `bin/bitmunk` after Stage 2—keeping `bin/bitmunk` 100% offline (zero `net` capability) while allowing `acorn/` to grow full `pnpm`-style remote registry support, content-addressable storage (`~/.acorn/store/v1/`), and platform binding templates using the full Bitmunk language.
+
+A **frozen minimal bootstrap-only seed** (`bin/bitmunk-stage0`) lives separately in [`stage0/`](../stage0/) solely to compile `src/` into `bitmunk-stage1` on a fresh checkout; all language, semantic, codegen, and Acorn features live exclusively in `src/`, `acorn/`, and `runtime/`.
 
 ---
 
-## 1. Unified Self-Hosted Bitmunk Compiler & Acorn CLI (`src/`, Default)
+## 1. Offline Self-Hosted Bitmunk Compiler (`src/`) & Standalone Acorn (`acorn/`)
 
-[`src/`](../src/) is the complete self-hosted Bitmunk compiler and Acorn CLI written in pure Bitmunk, adhering to every Bitmunk rule (zero prose comments, every file `< 500` lines, every function `< 100` lines, `ai_profile: "none"` linking zero AI symbols):
+[`src/`](../src/) is the complete self-hosted Bitmunk compiler written in pure Bitmunk, adhering to every Bitmunk rule (zero prose comments, every file `< 500` lines, every function `< 100` lines, `ai_profile: "none"` linking zero AI symbols):
 
 | Layer | Modules in `src/` | Role |
 |---|---|---|
 | **Frontend** | `token.bm`, `lexer.bm`, `ast.bm`, `parser_core.bm`, `parser_pat.bm`, `parser_expr.bm`, `parser_items.bm` | Comment-banning scanner (tagged strings, durations, decimals, escapes), recursive auto-ARC AST, LL(1) parser (`decide`/`answer`, `par`/`par_map`/`race`, closures, `where`, `with mock`, `@live_ai`, `@desc`). |
-| **Manifest & Acorn** | `manifest_scan.bm`, `manifest.bm`, `acorn_cmd.bm` | Native `acorn.bm` + `acorn.json` loader, FIPS 180-4 SHA-256 directory Merkle lockfiles (`acorn.lock.json`), `new`, `init`, `add`, `lock`, `tree`, and lockfile tamper verification. |
+| **Manifest & Lock** | `manifest_scan.bm`, `manifest.bm` | Native `acorn.bm` + `acorn.json` loader, FIPS 180-4 SHA-256 directory Merkle hashing, and `acorn.lock.json` verification (including `~/.acorn/store/v1/<sha256>` entries). |
 | **Semantics & Gates** | `sema_types.bm`, `sema_clone.bm`, `sema_arch.bm`, `sema.bm` | All 9 capabilities, `Untrusted<T>` taint & `Secret<T>` leak guards, `E_SILENT_ERROR_SWALLOW`, `E_INVALID_DECIDE_TYPE`, `E_TAUTOLOGICAL_TEST`, alpha-invariant whole-function clone detection, import cycles, orphan files, `E_DEP_CAPABILITY_VIOLATION`, dead/untested reachability, `bitmunk map --json`, and liveness cov sites. |
 | **C11 Codegen** | `emit_c_types.bm`, `emit_c_wrappers.bm`, `emit_c_schema.bm`, `emit_c_json_val.bm`, `emit_c_json.bm`, `emit_c_ctx.bm`, `emit_c_ops.bm`, `emit_c_stdlib_ext.bm`, `emit_c_stdlib.bm`, `emit_c_hoist.bm`, `emit_c_expr.bm`, `emit_c.bm` | Strict C11 preamble, dependency-ordered structs & ARC-boxed recursive enums, topological wrappers (`Option`/`Result`/`Decision`/`Untrusted`/`Secret`/`Tuple`), `BmTypeInfo` + compile-time JSON Schema, `where` validators & zero-macro JSON codecs, LIFO `defer`, hoisted closures/`par`/`par_map`/`race`, AI mock harness, and atomic liveness counters. |
-| **Multi-Call Driver** | `driver_opts.bm`, `driver_build.bm`, `driver.bm`, `main.bm` | Unified `argv[0]` dispatch for `bin/bitmunk` and `bin/acorn`, multi-package DFS loader, `clang -O2/-O3` & `musl-gcc -static`, `--emit-c`/`--emit-llvm`/`--emit-asm`, mandatory inline TDD gate, `bmdock` `--docker` integration, `run`, `deadcode`, `map`, and `verify`. |
+| **Offline Driver** | `driver_opts.bm`, `driver_build.bm`, `driver.bm`, `main.bm` | Offline `bin/bitmunk` CLI, multi-package DFS loader with store resolution, default lockfile/capability verification (opt out with `--unlocked`), `clang -O2/-O3` & `musl-gcc -static`, `--emit-c`/`--emit-llvm`/`--emit-asm`, mandatory inline TDD gate, `bmdock` `--docker` integration, `run`, `deadcode`, `map`, and `verify`. |
 
 ### Reproducing the Fixed-Point Bootstrap
 
@@ -24,10 +26,10 @@ The recommended entrypoint runs [`scripts/bootstrap.sh`](../scripts/bootstrap.sh
 
 ```bash
 # Build runtime/, minimal stage0/, bootstrap Stage 0 -> 1 -> 2 == 3,
-# run Stage-2 self-tests, and install bin/bitmunk + bin/acorn -> bitmunk
+# run Stage-2 self-tests, install bin/bitmunk, and build standalone bin/acorn
 make
 
-# After initial bootstrap, rebuild both bin/bitmunk and bin/acorn using bin/bitmunk alone (zero Rust/Cargo!)
+# After initial bootstrap, rebuild both bin/bitmunk and standalone bin/acorn using bin/bitmunk alone
 make selfhost
 ```
 

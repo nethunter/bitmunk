@@ -44,13 +44,14 @@ Package {
 
 ---
 
-## 2. Deterministic Merkle Lockfile (`acorn.lock.json`)
+## 2. Deterministic Merkle Lockfile & Content-Addressable Store
 
-Running `acorn lock` computes a sorted SHA-256 Merkle hash over every `.bm` file in each dependency and writes canonical JSON:
+Running `acorn lock` computes a sorted SHA-256 Merkle hash over every file in each dependency and writes canonical JSON:
 
 ```json
 {
   "bm_web_kit": {
+    "version": "0.1.0",
     "path": "../bm_web_kit",
     "sha256_merkle": "1a03808e0042d9debbd47b84c60cf7eeff315d470530c0ab4847fef502c75eb4",
     "allowed_uses": [
@@ -60,23 +61,47 @@ Running `acorn lock` computes a sorted SHA-256 Merkle hash over every `.bm` file
 }
 ```
 
-Whenever a dependency is present, `acorn check`, `acorn test`, `acorn build`, and `acorn run` automatically execute `acorn verify` first—failing immediately with `E_LOCKFILE_MISMATCH` if any dependency file changed without re-locking.
+When you add a dependency with `acorn add <name> --path <dir> --store`, Acorn imports the package tree into the `pnpm`-style content-addressable store at `~/.acorn/store/v1/<sha256_merkle>/` (override with `ACORN_STORE_DIR`) and records `"path": "store:<sha256_merkle>"` in `acorn.lock.json`.
+
+Both `bin/acorn` and the offline compiler `bin/bitmunk` resolve `path:` and `store:` dependencies automatically and enforce lockfile Merkle hashes + `allow_uses` capability ceilings before `check`, `test`, `build`, and `run` (pass `--unlocked` to `bitmunk` only if you explicitly want to bypass verification).
 
 ---
 
-## 3. CLI Reference
+## 3. Quick-Start & Platform Binding Templates
+
+Run `acorn templates` to list built-in starters, and `acorn new <dir> --template <id>` to scaffold one:
+
+| Template | Platform | Notes |
+|---|---|---|
+| `cli` | cross-platform | Default binary starter (`uses { io }`) with inline tests. |
+| `lib` | cross-platform | Pure library package (`--lib`, zero capabilities). |
+| `web` | server | HTTP service starter with testable route handler (`bm_web_kit` recommended). |
+| `ai-agent` | ai | Typed `decide<Queue>` triage agent with deterministic `with mock` tests (`ai_profile: "cascade"`). |
+| `macos-ui` | macOS | Declarative AppKit/SwiftUI window & action reducer ready for the `macos_ui` binding package. |
+| `android-app` | Android | Activity lifecycle, deep-link intent router & state starter ready for the `android_sdk` binding package. |
+| `ffi-binding` | native | C / Objective-C / JNI platform binding library contract starter (`include/binding.h` + `src/lib.bm`). |
+
+---
+
+## 4. CLI Reference
+
+`acorn` is compiled as a standalone Bitmunk package (`acorn/` -> `bin/acorn`) separate from the offline `bin/bitmunk` compiler (`src/`). Compiler subcommands delegate directly to `bin/bitmunk`.
 
 | Command | Description |
 |---|---|
-| `acorn new <dir> [--lib] [--json]` | Scaffold a new Bitmunk application or library package (`acorn.bm`, `acorn.lock.json`, `src/main.bm` or `src/lib.bm`). |
-| `acorn init [dir] [--lib] [--json]` | Initialize an Acorn package in an existing directory. |
-| `acorn add <name> --path <dir> [--allow-uses <cap>...] [--project <dir>] [--json]` | Add or update a dependency in `acorn.bm` and pin its SHA-256 Merkle hash in `acorn.lock.json`. |
+| `acorn templates [--json]` | List available quick-start and platform binding templates. |
+| `acorn new <dir> [-t/--template <id>] [--lib] [--json]` | Scaffold a new Bitmunk application, library, or platform binding package. |
+| `acorn init [dir] [-t/--template <id>] [--lib] [--json]` | Initialize an Acorn package in an existing directory without clobbering files. |
+| `acorn add <name> --path <dir> [--store] [--version <v>] [--allow-uses <cap>...] [--project <dir>] [--json]` | Add or update a dependency in `acorn.bm`, optionally import it into `~/.acorn/store/v1/`, and pin its SHA-256 Merkle hash. |
+| `acorn install [path] [--json]` | Verify local store and lockfile entries for all declared dependencies. |
 | `acorn lock [path] [--json]` | Recompute and write deterministic `acorn.lock.json`. |
 | `acorn verify [path] [--json]` | Verify all dependency Merkle hashes (`E_LOCKFILE_MISMATCH`) and capability ceilings (`E_DEP_CAPABILITY_VIOLATION`). |
 | `acorn tree [path] [--json]` | Display the package dependency graph with Merkle digests and `allow_uses` permissions. |
-| `acorn check [path] [--json] [--allow-untested]` | Verify dependencies and run all static compiler gates. |
-| `acorn test [path] [--live-ai] [--json] [--allow-untested]` | Verify dependencies and execute inline TDD tests. |
-| `acorn build [path] [-o <out>] [--release] [--ai-profile <p>] [--no-liveness] [--skip-tests] [--emit-c/--emit-llvm/--emit-asm <file>] [--json]` | Verify dependencies, run TDD tests, emit C11, and compile a native binary. |
-| `acorn run [path] [--release] [--ai-profile <p>] [-- <args>...]` | Verify, build, and execute the native binary forwarding trailing arguments. |
-| `acorn deadcode [path] [--json] [--reset]` | Inspect `.bitmunk/liveness.json` for uncalled runtime functions and branches. |
-| `acorn map [path] [--json]` | Emit the Merkle-hashed symbol and reverse-caller impact graph. |
+| `acorn search [query] [--json]` | Search local store packages and built-in ecosystem catalog entries (including planned `macos_ui` / `android_sdk` bindings). |
+| `acorn store [status\|path] [--json]` | Inspect the local content-addressable store location and Merkle integrity. |
+| `acorn check [path] [--json] [--allow-untested]` | Delegate to `bitmunk check` (verifies dependencies and runs all static compiler gates). |
+| `acorn test [path] [--live-ai] [--json] [--allow-untested]` | Delegate to `bitmunk test` (verifies dependencies and executes inline TDD tests). |
+| `acorn build [path] [-o <out>] [--release] [--static] [--docker] [--ai-profile <p>] [--no-liveness] [--skip-tests] [--emit-c/--emit-llvm/--emit-asm <file>] [--json]` | Delegate to `bitmunk build`. |
+| `acorn run [path] [--release] [--ai-profile <p>] [-- <args>...]` | Delegate to `bitmunk run`. |
+| `acorn deadcode [path] [--json] [--reset]` | Delegate to `bitmunk deadcode`. |
+| `acorn map [path] [--json]` | Delegate to `bitmunk map`. |

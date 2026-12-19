@@ -159,16 +159,20 @@ Package {
 }
 ```
 
-Commands:
-- `acorn new <name>` — scaffold a package with `acorn.bm` and `src/main.bm`
-- `acorn add <name> --path <dir> --allow-uses <caps>` — add a dependency
+Commands (standalone `acorn` binary built from `acorn/`):
+- `acorn templates [--json]` — list quick-start & binding templates (`cli`, `lib`, `web`, `ai-agent`, `macos-ui`, `android-app`, `ffi-binding`)
+- `acorn new <name> [-t/--template <id>] [--lib]` — scaffold a package with `acorn.bm`, `acorn.lock.json`, and starter sources
+- `acorn add <name> --path <dir> [--store] [--version <v>] --allow-uses <caps>` — add a dependency (optionally imported into `~/.acorn/store/v1/<sha256>`)
+- `acorn install [dir]` — verify local store and lockfile entries
 - `acorn lock [dir]` — compute deterministic SHA-256 Merkle hashes into `acorn.lock.json`
-- `acorn verify [dir] [--json]` — verify lockfile integrity (`E_LOCKFILE_MISMATCH` on tamper)
+- `acorn verify [dir] [--json]` — verify lockfile integrity (`E_LOCKFILE_MISMATCH` on tamper) and capability ceilings
 - `acorn tree [dir] [--json]` — print dependency DAG and allowed capabilities
-- `acorn build [dir] [--ai-profile=...]` — compile native ELF binary
-- `acorn test [dir] [--live-ai] [--json]` — build & run test binary
-- `acorn deadcode [dir] [--json]` — inspect `.bitmunk/liveness.json` for `never_called_at_runtime` functions/branches
-- `acorn map [dir] [--json]` — emit symbol map with Merkle hashes and reverse callers
+- `acorn search [query] [--json]` — search local store and built-in binding catalog
+- `acorn store [status|path] [--json]` — inspect the local content-addressable store
+- `acorn build [dir] [--ai-profile=...]` — delegate to `bitmunk build` (verifies lockfile by default)
+- `acorn test [dir] [--live-ai] [--json]` — delegate to `bitmunk test`
+- `acorn deadcode [dir] [--json]` — delegate to `bitmunk deadcode`
+- `acorn map [dir] [--json]` — delegate to `bitmunk map`
 
 ## 6. LLM Maintenance Workflow
 

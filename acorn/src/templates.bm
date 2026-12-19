@@ -1,0 +1,237 @@
+module acorn.templates uses { fs, io }
+
+import scan
+import manifest
+
+@desc("Quick-start project or platform binding template metadata")
+pub struct TemplateInfo {
+    pub id: Str,
+    pub platform: Str,
+    pub is_lib: Bool,
+    pub ai_profile: Str,
+    pub summary: Str,
+    pub recommended_bindings: Str,
+}
+
+@intent("Return the built-in Acorn quick-start and platform binding templates")
+pub fn list_templates() -> List<TemplateInfo> {
+    let mut out: List<TemplateInfo> = [];
+    out.push(TemplateInfo { id: "cli", platform: "cross-platform", is_lib: false, ai_profile: "none", summary: "Checked-arithmetic CLI binary starter with inline tests.", recommended_bindings: "" });
+    out.push(TemplateInfo { id: "lib", platform: "cross-platform", is_lib: true, ai_profile: "none", summary: "Pure Bitmunk library package with zero capabilities.", recommended_bindings: "" });
+    out.push(TemplateInfo { id: "web", platform: "server", is_lib: false, ai_profile: "none", summary: "HTTP service starter with testable route handler.", recommended_bindings: "bm_web_kit" });
+    out.push(TemplateInfo { id: "ai-agent", platform: "ai", is_lib: false, ai_profile: "cascade", summary: "Typed decide<T> triage agent with deterministic mock tests.", recommended_bindings: "" });
+    out.push(TemplateInfo { id: "macos-ui", platform: "macos", is_lib: false, ai_profile: "none", summary: "macOS AppKit/SwiftUI declarative window and action starter.", recommended_bindings: "macos_ui" });
+    out.push(TemplateInfo { id: "android-app", platform: "android", is_lib: false, ai_profile: "none", summary: "Android NDK/Jetpack lifecycle and intent router starter.", recommended_bindings: "android_sdk" });
+    out.push(TemplateInfo { id: "ffi-binding", platform: "native", is_lib: true, ai_profile: "none", summary: "C/Objective-C/JNI native platform binding library starter.", recommended_bindings: "" });
+    out
+}
+
+@intent("Look up a template by id, returning empty-id sentinel if unknown")
+pub fn find_template(tpl_id: Str) -> TemplateInfo {
+    let tpls = list_templates();
+    let mut i = 0;
+    while i < tpls.len() {
+        if tpls[i].id == tpl_id { return tpls[i]; };
+        i = i + 1;
+    }
+    TemplateInfo { id: "", platform: "", is_lib: false, ai_profile: "none", summary: "", recommended_bindings: "" }
+}
+
+@intent("Print available quick-start and binding templates in JSON or human format")
+pub fn cmd_templates(json: Bool) -> Int {
+    let tpls = list_templates();
+    if json {
+        let sb = StrBuf.new();
+        sb.push("[");
+        let mut i = 0;
+        while i < tpls.len() {
+            let t = tpls[i];
+            if i > 0 { sb.push(","); };
+            sb.push("{\"id\":\"" + man_escape_str(t.id) + "\",\"platform\":\"" + man_escape_str(t.platform) + "\",\"lib\":" + Str.from_bool(t.is_lib) + ",\"ai_profile\":\"" + man_escape_str(t.ai_profile) + "\",\"recommended_bindings\":\"" + man_escape_str(t.recommended_bindings) + "\",\"summary\":\"" + man_escape_str(t.summary) + "\"}");
+            i = i + 1;
+        }
+        sb.push("]");
+        println(sb.finish());
+        return 0;
+    }
+    let mut j = 0;
+    while j < tpls.len() {
+        let t = tpls[j];
+        let bind_note = if t.recommended_bindings != "" { " [binding: " + t.recommended_bindings + "]" } else { "" };
+        println(t.id + " (" + t.platform + ") - " + t.summary + bind_note);
+        j = j + 1;
+    }
+    0
+}
+
+@intent("Write a file returning empty string on success or error message on failure")
+fn tpl_write(path: Str, content: Str) -> Str {
+    match fs.write_str(path, content) {
+        Ok(_) => "",
+        Err(e) => e,
+    }
+}
+
+@intent("Emit a single structured error diagnostic in JSON or human format")
+pub fn ac_emit_err(code: Str, msg: Str, file: Str, json: Bool) {
+    if json {
+        let sb = StrBuf.new();
+        sb.push("[{\"severity\":\"error\",\"code\":\"" + man_escape_str(code));
+        sb.push("\",\"message\":\"" + man_escape_str(msg));
+        sb.push("\",\"file\":\"" + man_escape_str(file) + "\",\"line\":1,\"col\":1}]");
+        println(sb.finish());
+    } else {
+        eprintln("error[" + code + "]: " + msg + " (" + file + ":1:1)");
+    };
+}
+
+@intent("Return starter main.bm or lib.bm source for CLI, lib, web, or ai-agent templates")
+fn tpl_core_entry(tpl_id: Str, pkg_name: Str) -> Str {
+    if tpl_id == "lib" {
+        return "module lib uses {}\n\n@intent(\"Add two integers using checked arithmetic\")\npub fn add(a: Int, b: Int) -> Int {\n    return a + b;\n}\n\ntest \"add computes sum\" {\n    assert_eq(add(20, 22), 42);\n    assert_eq(add(0, 5), 5);\n}\n";
+    }
+    if tpl_id == "web" {
+        return "module main uses { io, net }\n\n@intent(\"Route an HTTP request path to a status and response body\")\npub fn route_request(path: Str) -> Str {\n    if path == \"/health\" { return \"200:ok\"; };\n    if path == \"/\" { return \"200:hello from Bitmunk web\"; };\n    return \"404:not found\";\n}\n\n@intent(\"Entrypoint for web service " + man_escape_str(pkg_name) + "\")\npub fn main() -> Int {\n    println(route_request(\"/\"));\n    return 0;\n}\n\ntest \"web routes return expected status payloads\" {\n    assert_eq(route_request(\"/health\"), \"200:ok\");\n    assert_eq(route_request(\"/missing\"), \"404:not found\");\n}\n";
+    }
+    if tpl_id == "ai-agent" {
+        return "module main uses { io, ai.decide }\n\n@desc(\"Support ticket triage queue\")\npub enum Queue { Billing, Technical, General }\n\n@intent(\"Classify an incoming ticket into a Queue using decide<Queue>\")\npub fn classify_ticket(text: Str) -> Result<Queue, Str> {\n    let d = decide<Queue>(\"Route ticket\", text)?;\n    return Ok(d.value);\n}\n\n@intent(\"Entrypoint for AI agent " + man_escape_str(pkg_name) + "\")\npub fn main() -> Int {\n    match classify_ticket(\"invoice question\") {\n        Ok(q) => { println(\"routed ok\"); },\n        Err(e) => { println(\"error: \" + e); return 1; },\n    }\n    return 0;\n}\n\ntest \"classify_ticket routes billing with deterministic mock\" with mock {\n    decide<Queue> => Queue::Billing\n} {\n    match classify_ticket(\"charged twice\") {\n        Ok(q) => { assert_eq(q, Queue::Billing); },\n        Err(e) => { assert(false, \"unexpected err: \" + e); },\n    }\n}\n";
+    }
+    let sb = StrBuf.new();
+    sb.push("module main uses { io }\n\n@intent(\"Add two integers using checked arithmetic\")\n");
+    sb.push("pub fn add(a: Int, b: Int) -> Int {\n    return a + b;\n}\n\n");
+    sb.push("@intent(\"Entry point for " + man_escape_str(pkg_name) + "\")\n");
+    sb.push("pub fn main() -> Int {\n    let result = add(20, 22);\n    println(Str.from_int(result));\n    return 0;\n}\n\n");
+    sb.push("test \"add computes sum\" {\n    assert_eq(add(20, 22), 42);\n    assert_eq(add(0, 0), 0);\n}\n");
+    sb.finish()
+}
+
+@intent("Return portable macOS UI bridge contract and main entrypoint")
+fn tpl_macos_files(pkg_name: Str) -> List<Str> {
+    let bridge = "module ui_bridge uses {}\n\n@desc(\"Declarative macOS window state ready for the macos_ui binding package\")\npub struct WindowState {\n    pub title: Str,\n    pub counter: Int,\n    pub sidebar_open: Bool,\n}\n\n@desc(\"UI actions dispatched from AppKit or SwiftUI controls\")\npub enum UiAction { Increment, ToggleSidebar, Reset }\n\n@intent(\"Build initial macOS window state\")\npub fn initial_window(title: Str) -> WindowState {\n    WindowState { title: title, counter: 0, sidebar_open: true }\n}\n\n@intent(\"Reduce a UiAction into the next immutable WindowState\")\npub fn reduce_window(state: WindowState, action: UiAction) -> WindowState {\n    match action {\n        UiAction::Increment => WindowState { title: state.title, counter: state.counter + 1, sidebar_open: state.sidebar_open },\n        UiAction::ToggleSidebar => WindowState { title: state.title, counter: state.counter, sidebar_open: !state.sidebar_open },\n        UiAction::Reset => WindowState { title: state.title, counter: 0, sidebar_open: state.sidebar_open },\n    }\n}\n\n@intent(\"Render a portable scene description for native macOS host inspection\")\npub fn render_scene(state: WindowState) -> Str {\n    \"window(\" + state.title + \"):count=\" + Str.from_int(state.counter)\n}\n\ntest \"macos ui reducer updates counter and sidebar\" {\n    let s0 = initial_window(\"Demo\");\n    let s1 = reduce_window(s0, UiAction::Increment);\n    assert_eq(s1.counter, 1);\n    assert_eq(reduce_window(s1, UiAction::ToggleSidebar).sidebar_open, false);\n    assert_eq(reduce_window(s1, UiAction::Reset).counter, 0);\n    assert_eq(render_scene(s1), \"window(Demo):count=1\");\n}\n";
+    let main_src = "module main uses { io }\n\nimport ui_bridge\n\n@intent(\"Entrypoint for macOS UI app " + man_escape_str(pkg_name) + "\")\npub fn main() -> Int {\n    let s = reduce_window(initial_window(\"" + man_escape_str(pkg_name) + "\"), UiAction::Increment);\n    println(render_scene(s));\n    return 0;\n}\n\ntest \"macos main renders incremented scene\" {\n    let s = reduce_window(initial_window(\"App\"), UiAction::Increment);\n    assert(render_scene(s).contains(\"count=1\"), \"scene contains count=1\");\n}\n";
+    let mut out: List<Str> = [""];
+    out.push("src/ui_bridge.bm");
+    out.push(bridge);
+    out.push("src/main.bm");
+    out.push(main_src);
+    out
+}
+
+@intent("Return portable Android lifecycle bridge contract and main entrypoint")
+fn tpl_android_files(pkg_name: Str) -> List<Str> {
+    let bridge = "module android_bridge uses {}\n\n@desc(\"Android activity lifecycle states mapped from NDK or Jetpack callbacks\")\npub enum Lifecycle { Created, Resumed, Paused, Destroyed }\n\n@desc(\"Immutable Android app screen state\")\npub struct AppState {\n    pub route: Str,\n    pub status: Lifecycle,\n    pub visits: Int,\n}\n\n@intent(\"Create initial Android activity state\")\npub fn initial_state() -> AppState {\n    AppState { route: \"/home\", status: Lifecycle::Created, visits: 1 }\n}\n\n@intent(\"Route an Android deep-link intent path\")\npub fn handle_intent(state: AppState, route: Str) -> AppState {\n    let target = if route == \"\" { \"/home\" } else { route };\n    AppState { route: target, status: Lifecycle::Resumed, visits: state.visits + 1 }\n}\n\n@intent(\"Apply a lifecycle transition from the Android host\")\npub fn on_lifecycle(state: AppState, next: Lifecycle) -> AppState {\n    AppState { route: state.route, status: next, visits: state.visits }\n}\n\ntest \"android bridge handles intents and lifecycle transitions\" {\n    let s0 = initial_state();\n    let s1 = handle_intent(s0, \"/settings\");\n    assert_eq(s1.route, \"/settings\");\n    assert_eq(s1.visits, 2);\n    assert_eq(on_lifecycle(s1, Lifecycle::Paused).status, Lifecycle::Paused);\n    assert_eq(handle_intent(s0, \"\").route, \"/home\");\n}\n";
+    let main_src = "module main uses { io }\n\nimport android_bridge\n\n@intent(\"Entrypoint for Android app " + man_escape_str(pkg_name) + "\")\npub fn main() -> Int {\n    let s = handle_intent(initial_state(), \"/home\");\n    println(\"android:\" + s.route + \":visits=\" + Str.from_int(s.visits));\n    return 0;\n}\n\ntest \"android main handles initial home route\" {\n    let s = handle_intent(initial_state(), \"/profile\");\n    assert_eq(s.route, \"/profile\");\n}\n";
+    let mut out: List<Str> = [""];
+    out.push("src/android_bridge.bm");
+    out.push(bridge);
+    out.push("src/main.bm");
+    out.push(main_src);
+    out
+}
+
+@intent("Return native FFI binding package starter files")
+fn tpl_ffi_files(pkg_name: Str) -> List<Str> {
+    let hdr = "#ifndef BM_BINDING_H\n#define BM_BINDING_H\n#include <stdint.h>\nint64_t bm_binding_api_version(void);\n#endif\n";
+    let lib_src = "module lib uses {}\n\n@desc(\"Contract descriptor for a native C, Objective-C, or JNI binding package\")\npub struct BindingContract {\n    pub name: Str,\n    pub abi_version: Int,\n    pub platform: Str,\n}\n\n@intent(\"Return the binding contract descriptor for " + man_escape_str(pkg_name) + "\")\npub fn binding_contract(platform: Str) -> BindingContract {\n    BindingContract { name: \"" + man_escape_str(pkg_name) + "\", abi_version: 1, platform: platform }\n}\n\n@intent(\"Check whether a host ABI version is compatible with this binding\")\npub fn abi_compatible(host_version: Int) -> Bool {\n    host_version == 1\n}\n\ntest \"binding contract reports ABI v1 compatibility\" {\n    let c = binding_contract(\"native\");\n    assert_eq(c.abi_version, 1);\n    assert(abi_compatible(1), \"v1 compatible\");\n    assert(!abi_compatible(2), \"v2 rejected\");\n}\n";
+    let mut out: List<Str> = [""];
+    out.push("include/binding.h");
+    out.push(hdr);
+    out.push("src/lib.bm");
+    out.push(lib_src);
+    out
+}
+
+@intent("Write all template files for a selected TemplateInfo into dir")
+fn tpl_write_files(dir: Str, tpl: TemplateInfo, pkg_name: Str, is_init: Bool, json: Bool) -> Int {
+    let mut pairs: List<Str> = [""];
+    if tpl.id == "macos-ui" { pairs = tpl_macos_files(pkg_name); }
+    else if tpl.id == "android-app" { pairs = tpl_android_files(pkg_name); }
+    else if tpl.id == "ffi-binding" { pairs = tpl_ffi_files(pkg_name); }
+    else {
+        let entry = if tpl.is_lib { "src/lib.bm" } else { "src/main.bm" };
+        pairs.push(entry);
+        pairs.push(tpl_core_entry(tpl.id, pkg_name));
+    }
+    let mut i = 1;
+    while i + 1 < pairs.len() {
+        let dest = dir + "/" + pairs[i];
+        let parent = path_dirname(dest);
+        match fs.mkdir_all(parent) {
+            Ok(_) => {},
+            Err(e) => { ac_emit_err("E_SCAFFOLD_ERROR", "failed to create `" + parent + "`: " + e, parent, json); return 1; },
+        }
+        if !is_init || !fs.exists(dest) {
+            let we = tpl_write(dest, pairs[i + 1]);
+            if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", "failed to write `" + dest + "`: " + we, dest, json); return 1; };
+        };
+        i = i + 2;
+    }
+    0
+}
+
+@intent("Create or initialize a Bitmunk package from a quick-start template")
+pub fn scaffold_package(dir: Str, tpl_id: Str, is_lib_flag: Bool, is_init: Bool, json: Bool) -> Int {
+    let chosen_id = if tpl_id != "" { tpl_id } else if is_lib_flag { "lib" } else { "cli" };
+    let tpl = find_template(chosen_id);
+    if tpl.id == "" {
+        ac_emit_err("E_UNKNOWN_TEMPLATE", "unknown template `" + chosen_id + "`; run `acorn templates` to list options", dir, json);
+        return 1;
+    }
+    if !is_init && fs.is_dir(dir) {
+        let mut non_empty = false;
+        match fs.read_dir(dir) {
+            Ok(es) => { if es.len() > 0 { non_empty = true; }; },
+            Err(e) => { let _d = e.len(); non_empty = false; },
+        }
+        if non_empty {
+            ac_emit_err("E_SCAFFOLD_ERROR", "target directory `" + dir + "` already exists and is not empty; use `acorn init` instead", dir, json);
+            return 1;
+        }
+    }
+    match fs.mkdir_all(dir + "/src") {
+        Ok(_) => {},
+        Err(e) => { ac_emit_err("E_SCAFFOLD_ERROR", "failed to create `" + dir + "/src`: " + e, dir, json); return 1; },
+    }
+    let pkg_name = man_infer_pkg_name(dir);
+    let man_path = dir + "/acorn.bm";
+    if !is_init || !fs.exists(man_path) {
+        let mut m = manifest_default(pkg_name);
+        m.ai_profile = tpl.ai_profile;
+        let we = tpl_write(man_path, manifest_format_bm(m));
+        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, man_path, json); return 1; };
+    }
+    let lock_path = dir + "/acorn.lock.json";
+    if !is_init || !fs.exists(lock_path) {
+        let we = tpl_write(lock_path, "{}\n");
+        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, lock_path, json); return 1; };
+    }
+    let rc = tpl_write_files(dir, tpl, pkg_name, is_init, json);
+    if rc != 0 { return rc; };
+    if json {
+        println("{\"ok\":true,\"name\":\"" + man_escape_str(pkg_name) + "\",\"path\":\"" + man_escape_str(dir) + "\",\"template\":\"" + man_escape_str(tpl.id) + "\",\"lib\":" + Str.from_bool(tpl.is_lib) + "}");
+    } else {
+        println("created `" + tpl.id + "` package `" + pkg_name + "` at " + dir);
+    };
+    0
+}
+
+test "templates list lookup and scaffold all seven quick-start templates" {
+    assert_eq(list_templates().len(), 7);
+    assert_eq(find_template("macos-ui").platform, "macos");
+    assert_eq(find_template("nope").id, "");
+    assert_eq(cmd_templates(true), 0);
+    assert_eq(cmd_templates(false), 0);
+    let root = "/tmp/acorn_tpl_unit_test";
+    let tpls = list_templates();
+    let mut i = 0;
+    while i < tpls.len() {
+        let t = tpls[i];
+        let dir = root + "/" + t.id;
+        assert_eq(scaffold_package(dir, t.id, false, true, true), 0);
+        assert(fs.exists(dir + "/acorn.bm"), "manifest exists");
+        assert(fs.exists(dir + "/acorn.lock.json"), "lockfile exists");
+        i = i + 1;
+    }
+    assert_eq(scaffold_package(root + "/bad", "unknown-tpl", false, true, true), 1);
+    assert_eq(scaffold_package(root + "/cli", "cli", false, false, true), 1);
+}
