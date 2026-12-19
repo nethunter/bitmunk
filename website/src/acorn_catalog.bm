@@ -78,7 +78,7 @@ fn core_packages() -> List<AcornPkg> {
     let p1 = mk_pkg(
         "bitmunk",
         "0.1.0",
-        "Self-hosted 13-file Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
+        "Self-hosted modular Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
         "core",
         "io,fs,env,proc",
         "",
@@ -86,7 +86,7 @@ fn core_packages() -> List<AcornPkg> {
         "pub fn main() -> Int {\n    let opts = drv_parse_args(env.args());\n    return drv_execute(opts);\n}",
         mk_dep_manifest("bitmunk", "io,fs,env,proc"),
         94,
-        15,
+        37,
         2410,
     );
     let p2 = mk_pkg(

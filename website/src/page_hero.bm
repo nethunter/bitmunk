@@ -47,6 +47,7 @@ pub fn hero_section_html() -> Str {
         "<button class=\"catcher-tab active\" data-case=\"swallow\" type=\"button\" role=\"tab\" aria-selected=\"true\">Hidden error</button>",
         "<button class=\"catcher-tab\" data-case=\"injection\" type=\"button\" role=\"tab\" aria-selected=\"false\">Prompt hack</button>",
         "<button class=\"catcher-tab\" data-case=\"secret\" type=\"button\" role=\"tab\" aria-selected=\"false\">Leaked secret</button>",
+        "<button class=\"catcher-tab\" data-case=\"rustisms\" type=\"button\" role=\"tab\" aria-selected=\"false\">Rust habits</button>",
         "</div><div class=\"catcher-body\">",
         "<div class=\"catcher-meta\"><span id=\"catcher-file\">checkout.bm</span><span id=\"catcher-endpoint\">POST /api/demo/check</span></div>",
         "<pre class=\"code-surface\" id=\"catcher-code\"></pre>",
@@ -70,6 +71,10 @@ pub fn comparison_section_html() -> Str {
         "<td>Runs fine until a real user clicks that button and hits a broken screen.</td>",
         "<td>Catches type mistakes, but still allows empty error handlers and leftover stubs.</td>",
         "<td>Stops before your app runs, refuses hidden errors and stubs, and hands your AI the exact fix.</td></tr>",
+        "<tr><td><strong>AI slips into borrow-checker fights or mixed syntax</strong></td>",
+        "<td>Silent mutable aliasing, undefined runtime values, and inconsistent styles across AI edits.</td>",
+        "<td>Borrow-checker lifetime fights (<code>'a</code>, <code>&amp;mut</code>), cryptic macros, and implicit tail-expression traps stall AI agents.</td>",
+        "<td>One canonical syntax &mdash; read-only <code>let</code> vs <code>var</code>, <code>.Variant</code>, <code>f\"...\"</code>, explicit <code>return</code>/<code>yield</code>, and <code>.Ok()</code> with zero lifetimes.</td></tr>",
         "<tr><td><strong>Your project grows past a few files</strong></td>",
         "<td>Your AI copies helpers across sprawling files until fixing one screen breaks two others.</td>",
         "<td>Files grow large, boilerplate piles up, and complex rules stall beginners.</td>",
@@ -99,8 +104,10 @@ test "page_hero renders Option 5 brand mark, mascot hero strip, catcher, and com
     assert(hero_section_html().contains("The programming language built for vibe coding."));
     assert(hero_section_html().contains("hero-mascot-strip"));
     assert(hero_section_html().contains("data:image/webp;base64,"));
+    assert(hero_section_html().contains("data-case=\"rustisms\""));
     assert(hero_section_html().contains("id=\"btn-verify-hero\""));
     assert(hero_section_html().contains("id=\"catcher-verdict\""));
     assert(comparison_section_html().contains("Why choose Bitmunk over Python, JavaScript, Go, or Rust?"));
+    assert(comparison_section_html().contains("AI slips into borrow-checker fights or mixed syntax"));
     assert(comparison_section_html().contains("compare-table"));
 }
