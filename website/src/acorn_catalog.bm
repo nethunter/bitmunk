@@ -1,0 +1,432 @@
+module site.acorn_catalog uses { crypto }
+import types;
+
+@intent("Construct an AcornPkg metadata record cleanly")
+fn mk_pkg(
+    name: Str,
+    version: Str,
+    summary: Str,
+    category: Str,
+    capabilities: Str,
+    deps: Str,
+    ai_profile: Str,
+    source_snippet: Str,
+    manifest_text: Str,
+    symbol_count: Int,
+    test_count: Int,
+    line_count: Int,
+) -> AcornPkg {
+    return AcornPkg {
+        name: name,
+        version: version,
+        summary: summary,
+        category: category,
+        capabilities: capabilities,
+        deps: deps,
+        ai_profile: ai_profile,
+        source_snippet: source_snippet,
+        manifest_text: manifest_text,
+        symbol_count: symbol_count,
+        test_count: test_count,
+        line_count: line_count,
+        merkle_seed: name + "@" + version + "|" + capabilities + "|" + ai_profile,
+    };
+}
+
+@intent("Compute deterministic SHA-256 Merkle lock hash for an Acorn package")
+pub fn pkg_merkle(pkg: AcornPkg) -> Str {
+    return crypto.sha256_hex(Bytes.from_str(pkg.merkle_seed));
+}
+
+@intent("Format an Acorn package manifest dependency snippet for acorn.bm")
+fn mk_dep_manifest(name: Str, caps: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("Dep { name: \"");
+    sb.push_str(name);
+    sb.push_str("\", path: \"../");
+    sb.push_str(name);
+    sb.push_str("\", allow_uses: [");
+    if caps != "" {
+        let mut pos = 0;
+        let mut first = true;
+        while pos <= caps.len() {
+            let tail = caps.slice(pos, caps.len());
+            let c = str_find(tail, ",");
+            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+            if seg != "" {
+                if !first {
+                    sb.push_str(", ");
+                }
+                sb.push_str("\"");
+                sb.push_str(seg);
+                sb.push_str("\"");
+                first = false;
+            }
+            if c < 0 {
+                pos = caps.len() + 1;
+            } else {
+                pos = pos + c + 1;
+            }
+        }
+    }
+    sb.push_str("] }");
+    return sb.finish();
+}
+
+@intent("Return core Bitmunk repository packages")
+fn core_packages() -> List<AcornPkg> {
+    let p1 = mk_pkg(
+        "bitmunk",
+        "0.1.0",
+        "Self-hosted 13-file Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
+        "core",
+        "io,fs,env,proc",
+        "",
+        "none",
+        "pub fn main() -> Int {\n    let opts = drv_parse_args(env.args());\n    return drv_execute(opts);\n}",
+        mk_dep_manifest("bitmunk", "io,fs,env,proc"),
+        94,
+        15,
+        2410,
+    );
+    let p2 = mk_pkg(
+        "bmdock",
+        "0.1.0",
+        "Daemonless FROM scratch OCI and Docker container compiler written purely in Bitmunk.",
+        "core",
+        "io,fs,env,proc,crypto,net,secret.expose",
+        "",
+        "none",
+        "let bundle = build_oci_bundle(app, elf_bytes, img_ref, \"65532:65532\", \"8080/tcp\", prov);",
+        mk_dep_manifest("bmdock", "io,fs,env,proc,crypto,net,secret.expose"),
+        38,
+        8,
+        1369,
+    );
+    let p3 = mk_pkg(
+        "bm_web_kit",
+        "0.1.0",
+        "Zero-dependency web security kit with parameterized sql, XSS-safe html, and Secret redaction.",
+        "web",
+        "crypto",
+        "",
+        "none",
+        "pub fn greeting_template(name: Str) -> Interp {\n    return html\"<h1>Hello {escape_html(name)}</h1>\";\n}",
+        mk_dep_manifest("bm_web_kit", "crypto"),
+        12,
+        4,
+        163,
+    );
+    let p4 = mk_pkg(
+        "web_primitives_poc",
+        "0.1.0",
+        "End-to-end Laravel-enabling showcase combining Decimal billing, defer cleanup, and par_map.",
+        "web",
+        "io,crypto",
+        "bm_web_kit",
+        "none",
+        "let out = par_map(orders, limit: 4, timeout: 2s, fn(item: Str) -> Str {\n    return process_order(item);\n});",
+        mk_dep_manifest("web_primitives_poc", "io,crypto"),
+        8,
+        3,
+        172,
+    );
+    let p5 = mk_pkg(
+        "ai_triage_engine",
+        "0.1.0",
+        "Concurrent support triage engine powered by decide<T>, Score<1,5>, and answer<DraftReply>.",
+        "ai",
+        "io,ai.decide,ai.answer",
+        "",
+        "cascade",
+        "let batch = par {\n    route_dec: decide<Queue>(ctx, \"Which queue owns this ticket?\"),\n    urg_dec: decide<Score<1, 5>>(ctx, \"Urgency 1 to 5?\"),\n} timeout(10s);",
+        mk_dep_manifest("ai_triage_engine", "io,ai.decide,ai.answer"),
+        14,
+        5,
+        290,
+    );
+    return [p1, p2, p3, p4, p5];
+}
+
+@intent("Return curated Acorn ecosystem packages")
+fn ecosystem_packages() -> List<AcornPkg> {
+    let p6 = mk_pkg(
+        "acorn_http",
+        "0.3.2",
+        "Composable HTTP/1.1 router, CORS middleware, and zero-copy query parser over http.serve.",
+        "web",
+        "net,io",
+        "bm_web_kit",
+        "none",
+        "let res = http.serve(\"0.0.0.0\", 8080, dispatch_route);",
+        mk_dep_manifest("acorn_http", "net,io"),
+        22,
+        11,
+        412,
+    );
+    let p7 = mk_pkg(
+        "acorn_pg",
+        "0.2.1",
+        "Parameterized PostgreSQL driver accepting only tagged sql\"...\" Interp queries.",
+        "data",
+        "net,crypto,secret.expose",
+        "bm_web_kit",
+        "none",
+        "let rows = pg.query(conn, sql\"SELECT * FROM users WHERE id = {uid}\")?;",
+        mk_dep_manifest("acorn_pg", "net,crypto,secret.expose"),
+        29,
+        9,
+        465,
+    );
+    let p8 = mk_pkg(
+        "acorn_auth",
+        "0.4.0",
+        "Argon2id password hashing, HMAC session signing, and Secret-guarded token rotation.",
+        "security",
+        "crypto,secret.expose",
+        "bm_web_kit",
+        "none",
+        "let hash = crypto.argon2_hash(raw_password)?;",
+        mk_dep_manifest("acorn_auth", "crypto,secret.expose"),
+        19,
+        12,
+        340,
+    );
+    let p9 = mk_pkg(
+        "acorn_validate",
+        "0.1.4",
+        "Reusable where-refinement predicates for emails, slugs, ISO currencies, and URLs.",
+        "core",
+        "",
+        "",
+        "none",
+        "pub type Slug = Str where self != \"\" && !self.contains(\" \")",
+        mk_dep_manifest("acorn_validate", ""),
+        16,
+        14,
+        215,
+    );
+    let p10 = mk_pkg(
+        "acorn_otel",
+        "0.2.0",
+        "Structured JSON request logs and atomic liveness bridge exporting .bitmunk/liveness.json.",
+        "observability",
+        "io,fs,net",
+        "",
+        "none",
+        "otel_emit_span(\"http.request\", req_id, 200);",
+        mk_dep_manifest("acorn_otel", "io,fs,net"),
+        17,
+        7,
+        388,
+    );
+    let p11 = mk_pkg(
+        "acorn_cron",
+        "0.1.2",
+        "Bounded background job scheduler using colorless par_map and mandatory timeouts.",
+        "runtime",
+        "io,net",
+        "",
+        "none",
+        "let stats = par_map(jobs, limit: 8, timeout: 30s, run_job);",
+        mk_dep_manifest("acorn_cron", "io,net"),
+        15,
+        6,
+        296,
+    );
+    return [p6, p7, p8, p9, p10, p11];
+}
+
+@intent("Return the combined Acorn package catalog covering core and ecosystem packages")
+pub fn catalog_packages() -> List<AcornPkg> {
+    let mut out = core_packages();
+    let eco = ecosystem_packages();
+    let mut i = 0;
+    while i < eco.len() {
+        out.push(eco[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Serialize an AcornPkg to JSON with optional full detail fields")
+fn pkg_to_json(pkg: AcornPkg, include_detail: Bool) -> Str {
+    let merkle = pkg_merkle(pkg);
+    let ai_free = pkg.ai_profile == "none";
+    let sb = StrBuf.new();
+    sb.push_str("{\"name\":\"");
+    sb.push_str(json_escape(pkg.name));
+    sb.push_str("\",\"version\":\"");
+    sb.push_str(json_escape(pkg.version));
+    sb.push_str("\",\"summary\":\"");
+    sb.push_str(json_escape(pkg.summary));
+    sb.push_str("\",\"category\":\"");
+    sb.push_str(json_escape(pkg.category));
+    sb.push_str("\",\"ai_profile\":\"");
+    sb.push_str(json_escape(pkg.ai_profile));
+    sb.push_str("\",\"ai_free\":");
+    sb.push_str(Str.from_bool(ai_free));
+    sb.push_str(",\"capabilities\":");
+    sb.push_str(csv_to_json_array(pkg.capabilities));
+    sb.push_str(",\"deps\":");
+    sb.push_str(csv_to_json_array(pkg.deps));
+    sb.push_str(",\"merkle_sha256\":\"");
+    sb.push_str(merkle);
+    sb.push_str("\",\"symbol_count\":");
+    sb.push_str(Str.from_int(pkg.symbol_count));
+    sb.push_str(",\"test_count\":");
+    sb.push_str(Str.from_int(pkg.test_count));
+    sb.push_str(",\"line_count\":");
+    sb.push_str(Str.from_int(pkg.line_count));
+    if include_detail {
+        let lock_json = "{\"" + pkg.name + "\":{\"path\":\"../" + pkg.name + "\",\"sha256_merkle\":\"" + merkle + "\",\"allowed_uses\":" + csv_to_json_array(pkg.capabilities) + "}}";
+        sb.push_str(",\"manifest_snippet\":\"");
+        sb.push_str(json_escape(pkg.manifest_text));
+        sb.push_str("\",\"source_snippet\":\"");
+        sb.push_str(json_escape(pkg.source_snippet));
+        sb.push_str("\",\"lock_entry\":\"");
+        sb.push_str(json_escape(lock_json));
+        sb.push_str("\"");
+    }
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Search and filter Acorn packages by query, capability ceiling, and AI-free mode")
+pub fn search_packages_json(query: Str, cap_filter: Str, ai_free_only: Bool) -> Str {
+    let q = to_lower(query.trim());
+    let cap = cap_filter.trim();
+    let pkgs = catalog_packages();
+    let sb = StrBuf.new();
+    sb.push_str("{\"ok\":true,\"total_catalog\":");
+    sb.push_str(Str.from_int(pkgs.len()));
+    sb.push_str(",\"packages\":[");
+    let mut matched = 0;
+    let mut i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        let hay = to_lower(p.name + " " + p.summary + " " + p.category + " " + p.capabilities);
+        let match_q = q == "" || hay.contains(q);
+        let match_c = cap == "" || cap == "all" || csv_contains(p.capabilities, cap);
+        let match_ai = !ai_free_only || p.ai_profile == "none";
+        if match_q && match_c && match_ai {
+            if matched > 0 {
+                sb.push_str(",");
+            }
+            sb.push_str(pkg_to_json(p, false));
+            matched = matched + 1;
+        }
+        i = i + 1;
+    }
+    sb.push_str("],\"matched\":");
+    sb.push_str(Str.from_int(matched));
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Fetch full Acorn package detail including lock entry and source snippet")
+pub fn package_detail_json(name: Str) -> Result<Str, Str> {
+    let target = name.trim();
+    let pkgs = catalog_packages();
+    let mut i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        if p.name == target {
+            return Ok("{\"ok\":true,\"package\":" + pkg_to_json(p, true) + "}");
+        }
+        i = i + 1;
+    }
+    return Err("unknown package: " + target);
+}
+
+@intent("Verify consumer allow_uses capability ceiling and SHA-256 Merkle lockfile integrity")
+pub fn verify_policy_json(raw: Untrusted<Str>) -> Str {
+    let decoded = Json.decode_validated<VerifyRequest>(raw);
+    let req = match decoded {
+        Ok(v) => v,
+        Err(e) => {
+            return "{\"ok\":false,\"code\":\"E_WHERE_VALIDATION\",\"error\":\"" + json_escape(e) + "\"}";
+        },
+    };
+    let pkgs = catalog_packages();
+    let mut i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        if p.name == req.package_name {
+            let expected_hash = pkg_merkle(p);
+            let hash_ok = req.lock_hash.trim() == "" || req.lock_hash.trim() == expected_hash;
+            let mut violations = "";
+            if p.capabilities.trim() != "" {
+                let mut pos = 0;
+                while pos <= p.capabilities.len() {
+                    let tail = p.capabilities.slice(pos, p.capabilities.len());
+                    let c = str_find(tail, ",");
+                    let cap = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+                    if cap != "" && !csv_contains(req.allow_uses, cap) {
+                        violations = if violations == "" { cap } else { violations + "," + cap };
+                    }
+                    if c < 0 {
+                        pos = p.capabilities.len() + 1;
+                    } else {
+                        pos = pos + c + 1;
+                    }
+                }
+            }
+            let cap_ok = violations == "";
+            let passed = hash_ok && cap_ok;
+            let code = if !hash_ok {
+                "E_LOCKFILE_MISMATCH"
+            } else if !cap_ok {
+                "E_DEP_CAPABILITY_VIOLATION"
+            } else {
+                "OK"
+            };
+            let sb = StrBuf.new();
+            sb.push_str("{\"ok\":true,\"verified\":");
+            sb.push_str(Str.from_bool(passed));
+            sb.push_str(",\"code\":\"");
+            sb.push_str(code);
+            sb.push_str("\",\"hash_match\":");
+            sb.push_str(Str.from_bool(hash_ok));
+            sb.push_str(",\"capability_ok\":");
+            sb.push_str(Str.from_bool(cap_ok));
+            sb.push_str(",\"expected_merkle\":\"");
+            sb.push_str(expected_hash);
+            sb.push_str("\",\"missing_allow_uses\":");
+            sb.push_str(csv_to_json_array(violations));
+            sb.push_str("}");
+            return sb.finish();
+        }
+        i = i + 1;
+    }
+    return "{\"ok\":false,\"code\":\"E_PACKAGE_NOT_FOUND\",\"error\":\"package not found\"}";
+}
+
+test "acorn catalog searches, filters, computes merkle, and verifies policy ceilings" {
+    let all = search_packages_json("", "all", false);
+    assert(all.contains("\"matched\":11"));
+    assert(all.contains("bmdock"));
+    let crypto_only = search_packages_json("", "crypto", true);
+    assert(crypto_only.contains("bm_web_kit"));
+    assert(!crypto_only.contains("ai_triage_engine"));
+    let ai_only = search_packages_json("triage", "ai.decide", false);
+    assert(ai_only.contains("ai_triage_engine"));
+
+    match package_detail_json("bm_web_kit") {
+        Ok(detail) => {
+            assert(detail.contains("greeting_template"));
+            assert(detail.contains("sha256_merkle"));
+        },
+        Err(e) => assert_eq(e, ""),
+    }
+
+    let pkgs = catalog_packages();
+    let expected = pkg_merkle(pkgs[2]);
+    let ok_v = verify_policy_json(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"" + expected + "\"}"));
+    assert(ok_v.contains("\"verified\":true"));
+    let cap_fail = verify_policy_json(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"io\",\"lock_hash\":\"" + expected + "\"}"));
+    assert(cap_fail.contains("E_DEP_CAPABILITY_VIOLATION"));
+    assert(cap_fail.contains("crypto"));
+    let hash_fail = verify_policy_json(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"deadbeef\"}"));
+    assert(hash_fail.contains("E_LOCKFILE_MISMATCH"));
+}

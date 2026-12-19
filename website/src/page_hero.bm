@@ -1,0 +1,106 @@
+module site.page_hero uses {}
+import styles_base;
+import brand_art;
+
+@intent("Return the Option 5 Bitmunk chipmunk-and-brackets SVG mark")
+pub fn brand_mark_svg() -> Str {
+    return bitmunk_logo_svg();
+}
+
+@intent("Render the minimal sticky top navigation bar")
+pub fn topbar_html() -> Str {
+    let parts: List<Str> = [
+        "<header class=\"topbar\"><div class=\"wrap topbar-inner\">",
+        "<a class=\"brand\" href=\"#top\">" + brand_mark_svg() + "<span>Bitmunk</span></a>",
+        "<nav class=\"nav-links\" aria-label=\"Primary\">",
+        "<a href=\"#why\">Why Bitmunk</a>",
+        "<a href=\"#vibe\">For vibe coding</a>",
+        "<a href=\"#demo\">Try it live</a>",
+        "<a href=\"#start\">Get started</a>",
+        "<a href=\"#contribute\">Contribute</a>",
+        "</nav>",
+        "<a class=\"nav-cta\" href=\"https://github.com/nethunter/bitmunk\" target=\"_blank\" rel=\"noopener\">GitHub</a>",
+        "</div></header>",
+    ];
+    return join_css_chunks(parts);
+}
+
+@intent("Render the hero section with Option 5 mascot, plain-English copy, and live AI mistake catcher")
+pub fn hero_section_html() -> Str {
+    let parts: List<Str> = [
+        "<section id=\"top\" class=\"hero\"><div class=\"wrap\"><div class=\"hero-grid\">",
+        "<div class=\"hero-copy\">",
+        "<h1>The programming language built for vibe coding.</h1>",
+        "<div class=\"hero-mascot-strip\">",
+        "<img class=\"mascot-img\" src=\"" + mascot_data_uri() + "\" alt=\"Bitmunk the chipmunk mascot holding a golden acorn\" width=\"152\" height=\"153\">",
+        "<p class=\"hero-sub\">Build apps with AI without chasing mysterious bugs. Bitmunk catches AI mistakes before your app runs, hands your editor exact fix hints, and compiles straight to native machine code &mdash; even into a tiny Docker container with no OS inside.</p>",
+        "</div>",
+        "<div class=\"cta-row\">",
+        "<a class=\"btn btn-primary\" href=\"#demo\">Try it live</a>",
+        "<a class=\"btn btn-secondary\" href=\"#start\">Start your first project</a>",
+        "</div>",
+        "<div class=\"install-bar\"><code id=\"install-cmd\">curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh</code>",
+        "<button class=\"copy-btn\" data-copy=\"#install-cmd\" type=\"button\">Copy</button></div>",
+        "</div>",
+        "<div class=\"catcher\" aria-label=\"Live AI mistake catcher\">",
+        "<div class=\"catcher-tabs\" role=\"tablist\">",
+        "<button class=\"catcher-tab active\" data-case=\"swallow\" type=\"button\" role=\"tab\" aria-selected=\"true\">Hidden error</button>",
+        "<button class=\"catcher-tab\" data-case=\"injection\" type=\"button\" role=\"tab\" aria-selected=\"false\">Prompt hack</button>",
+        "<button class=\"catcher-tab\" data-case=\"secret\" type=\"button\" role=\"tab\" aria-selected=\"false\">Leaked secret</button>",
+        "</div><div class=\"catcher-body\">",
+        "<div class=\"catcher-meta\"><span id=\"catcher-file\">checkout.bm</span><span id=\"catcher-endpoint\">POST /api/demo/check</span></div>",
+        "<pre class=\"code-surface\" id=\"catcher-code\"></pre>",
+        "<div class=\"verdict\" id=\"catcher-verdict\"><div class=\"verdict-head\"><span id=\"catcher-tag\">Ready</span><span id=\"catcher-extra\">Live on this server</span></div><div id=\"catcher-msg\">Run this snippet against the real Bitmunk server powering this page.</div></div>",
+        "<div class=\"catcher-foot\"><button id=\"btn-verify-hero\" class=\"btn btn-primary btn-sm\" type=\"button\">Check on this server</button><span class=\"latency-note\" id=\"catcher-latency\">Real Bitmunk backend</span></div>",
+        "</div></div></div></div></section>",
+    ];
+    return join_css_chunks(parts);
+}
+
+@intent("Render the plain-English comparison table contrasting Bitmunk with Python, JavaScript, Go, and Rust")
+pub fn comparison_section_html() -> Str {
+    let parts: List<Str> = [
+        "<section id=\"why\" class=\"section-tint\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Why choose Bitmunk over Python, JavaScript, Go, or Rust?</h2>",
+        "<p>Older languages were made for humans typing every line by hand. Bitmunk is built for people creating with AI.</p></div>",
+        "<div class=\"compare-scroll\"><table class=\"compare-table\"><thead><tr>",
+        "<th>What happens when you vibe code</th><th>Python &amp; JavaScript</th><th>Go &amp; Rust</th><th>Bitmunk</th>",
+        "</tr></thead><tbody>",
+        "<tr><td><strong>AI writes a hidden crash or half-finished function</strong></td>",
+        "<td>Runs fine until a real user clicks that button and hits a broken screen.</td>",
+        "<td>Catches type mistakes, but still allows empty error handlers and leftover stubs.</td>",
+        "<td>Stops before your app runs, refuses hidden errors and stubs, and hands your AI the exact fix.</td></tr>",
+        "<tr><td><strong>Your project grows past a few files</strong></td>",
+        "<td>Your AI copies helpers across sprawling files until fixing one screen breaks two others.</td>",
+        "<td>Files grow large, boilerplate piles up, and complex rules stall beginners.</td>",
+        "<td>Keeps every file small, blocks copy-paste bloat, and keeps imports clean automatically.</td></tr>",
+        "<tr><td><strong>Adding AI decisions or replies to your app</strong></td>",
+        "<td>You install extra SDKs, parse fragile text, and hope the AI returns the right shape.</td>",
+        "<td>Verbose HTTP clients, manual JSON schemas, and extra glue code for every AI call.</td>",
+        "<td><code>decide&lt;T&gt;</code> and <code>answer&lt;T&gt;</code> are built in, returning verified results every time.</td></tr>",
+        "<tr><td><strong>Keeping user input and API keys safe</strong></td>",
+        "<td>One careless prompt or log line can leak your API key or let a user hijack your AI.</td>",
+        "<td>Safe memory, yet nothing stops raw user text from entering prompts or secrets from hitting logs.</td>",
+        "<td>Tracks untrusted input and API secrets automatically, blocking leaks and prompt hacks early.</td></tr>",
+        "<tr><td><strong>Speed &amp; putting your app online</strong></td>",
+        "<td>Interpreted at runtime, with version conflicts, heavy package folders, and bloated OS-packed containers.</td>",
+        "<td>Compiles to machine code, though writing minimal Dockerfiles and stripping out the OS still takes manual setup.</td>",
+        "<td>Compiles straight to native machine code (no interpreter) and can pack into a ~3.5 MB Docker container with no OS &mdash; smaller, faster, and more secure.</td></tr>",
+        "</tbody></table></div></div></section>",
+    ];
+    return join_css_chunks(parts);
+}
+
+test "page_hero renders Option 5 brand mark, mascot hero strip, catcher, and comparison table" {
+    assert(brand_mark_svg().contains("viewBox=\"0 0 40 40\""));
+    assert(brand_mark_svg().contains("#0D9488"));
+    assert(topbar_html().contains("href=\"#vibe\""));
+    assert(topbar_html().contains("href=\"#contribute\""));
+    assert(hero_section_html().contains("The programming language built for vibe coding."));
+    assert(hero_section_html().contains("hero-mascot-strip"));
+    assert(hero_section_html().contains("data:image/webp;base64,"));
+    assert(hero_section_html().contains("id=\"btn-verify-hero\""));
+    assert(hero_section_html().contains("id=\"catcher-verdict\""));
+    assert(comparison_section_html().contains("Why choose Bitmunk over Python, JavaScript, Go, or Rust?"));
+    assert(comparison_section_html().contains("compare-table"));
+}

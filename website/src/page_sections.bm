@@ -1,0 +1,141 @@
+module site.page_sections uses {}
+import styles_base;
+import brand_art;
+
+@intent("Render the editorial section highlighting features that keep AI coding reliable for beginners")
+pub fn section_vibe_html() -> Str {
+    let parts: List<Str> = [
+        "<section id=\"vibe\" class=\"section\"><div class=\"wrap\"><div class=\"vibe-grid\">",
+        "<div class=\"vibe-sticky\">",
+        "<h2>Built to keep your AI on the rails.</h2>",
+        "<p>Vibe coding feels great until an AI edit quietly breaks something that used to work. Bitmunk acts like a calm safety net that catches bugs early and tells your AI exactly how to fix them.</p>",
+        "</div>",
+        "<div class=\"vibe-list\">",
+        "<div class=\"vibe-item\"><h3>Fix hints your AI can actually follow</h3>",
+        "<p>Instead of wall-of-text crashes that send your AI guessing in circles, Bitmunk prints structured fix hints pointing to the exact line and rule. Your editor reads the JSON, makes the edit, and moves forward on the first try.</p>",
+        "<code class=\"vibe-snippet\">bitmunk check --json</code></div>",
+        "<div class=\"vibe-item\"><h3>Zero silent failures, placeholder stubs, or stale comments</h3>",
+        "<p>When your AI silently hides an error, leaves a half-finished placeholder, or writes a comment that drifts out of date, Bitmunk blocks the build right away. Clear intent tags replace messy prose comments so your code stays honest.</p>",
+        "<code class=\"vibe-snippet\">E_SILENT_ERROR_SWALLOW &middot; @intent(\"Process refund\")</code></div>",
+        "<div class=\"vibe-item\"><h3>AI features are built into the language</h3>",
+        "<p>You do not have to bolt on brittle prompt wrappers just to sort customer tickets or write structured replies. Ask for a typed decision or structured answer right inside your code and Bitmunk checks every field before your app sees it.</p>",
+        "<code class=\"vibe-snippet\">decide&lt;Queue&gt;(ctx, \"Route ticket\") &middot; answer&lt;Reply&gt;(ctx, \"Draft reply\")</code></div>",
+        "<div class=\"vibe-item\"><h3>Security guardrails come built in</h3>",
+        "<p>User input stays marked untrusted until checked, and API keys can never accidentally print to logs. Beginners get real-world security built in without memorizing checklists.</p>",
+        "<code class=\"vibe-snippet\">Untrusted&lt;Str&gt; &middot; Secret&lt;Str&gt; &middot; uses { net }</code></div>",
+        "<div class=\"vibe-item\"><h3>Native machine code &amp; OS-less Docker containers</h3>",
+        "<p>Bitmunk compiles directly to machine code &mdash; no slow interpreter or extra runtime &mdash; while keeping files small and inline-tested for AI editors. One command can even package your app into a tiny Docker container with no operating system inside, making it smaller, faster to start, and much more secure.</p>",
+        "<code class=\"vibe-snippet\">native machine code &middot; FROM scratch Docker (no OS) &middot; ~3.5 MB</code></div>",
+        "</div></div></div></section>",
+    ];
+    return join_css_chunks(parts);
+}
+
+@intent("Render the calm minimal three-tab live playground backed by this Bitmunk server")
+pub fn section_demo_html() -> Str {
+    let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
+    let parts: List<Str> = [
+        "<section id=\"demo\" class=\"section-tint\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Try Bitmunk live on this server.</h2>",
+        "<p>This website itself is written and served in Bitmunk. Test how it catches AI bugs, runs built-in AI operators, or audits packages right now.</p></div>",
+        "<div class=\"demo-shell\">",
+        "<div class=\"tab-bar\" role=\"tablist\">",
+        "<button class=\"tab-btn active\" data-tab=\"tab-gates\" type=\"button\" role=\"tab\" aria-selected=\"true\">Check AI code</button>",
+        "<button class=\"tab-btn\" data-tab=\"tab-ai\" type=\"button\" role=\"tab\" aria-selected=\"false\">Built-in AI</button>",
+        "<button class=\"tab-btn\" data-tab=\"tab-packages\" type=\"button\" role=\"tab\" aria-selected=\"false\">" + acorn_mark + "Acorn packages</button></div>",
+        "<div id=\"tab-gates\" class=\"tab-pane active\"><div class=\"workbench\">",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Bitmunk code</span><span class=\"mono\">POST /api/demo/check</span></div>",
+        "<div class=\"preset-row\" id=\"gate-presets\">",
+        "<button class=\"chip-btn active\" data-gate=\"comments\" type=\"button\">Stale comment</button>",
+        "<button class=\"chip-btn\" data-gate=\"caps\" type=\"button\">Hidden error &amp; stub</button>",
+        "<button class=\"chip-btn\" data-gate=\"taint\" type=\"button\">Leaked API key</button>",
+        "<button class=\"chip-btn\" data-gate=\"coercion\" type=\"button\">Mixed number types</button>",
+        "<button class=\"chip-btn\" data-gate=\"clean\" type=\"button\">Clean code</button></div>",
+        "<textarea id=\"gate-editor\" class=\"code-editor\" spellcheck=\"false\" aria-label=\"Bitmunk code editor\"></textarea>",
+        "<div style=\"margin-top:12px;\"><button id=\"btn-run-check\" class=\"btn btn-primary\" type=\"button\">Check code</button></div></div>",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>What Bitmunk caught</span><button id=\"btn-toggle-gate-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
+        "<div id=\"gate-result\"></div><pre id=\"gate-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
+        "<div id=\"tab-ai\" class=\"tab-pane\"><div class=\"workbench\">",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Customer message</span><span class=\"mono\">POST /api/demo/triage</span></div>",
+        "<div class=\"preset-row\" id=\"triage-presets\">",
+        "<button class=\"chip-btn active\" data-preset=\"billing\" type=\"button\">Billing question</button>",
+        "<button class=\"chip-btn\" data-preset=\"outage\" type=\"button\">Site down</button>",
+        "<button class=\"chip-btn\" data-preset=\"injection\" type=\"button\">Prompt hack</button>",
+        "<button class=\"chip-btn\" data-preset=\"enterprise\" type=\"button\">Big order $6,500</button>",
+        "<button class=\"chip-btn\" data-preset=\"invalid\" type=\"button\">Bad email</button></div>",
+        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-name\">Customer name</label><input id=\"t-name\" type=\"text\" value=\"Maya Lin\"></div>",
+        "<div class=\"field\"><label for=\"t-email\">Email (must include @)</label><input id=\"t-email\" type=\"text\" value=\"maya@acme.dev\"></div></div>",
+        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-amount\">Order amount (USD)</label><input id=\"t-amount\" type=\"text\" value=\"199.99\"></div>",
+        "<div class=\"field\"><label for=\"t-mode\">AI mode</label><select id=\"t-mode\"><option value=\"sandbox\">Instant sandbox</option><option value=\"live\">Live Gemini (if key set)</option></select></div></div>",
+        "<div class=\"field\"><label for=\"t-subject\">Subject</label><input id=\"t-subject\" type=\"text\" value=\"Duplicate invoice charge\"></div>",
+        "<div class=\"field\"><label for=\"t-message\">Message (Untrusted&lt;Str&gt;)</label><textarea id=\"t-message\" rows=\"3\">Hi team, invoice #4821 was billed twice this morning. Can you review and refund the extra charge?</textarea></div>",
+        "<button id=\"btn-run-triage\" class=\"btn btn-primary\" type=\"button\">Run AI operators</button></div>",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Typed result</span><button id=\"btn-toggle-triage-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
+        "<div id=\"triage-result\"><p style=\"color:var(--ink-2);font-size:14px;\">Pick an example or edit the message to see typed routing, drafted replies, escaped HTML, and hidden API secrets.</p></div>",
+        "<pre id=\"triage-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
+        "<div id=\"tab-packages\" class=\"tab-pane\">",
+        "<div class=\"explorer-head\">" + acorn_mark + "<span>Acorn package manager &mdash; inspect permissions and lock hashes before installing</span></div>",
+        "<div class=\"explorer-toolbar\"><input id=\"pkg-search\" class=\"search-input\" type=\"search\" placeholder=\"Search packages or permissions...\" aria-label=\"Search Acorn packages\">",
+        "<label class=\"toggle-label\"><input id=\"pkg-ai-free\" type=\"checkbox\"> AI-free only</label></div>",
+        "<div class=\"filter-group\" id=\"cap-filters\">",
+        "<button class=\"chip-btn active\" data-cap=\"all\" type=\"button\">All</button>",
+        "<button class=\"chip-btn\" data-cap=\"crypto\" type=\"button\">crypto</button>",
+        "<button class=\"chip-btn\" data-cap=\"net\" type=\"button\">net</button>",
+        "<button class=\"chip-btn\" data-cap=\"io\" type=\"button\">io</button>",
+        "<button class=\"chip-btn\" data-cap=\"fs\" type=\"button\">fs</button>",
+        "<button class=\"chip-btn\" data-cap=\"ai.decide\" type=\"button\">ai.decide</button>",
+        "<button class=\"chip-btn\" data-cap=\"ai.answer\" type=\"button\">ai.answer</button>",
+        "<button class=\"chip-btn\" data-cap=\"secret.expose\" type=\"button\">secret.expose</button></div>",
+        "<div class=\"explorer-grid\"><div id=\"pkg-list\" class=\"pkg-list\" aria-label=\"Acorn packages\"></div>",
+        "<div id=\"pkg-detail\" class=\"panel\"><p class=\"pkg-sum\">Select a package to inspect its permissions, lock hash, and source code.</p></div></div>",
+        "</div></div></div></section>",
+    ];
+    return join_css_chunks(parts);
+}
+
+@intent("Render the three-step beginner quickstart and small understated open-source contribute band")
+pub fn section_start_and_contribute_html() -> Str {
+    let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
+    let parts: List<Str> = [
+        "<section id=\"start\" class=\"section\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Start your next project in three steps.</h2>",
+        "<p>You do not need a systems programming background. Install Bitmunk, paste the starter prompt into your AI editor, and let the compiler guide every edit.</p></div>",
+        "<div class=\"steps-grid\">",
+        "<div class=\"step-card\"><span class=\"step-num\">1</span><h3>Install Bitmunk</h3>",
+        "<p>Run one command in your terminal to get the compiler and Acorn package tool, or clone the repo and run <code>make bootstrap</code>.</p>",
+        "<div class=\"code-block\"><pre>curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh</pre></div></div>",
+        "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Give your AI the starter prompt</h3>",
+        "<p>Paste this note into Cursor, Claude, or your favorite AI coding tool so it builds with Bitmunk guardrails right away.</p>",
+        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Build my next app in Bitmunk (.bm). Keep each file small, add inline tests, and run bitmunk check --json after every edit until it returns [].</code>",
+        "<button class=\"copy-btn\" data-copy=\"#starter-prompt\" type=\"button\">Copy</button></div></div>",
+        "<div class=\"step-card\"><span class=\"step-num\">3</span><h3>" + acorn_mark + "Compile to machine code or an OS-less container</h3>",
+        "<p>Compile straight to fast native machine code &mdash; or let Acorn pack it into a tiny Docker container with no OS inside, so it starts faster and leaves attackers nothing to exploit.</p>",
+        "<div class=\"code-block\"><pre>acorn build --docker --port 8080/tcp -t my-app:latest</pre></div></div>",
+        "</div></div></section>",
+        "<section id=\"contribute\" class=\"contribute-band\"><div class=\"wrap\"><div class=\"contribute-inner\">",
+        "<div><div class=\"contribute-brand\" aria-hidden=\"true\">" + bitmunk_logo_svg() + acorn_logo_svg() + "</div>",
+        "<h2>Contribute to Bitmunk</h2>",
+        "<p>Bitmunk is open source and self-hosted &mdash; the compiler is written in Bitmunk itself. Whether you want to improve beginner docs, build an Acorn package, or hack on the self-hosted compiler, contributions are welcome.</p></div>",
+        "<div class=\"contribute-links\">",
+        "<a href=\"https://github.com/nethunter/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Language &amp; Architecture Docs</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
+        "</div></div></div></section>",
+    ];
+    return join_css_chunks(parts);
+}
+
+test "page_sections renders vibe features, Acorn logos in demo and quickstart, and contribute lockup" {
+    assert(section_vibe_html().contains("Built to keep your AI on the rails."));
+    assert(section_vibe_html().contains("bitmunk check --json"));
+    assert(section_demo_html().contains("Try Bitmunk live on this server."));
+    assert(section_demo_html().contains("explorer-head"));
+    assert(section_demo_html().contains("viewBox=\"0 0 36 36\""));
+    assert(section_demo_html().contains("id=\"btn-run-check\""));
+    assert(section_demo_html().contains("id=\"btn-run-triage\""));
+    assert(section_demo_html().contains("id=\"pkg-search\""));
+    assert(section_start_and_contribute_html().contains("Start your next project in three steps."));
+    assert(section_start_and_contribute_html().contains("id=\"starter-prompt\""));
+    assert(section_start_and_contribute_html().contains("contribute-brand"));
+    assert(section_start_and_contribute_html().contains("Contribute to Bitmunk"));
+}

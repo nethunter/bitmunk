@@ -1,0 +1,9 @@
+{
+  "bm_web_kit": {
+    "path": "../examples/bm_web_kit",
+    "sha256_merkle": "1a03808e0042d9debbd47b84c60cf7eeff315d470530c0ab4847fef502c75eb4",
+    "allowed_uses": [
+      "crypto"
+    ]
+  }
+}

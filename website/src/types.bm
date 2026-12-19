@@ -1,0 +1,406 @@
+module site.types uses {}
+
+@desc("Non-empty customer email address containing an at-sign")
+pub type ContactEmail = Str where self.contains("@") && self.len() <= 254
+
+@desc("Support routing queue classified by decide<SupportQueue>")
+pub enum SupportQueue {
+    @desc("Billing inquiries, invoices, duplicate charges, and refunds")
+    Billing,
+    @desc("Technical bugs, API errors, outages, and troubleshooting")
+    Technical,
+    @desc("Security reports, prompt injections, and vulnerability disclosures")
+    Security,
+    @desc("Enterprise contracts, SLAs, procurement, and executive escalations")
+    Enterprise,
+}
+
+@intent("Validated inbound payload for the interactive AI operator triage demo")
+pub struct TriageRequest {
+    @desc("Customer display name (may contain untrusted HTML)")
+    pub customer_name: Str,
+    @desc("Verified customer email address")
+    pub customer_email: ContactEmail,
+    @desc("Short ticket subject line")
+    pub subject: Str,
+    @desc("Full customer message body")
+    pub message: Str,
+    @desc("Exact monetary amount in USD")
+    pub amount: Decimal,
+    @desc("Execution mode: sandbox or live")
+    pub mode: Str,
+} where self.customer_name != "" && self.customer_email.contains("@") && self.customer_email.len() <= 254 && self.subject != "" && self.message != "" && self.amount >= 0.00d
+
+@intent("Structured support reply returned by answer<DraftReply>")
+pub struct DraftReply {
+    @desc("Concise email subject line for the reply")
+    pub subject: Str,
+    @desc("Polite, actionable reply message body")
+    pub body: Str,
+} where self.subject != "" && self.body != ""
+
+@intent("Validated inbound payload for the 10-gate Bitmunk analyzer")
+pub struct CheckRequest {
+    @desc("Bitmunk source code to inspect")
+    pub code: Str,
+} where self.code != "" && self.code.len() <= 16000
+
+@intent("Validated inbound payload for Acorn policy and Merkle lock verification")
+pub struct VerifyRequest {
+    @desc("Target Acorn package name")
+    pub package_name: Str,
+    @desc("Comma-separated consumer allow_uses capabilities")
+    pub allow_uses: Str,
+    @desc("Expected SHA-256 Merkle lock hash")
+    pub lock_hash: Str,
+} where self.package_name != ""
+
+@desc("Metadata record for a package in the Acorn package explorer")
+pub struct AcornPkg {
+    pub name: Str,
+    pub version: Str,
+    pub summary: Str,
+    pub category: Str,
+    pub capabilities: Str,
+    pub deps: Str,
+    pub ai_profile: Str,
+    pub source_snippet: Str,
+    pub manifest_text: Str,
+    pub symbol_count: Int,
+    pub test_count: Int,
+    pub line_count: Int,
+    pub merkle_seed: Str,
+}
+
+@desc("Single structured compiler gate diagnostic emitted by the Bitmunk analyzer")
+pub struct GateDiag {
+    pub code: Str,
+    pub severity: Str,
+    pub line: Int,
+    pub message: Str,
+    pub invariant: Str,
+    pub fix_hint: Str,
+}
+
+@intent("Convert a SupportQueue variant to a lowercase JSON label")
+pub fn support_queue_label(q: SupportQueue) -> Str {
+    return match q {
+        SupportQueue::Billing => "billing",
+        SupportQueue::Technical => "technical",
+        SupportQueue::Security => "security",
+        SupportQueue::Enterprise => "enterprise",
+    };
+}
+
+@intent("Find first byte offset of needle in haystack or return -1")
+pub fn str_find(haystack: Str, needle: Str) -> Int {
+    let hlen = haystack.len();
+    let nlen = needle.len();
+    if nlen == 0 {
+        return 0;
+    }
+    if nlen > hlen {
+        return -1;
+    }
+    let mut i = 0;
+    while i + nlen <= hlen {
+        if haystack.slice(i, i + nlen) == needle {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+@intent("Escape a UTF-8 string for safe embedding inside a JSON double-quoted string")
+pub fn json_escape(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    let n = raw.len();
+    let mut i = 0;
+    while i < n {
+        let ch = raw.slice(i, i + 1);
+        if ch == "\"" {
+            sb.push_str("\\\"");
+        } else if ch == "\\" {
+            sb.push_str("\\\\");
+        } else if ch == "\n" {
+            sb.push_str("\\n");
+        } else if ch == "\r" {
+            sb.push_str("\\r");
+        } else if ch == "\t" {
+            sb.push_str("\\t");
+        } else {
+            sb.push_str(ch);
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Convert a single lowercase or uppercase hex digit to 0..15 or -1")
+fn hex_digit_val(ch: Str) -> Int {
+    if ch == "0" { return 0; }
+    if ch == "1" { return 1; }
+    if ch == "2" { return 2; }
+    if ch == "3" { return 3; }
+    if ch == "4" { return 4; }
+    if ch == "5" { return 5; }
+    if ch == "6" { return 6; }
+    if ch == "7" { return 7; }
+    if ch == "8" { return 8; }
+    if ch == "9" { return 9; }
+    if ch == "a" || ch == "A" { return 10; }
+    if ch == "b" || ch == "B" { return 11; }
+    if ch == "c" || ch == "C" { return 12; }
+    if ch == "d" || ch == "D" { return 13; }
+    if ch == "e" || ch == "E" { return 14; }
+    if ch == "f" || ch == "F" { return 15; }
+    return -1;
+}
+
+@intent("Decode printable ASCII characters from percent-encoded URL query values")
+fn ascii_from_hex_pair(hi: Int, lo: Int) -> Str {
+    let code = hi * 16 + lo;
+    if code == 32 { return " "; }
+    if code == 33 { return "!"; }
+    if code == 34 { return "\""; }
+    if code == 38 { return "&"; }
+    if code == 39 { return "'"; }
+    if code == 43 { return "+"; }
+    if code == 44 { return ","; }
+    if code == 45 { return "-"; }
+    if code == 46 { return "."; }
+    if code == 47 { return "/"; }
+    if code == 58 { return ":"; }
+    if code == 59 { return ";"; }
+    if code == 61 { return "="; }
+    if code == 63 { return "?"; }
+    if code == 64 { return "@"; }
+    if code == 95 { return "_"; }
+    return "";
+}
+
+@intent("Decode URL query parameter text turning plus into space and common percent escapes")
+pub fn url_decode(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    let n = raw.len();
+    let mut i = 0;
+    while i < n {
+        let ch = raw.slice(i, i + 1);
+        if ch == "+" {
+            sb.push_str(" ");
+            i = i + 1;
+        } else if ch == "%" && i + 2 < n {
+            let hi = hex_digit_val(raw.slice(i + 1, i + 2));
+            let lo = hex_digit_val(raw.slice(i + 2, i + 3));
+            let mapped = if hi >= 0 && lo >= 0 { ascii_from_hex_pair(hi, lo) } else { "" };
+            if mapped != "" {
+                sb.push_str(mapped);
+                i = i + 3;
+            } else {
+                sb.push_str(ch);
+                i = i + 1;
+            }
+        } else {
+            sb.push_str(ch);
+            i = i + 1;
+        }
+    }
+    return sb.finish();
+}
+
+@intent("Strip the query string from an HTTP request path")
+pub fn strip_query(path: Str) -> Str {
+    let q = str_find(path, "?");
+    if q < 0 {
+        return path;
+    }
+    return path.slice(0, q);
+}
+
+@intent("Extract a named query parameter from an HTTP request target")
+pub fn query_param(path: Str, key: Str) -> Str {
+    let q = str_find(path, "?");
+    if q < 0 {
+        return "";
+    }
+    let query = path.slice(q + 1, path.len());
+    let prefix = key + "=";
+    let mut pos = 0;
+    while pos <= query.len() {
+        let tail = query.slice(pos, query.len());
+        let amp = str_find(tail, "&");
+        let seg = if amp < 0 { tail } else { tail.slice(0, amp) };
+        if seg.starts_with(prefix) {
+            return url_decode(seg.slice(prefix.len(), seg.len()));
+        }
+        if amp < 0 {
+            return "";
+        }
+        pos = pos + amp + 1;
+    }
+    return "";
+}
+
+@intent("Parse a non-negative integer port string or return fallback")
+pub fn parse_port(raw: Str, fallback: Int) -> Int {
+    let trimmed = raw.trim();
+    if trimmed == "" {
+        return fallback;
+    }
+    let mut acc = 0;
+    let mut i = 0;
+    while i < trimmed.len() {
+        let ch = trimmed.slice(i, i + 1);
+        let d = hex_digit_val(ch);
+        if d < 0 || d > 9 {
+            return fallback;
+        }
+        acc = acc * 10 + d;
+        if acc > 65535 {
+            return fallback;
+        }
+        i = i + 1;
+    }
+    if acc <= 0 {
+        return fallback;
+    }
+    return acc;
+}
+
+@intent("Build a complete HTTP/1.1 response with security headers and CORS support")
+pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("HTTP/1.1 ");
+    sb.push_str(status_line);
+    sb.push_str("\r\nContent-Type: ");
+    sb.push_str(content_type);
+    sb.push_str("\r\nX-Content-Type-Options: nosniff");
+    sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
+    sb.push_str("\r\nX-Powered-By: Bitmunk/0.1.0");
+    sb.push_str("\r\nAccess-Control-Allow-Origin: *");
+    sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
+    sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type");
+    sb.push_str("\r\nConnection: close\r\n\r\n");
+    sb.push_str(body);
+    return sb.finish();
+}
+
+@intent("Lowercase ASCII letters for case-insensitive keyword matching")
+pub fn ascii_lower_char(ch: Str) -> Str {
+    if ch == "A" { return "a"; }
+    if ch == "B" { return "b"; }
+    if ch == "C" { return "c"; }
+    if ch == "D" { return "d"; }
+    if ch == "E" { return "e"; }
+    if ch == "F" { return "f"; }
+    if ch == "G" { return "g"; }
+    if ch == "H" { return "h"; }
+    if ch == "I" { return "i"; }
+    if ch == "J" { return "j"; }
+    if ch == "K" { return "k"; }
+    if ch == "L" { return "l"; }
+    if ch == "M" { return "m"; }
+    if ch == "N" { return "n"; }
+    if ch == "O" { return "o"; }
+    if ch == "P" { return "p"; }
+    if ch == "Q" { return "q"; }
+    if ch == "R" { return "r"; }
+    if ch == "S" { return "s"; }
+    if ch == "T" { return "t"; }
+    if ch == "U" { return "u"; }
+    if ch == "V" { return "v"; }
+    if ch == "W" { return "w"; }
+    if ch == "X" { return "x"; }
+    if ch == "Y" { return "y"; }
+    if ch == "Z" { return "z"; }
+    return ch;
+}
+
+@intent("Convert a string to lowercase ASCII")
+pub fn to_lower(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    let n = raw.len();
+    let mut i = 0;
+    while i < n {
+        sb.push_str(ascii_lower_char(raw.slice(i, i + 1)));
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Check whether a comma-separated list contains an exact trimmed token")
+pub fn csv_contains(csv: Str, target: Str) -> Bool {
+    if csv.trim() == "" || target.trim() == "" {
+        return false;
+    }
+    let mut pos = 0;
+    while pos <= csv.len() {
+        let tail = csv.slice(pos, csv.len());
+        let comma = str_find(tail, ",");
+        let seg = if comma < 0 { tail } else { tail.slice(0, comma) };
+        if seg.trim() == target {
+            return true;
+        }
+        if comma < 0 {
+            return false;
+        }
+        pos = pos + comma + 1;
+    }
+    return false;
+}
+
+@intent("Format a comma-separated string list as a JSON string array")
+pub fn csv_to_json_array(csv: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    if csv.trim() != "" {
+        let mut pos = 0;
+        let mut first = true;
+        while pos <= csv.len() {
+            let tail = csv.slice(pos, csv.len());
+            let c = str_find(tail, ",");
+            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
+            if seg != "" {
+                if !first {
+                    sb.push_str(",");
+                }
+                sb.push_str("\"");
+                sb.push_str(json_escape(seg));
+                sb.push_str("\"");
+                first = false;
+            }
+            if c < 0 {
+                pos = csv.len() + 1;
+            } else {
+                pos = pos + c + 1;
+            }
+        }
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing" {
+    assert_eq(support_queue_label(SupportQueue::Billing), "billing");
+    assert_eq(support_queue_label(SupportQueue::Technical), "technical");
+    assert_eq(support_queue_label(SupportQueue::Security), "security");
+    assert_eq(support_queue_label(SupportQueue::Enterprise), "enterprise");
+    assert_eq(str_find("bitmunk.ai", "munk"), 3);
+    assert_eq(str_find("abc", "z"), -1);
+    assert_eq(json_escape("a\"b\\c\nd\re\tf"), "a\\\"b\\\\c\\nd\\re\\tf");
+    assert_eq(url_decode("hello+world%20%3A%2F%40"), "hello world :/@");
+    assert_eq(strip_query("/api/acorn/packages?q=crypto&ai=1"), "/api/acorn/packages");
+    assert_eq(query_param("/api/acorn/packages?q=web%20kit&cap=crypto", "q"), "web kit");
+    assert_eq(query_param("/api/acorn/packages?q=web&cap=crypto", "cap"), "crypto");
+    assert_eq(parse_port("8080", 3000), 8080);
+    assert_eq(parse_port("bad", 3000), 3000);
+    assert_eq(parse_port("99999", 3000), 3000);
+    assert_eq(parse_port("", 3000), 3000);
+    assert_eq(to_lower("BitMunk AI"), "bitmunk ai");
+    assert(csv_contains("io, crypto, net", "crypto"));
+    assert(!csv_contains("io, crypto", "proc"));
+    let resp = http_response("200 OK", "text/plain", "ok");
+    assert(resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert(resp.contains("X-Powered-By: Bitmunk/0.1.0"));
+}

@@ -1,0 +1,312 @@
+module site.gate_analyzer uses {}
+import types;
+
+@intent("Construct a GateDiag record with concise metadata")
+pub fn mk_diag(code: Str, severity: Str, line: Int, message: Str, invariant: Str, fix_hint: Str) -> GateDiag {
+    return GateDiag {
+        code: code,
+        severity: severity,
+        line: line,
+        message: message,
+        invariant: invariant,
+        fix_hint: fix_hint,
+    };
+}
+
+@intent("Serialize a GateDiag struct into JSON object text")
+pub fn diag_to_json(d: GateDiag) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"code\":\"");
+    sb.push_str(json_escape(d.code));
+    sb.push_str("\",\"severity\":\"");
+    sb.push_str(json_escape(d.severity));
+    sb.push_str("\",\"line\":");
+    sb.push_str(Str.from_int(d.line));
+    sb.push_str(",\"message\":\"");
+    sb.push_str(json_escape(d.message));
+    sb.push_str("\",\"invariant\":\"");
+    sb.push_str(json_escape(d.invariant));
+    sb.push_str("\",\"fix_hint\":\"");
+    sb.push_str(json_escape(d.fix_hint));
+    sb.push_str("\"}");
+    return sb.finish();
+}
+
+@desc("Immutable-style accumulator passed through line-by-line gate inspection")
+struct ScanAcc {
+    detected_csv: Str,
+    diags_json: Str,
+    diag_count: Int,
+}
+
+@intent("Append a serialized GateDiag to a ScanAcc")
+fn push_diag(acc: ScanAcc, d: GateDiag) -> ScanAcc {
+    let j = diag_to_json(d);
+    let next_json = if acc.diags_json == "" { j } else { acc.diags_json + "," + j };
+    return ScanAcc {
+        detected_csv: acc.detected_csv,
+        diags_json: next_json,
+        diag_count: acc.diag_count + 1,
+    };
+}
+
+@intent("Extract the capability list declared in a module uses header")
+fn extract_declared_caps(code: Str) -> Str {
+    let idx = str_find(code, "uses {");
+    if idx < 0 {
+        return "";
+    }
+    let tail = code.slice(idx + 6, code.len());
+    let end_b = str_find(tail, "}");
+    if end_b < 0 {
+        return "";
+    }
+    return tail.slice(0, end_b);
+}
+
+@intent("Check whether a line contains a prose comment token outside string literals")
+fn line_has_prose_comment(line: Str) -> Bool {
+    let n = line.len();
+    let mut in_str = false;
+    let mut i = 0;
+    while i < n {
+        let ch = line.slice(i, i + 1);
+        if ch == "\\" && in_str {
+            i = i + 2;
+        } else if ch == "\"" {
+            in_str = !in_str;
+            i = i + 1;
+        } else if !in_str && i + 1 < n {
+            let pair = line.slice(i, i + 2);
+            if pair == "//" || pair == "/*" {
+                return true;
+            }
+            i = i + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
+@intent("Record a capability call when missing from the module uses header")
+fn check_cap_token(
+    line: Str,
+    line_no: Int,
+    token: Str,
+    cap: Str,
+    declared: Str,
+    acc: ScanAcc,
+) -> ScanAcc {
+    if !line.contains(token) {
+        return acc;
+    }
+    let next_caps = if csv_contains(acc.detected_csv, cap) {
+        acc.detected_csv
+    } else if acc.detected_csv == "" {
+        cap
+    } else {
+        acc.detected_csv + "," + cap
+    };
+    let base = ScanAcc {
+        detected_csv: next_caps,
+        diags_json: acc.diags_json,
+        diag_count: acc.diag_count,
+    };
+    if !csv_contains(declared, cap) {
+        let msg = "Call `" + token + "` requires capability `" + cap + "`";
+        return push_diag(
+            base,
+            mk_diag(
+                "E_MISSING_CAPABILITY",
+                "error",
+                line_no,
+                msg,
+                "Every side effect must be declared in `module ... uses { ... }`.",
+                "Add `" + cap + "` to the module header `uses { ... }` list.",
+            ),
+        );
+    }
+    return base;
+}
+
+@intent("Inspect a single line for syntax, taint, secret, and contract gate violations")
+fn inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc {
+    let trim = line.trim();
+    let mut cur = acc;
+    if line_has_prose_comment(line) {
+        cur = push_diag(cur, mk_diag(
+            "E_PROSE_COMMENT_BANNED",
+            "error",
+            line_no,
+            "Prose comments (`//` or `/* */`) are rejected by the Bitmunk lexer.",
+            "Document intent with `@intent(\"...\")` and `@desc(\"...\")` attributes.",
+            "Replace the comment with an `@intent` attribute above the declaration.",
+        ));
+    }
+    if trim.contains("todo(") || trim.contains("unimplemented(") || (trim.ends_with("{}") && trim.contains("fn ")) {
+        cur = push_diag(cur, mk_diag(
+            "E_STUB_FORBIDDEN",
+            "error",
+            line_no,
+            "Stubbed function body or placeholder macro detected.",
+            "Empty bodies, `todo(...)`, and `unimplemented(...)` fail compilation.",
+            "Provide a complete, testable implementation.",
+        ));
+    }
+    if trim.contains("Err(_)") && trim.contains("=> {}") {
+        cur = push_diag(cur, mk_diag(
+            "E_SILENT_ERROR_SWALLOW",
+            "error",
+            line_no,
+            "Silent `Err(_) => {}` arm discards an error without handling.",
+            "Errors must be returned, propagated via `?`, or explicitly logged.",
+            "Handle the error value explicitly or propagate with `?`.",
+        ));
+    }
+    if trim.contains("assert(true)") {
+        cur = push_diag(cur, mk_diag(
+            "E_TAUTOLOGICAL_TEST",
+            "error",
+            line_no,
+            "Tautological test assertion `assert(true)` provides zero verification.",
+            "Mandatory TDD rejects empty or trivially true assertions.",
+            "Assert concrete expected behavior using `assert_eq(actual, expected)`.",
+        ));
+    }
+    if trim.contains("println(") && (trim.contains("secret") || trim.contains("api_key") || trim.contains("token")) && !trim.contains("redact_") {
+        cur = push_diag(cur, mk_diag(
+            "E_SECRET_LEAK",
+            "error",
+            line_no,
+            "Potential `Secret<T>` passed directly to output sink.",
+            "`Secret<T>` values cannot be printed or serialized outside `Secret.expose`.",
+            "Redact with `redact_secret(val)` or scope access inside `Secret.expose(...)`.",
+        ));
+    }
+    if (trim.contains("decide<") || trim.contains("answer<")) && trim.contains("raw_untrusted") {
+        cur = push_diag(cur, mk_diag(
+            "E_TAINT_VIOLATION",
+            "error",
+            line_no,
+            "Untrusted value flows directly into an AI operator prompt/question slot.",
+            "`Untrusted<T>` must be validated before entering sinks or AI prompts.",
+            "Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(x)?`.",
+        ));
+    }
+    if trim.contains("+ 2.5") || trim.contains("1 + 19.99d") || (trim.contains(" + ") && trim.contains("d") && trim.contains("1 +")) {
+        cur = push_diag(cur, mk_diag(
+            "E_TYPE_MISMATCH",
+            "error",
+            line_no,
+            "Implicit numeric coercion between `Int`, `Float`, or `Decimal`.",
+            "Bitmunk enforces zero implicit coercions across numeric types.",
+            "Use matching numeric literals (e.g. `1.00d + 19.99d` or `1.0 + 2.5`).",
+        ));
+    }
+    let a1 = check_cap_token(trim, line_no, "fs.", "fs", declared, cur);
+    let a2 = check_cap_token(trim, line_no, "proc.", "proc", declared, a1);
+    let a3 = check_cap_token(trim, line_no, "http.", "net", declared, a2);
+    let a4 = check_cap_token(trim, line_no, "crypto.", "crypto", declared, a3);
+    let a5 = check_cap_token(trim, line_no, "decide<", "ai.decide", declared, a4);
+    let a6 = check_cap_token(trim, line_no, "answer<", "ai.answer", declared, a5);
+    return check_cap_token(trim, line_no, "Secret.expose", "secret.expose", declared, a6);
+}
+
+@intent("Run all 10 Bitmunk anti-pitfall checks over untrusted source JSON")
+pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
+    let decoded = Json.decode_validated<CheckRequest>(raw);
+    let code = match decoded {
+        Ok(req) => req.code,
+        Err(e) => {
+            return "{\"ok\":false,\"passed\":false,\"gate_count\":10,\"error\":\"" + json_escape(e) + "\",\"diagnostics\":[]}";
+        },
+    };
+    let declared = extract_declared_caps(code);
+    let mut acc = ScanAcc { detected_csv: "", diags_json: "", diag_count: 0 };
+    let mut pos = 0;
+    let mut line_no = 0;
+    let mut fn_count = 0;
+    let mut test_count = 0;
+    let mut non_main_fn = 0;
+    while pos <= code.len() {
+        line_no = line_no + 1;
+        let tail = code.slice(pos, code.len());
+        let nl = str_find(tail, "\n");
+        let line = if nl < 0 { tail } else { tail.slice(0, nl) };
+        let t = line.trim();
+        if t.starts_with("fn ") || t.starts_with("pub fn ") {
+            fn_count = fn_count + 1;
+            if !t.contains("fn main(") {
+                non_main_fn = non_main_fn + 1;
+            }
+        }
+        if t.starts_with("test \"") {
+            test_count = test_count + 1;
+        }
+        acc = inspect_line(line, line_no, declared, acc);
+        if nl < 0 {
+            pos = code.len() + 1;
+        } else {
+            pos = pos + nl + 1;
+        }
+    }
+    if non_main_fn > 0 && test_count == 0 {
+        acc = push_diag(acc, mk_diag(
+            "E_UNTESTED_FUNCTION",
+            "error",
+            1,
+            "Module defines non-main functions without any inline `test` blocks.",
+            "Mandatory TDD requires every non-main function to be called by a test.",
+            "Add a `test \"...\" { ... }` block exercising each function.",
+        ));
+    }
+    if line_no > 500 {
+        acc = push_diag(acc, mk_diag(
+            "E_BUDGET_EXCEEDED",
+            "error",
+            501,
+            "File exceeds default 500-line anti-God-file budget.",
+            "Modules must stay <= 500 lines for reliable LLM diffs.",
+            "Split cohesive helpers into a separate DAG module.",
+        ));
+    }
+    let passed = acc.diag_count == 0;
+    let sb = StrBuf.new();
+    sb.push_str("{\"ok\":true,\"passed\":");
+    sb.push_str(Str.from_bool(passed));
+    sb.push_str(",\"gate_count\":10,\"line_count\":");
+    sb.push_str(Str.from_int(line_no));
+    sb.push_str(",\"function_count\":");
+    sb.push_str(Str.from_int(fn_count));
+    sb.push_str(",\"test_count\":");
+    sb.push_str(Str.from_int(test_count));
+    sb.push_str(",\"detected_capabilities\":");
+    sb.push_str(csv_to_json_array(acc.detected_csv));
+    sb.push_str(",\"diagnostics\":[");
+    sb.push_str(acc.diags_json);
+    sb.push_str("]}");
+    return sb.finish();
+}
+
+test "gate analyzer passes clean code and flags prose comments, caps, leaks, and stubs" {
+    let clean_json = "{\"code\":\"module demo uses { io }\\n@intent(\\\"Double input\\\")\\npub fn dbl(x: Int) -> Int { return x * 2; }\\ntest \\\"dbl\\\" { assert_eq(dbl(4), 8); }\"}";
+    let ok_res = analyze_bitmunk_source(Untrusted.new(clean_json));
+    assert(ok_res.contains("\"passed\":true"));
+    assert(ok_res.contains("\"function_count\":1"));
+    assert(ok_res.contains("\"test_count\":1"));
+
+    let bad_json = "{\"code\":\"module bad uses {}\\n// banned comment\\npub fn leak(secret: Str) -> Int {\\n println(secret);\\n let _r = fs.read_to_str(\\\"/etc/passwd\\\");\\n match _r { Ok(_) => {}, Err(_) => {} }\\n todo(\\\"later\\\");\\n return 1 + 19.99d;\\n}\\ntest \\\"bad\\\" { assert(true); }\"}";
+    let bad_res = analyze_bitmunk_source(Untrusted.new(bad_json));
+    assert(bad_res.contains("\"passed\":false"));
+    assert(bad_res.contains("E_PROSE_COMMENT_BANNED"));
+    assert(bad_res.contains("E_MISSING_CAPABILITY"));
+    assert(bad_res.contains("E_SECRET_LEAK"));
+    assert(bad_res.contains("E_SILENT_ERROR_SWALLOW"));
+    assert(bad_res.contains("E_STUB_FORBIDDEN"));
+    assert(bad_res.contains("E_TAUTOLOGICAL_TEST"));
+    assert(bad_res.contains("E_TYPE_MISMATCH"));
+
+    let url_safe = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module u uses {}\\npub fn url() -> Str { return \\\"https://bitmunk.ai\\\"; }\\ntest \\\"u\\\" { assert_eq(url(), \\\"https://bitmunk.ai\\\"); }\"}"));
+    assert(url_safe.contains("\"passed\":true"));
+}

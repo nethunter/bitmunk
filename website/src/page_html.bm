@@ -1,0 +1,62 @@
+module site.page_html uses {}
+import page_hero;
+import page_sections;
+import styles_base;
+import brand_art;
+
+@intent("Render the minimal site footer with Bitmunk mark, live server proof, and documentation links")
+fn footer_html() -> Str {
+    let parts: List<Str> = [
+        "<footer class=\"site-footer\"><div class=\"wrap footer-row\">",
+        "<div class=\"footer-meta\"><span class=\"inline-mark\">" + bitmunk_logo_svg() + "</span><strong>Bitmunk</strong> &mdash; <span id=\"footer-runtime\">Served live by Bitmunk.</span></div>",
+        "<div class=\"footer-links\">",
+        "<a href=\"https://github.com/nethunter/bitmunk\" target=\"_blank\" rel=\"noopener\">GitHub</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/language-reference.md\" target=\"_blank\" rel=\"noopener\">Language Docs</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/acorn-package-manager.md\" target=\"_blank\" rel=\"noopener\">Acorn Docs</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/ai-operators.md\" target=\"_blank\" rel=\"noopener\">AI Operators</a>",
+        "</div></div></footer>",
+    ];
+    return join_css_chunks(parts);
+}
+
+@intent("Assemble the complete minimal bitmunk.ai HTML document for vibe coders")
+pub fn render_index_html() -> Str {
+    let parts: List<Str> = [
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+        "<title>Bitmunk &mdash; The programming language built for vibe coding</title>",
+        "<meta name=\"description\" content=\"Bitmunk is the programming language built for vibe coding. Catch AI mistakes before your app runs, compile straight to native machine code with no interpreter, and ship tiny OS-less Docker containers that are smaller, faster, and more secure.\">",
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"" + bitmunk_favicon_uri() + "\">",
+        "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>",
+        "<link href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap\" rel=\"stylesheet\">",
+        "<link rel=\"stylesheet\" href=\"/styles.css\"></head><body>",
+        topbar_html(),
+        "<main>",
+        hero_section_html(),
+        comparison_section_html(),
+        section_vibe_html(),
+        section_demo_html(),
+        section_start_and_contribute_html(),
+        "</main>",
+        footer_html(),
+        "<script src=\"/app.js\" defer></script></body></html>",
+    ];
+    return join_css_chunks(parts);
+}
+
+test "render_index_html emits Option 5 favicon, mascot, Bitmunk and Acorn marks, and all sections" {
+    let html = render_index_html();
+    assert(html.starts_with("<!DOCTYPE html>"));
+    assert(html.contains("The programming language built for vibe coding."));
+    assert(html.contains("Plus+Jakarta+Sans"));
+    assert(html.contains("data:image/svg+xml,"));
+    assert(html.contains("data:image/webp;base64,"));
+    assert(html.contains("viewBox=\"0 0 40 40\""));
+    assert(html.contains("viewBox=\"0 0 36 36\""));
+    assert(html.contains("id=\"why\""));
+    assert(html.contains("id=\"vibe\""));
+    assert(html.contains("id=\"demo\""));
+    assert(html.contains("id=\"start\""));
+    assert(html.contains("id=\"contribute\""));
+    assert(html.contains("id=\"footer-runtime\""));
+}

@@ -20,3 +20,7 @@ target/
 .DS_Store
 *.swp
 *~
+
+# Cloud Run starter-tier deploy staging and local project binding
+website/deploy-starter/
+website/.firebaserc

@@ -1,0 +1,134 @@
+module site.router uses { io, env, crypto, secret.expose, ai.decide, ai.answer }
+import types;
+import triage_demo;
+import gate_analyzer;
+import acorn_catalog;
+import page_html;
+import styles_base;
+import styles_interactive;
+import client_js;
+import client_explorer_js;
+
+@intent("Load server HMAC signing key from BITMUNK_SIGNING_KEY or dev fallback wrapped in Secret")
+fn get_signing_key() -> Secret<Str> {
+    match env.get("BITMUNK_SIGNING_KEY") {
+        Some(v) => {
+            if v.trim() != "" {
+                return Secret.new(v);
+            }
+        },
+        None => {},
+    }
+    return Secret.new("bitmunk-site-local-signing-key");
+}
+
+@intent("Build live runtime provenance JSON proving execution in native Bitmunk")
+fn build_runtime_json() -> Str {
+    let req_id = Str.from_uuid(Uuid.v4());
+    let proof_dec = 19.99d * 1.08d;
+    let proof_str = Str.from_decimal(proof_dec);
+    let live_ai = has_live_ai_key();
+    let digest = crypto.sha256_hex(Bytes.from_str("bitmunk.ai|" + req_id + "|" + proof_str));
+    let sb = StrBuf.new();
+    sb.push_str("{\"ok\":true,\"engine\":\"Bitmunk 0.1.0\",\"container_mode\":\"FROM scratch (bmdock)\",");
+    sb.push_str("\"request_id\":\"");
+    sb.push_str(req_id);
+    sb.push_str("\",\"request_sha256\":\"");
+    sb.push_str(digest);
+    sb.push_str("\",\"decimal_proof\":\"");
+    sb.push_str(proof_str);
+    sb.push_str("\",\"live_ai_available\":");
+    sb.push_str(Str.from_bool(live_ai));
+    sb.push_str(",\"capabilities\":[\"io\",\"env\",\"net\",\"crypto\",\"secret.expose\",\"ai.decide\",\"ai.answer\"]}");
+    return sb.finish();
+}
+
+@intent("Dispatch every HTTP request for bitmunk.ai across HTML, static assets, and API routes")
+pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let path = strip_query(raw_path);
+    let is_get = method == "GET" || method == "HEAD";
+    if method == "OPTIONS" {
+        return http_response("204 No Content", "text/plain; charset=utf-8", "");
+    }
+    if is_get && path == "/favicon.ico" {
+        return http_response("204 No Content", "image/x-icon", "");
+    }
+    if is_get && (path == "/" || path == "/index.html") {
+        return http_response("200 OK", "text/html; charset=utf-8", render_index_html());
+    }
+    if is_get && path == "/styles.css" {
+        return http_response("200 OK", "text/css; charset=utf-8", styles_base_css() + styles_interactive_css());
+    }
+    if is_get && path == "/app.js" {
+        return http_response("200 OK", "application/javascript; charset=utf-8", client_core_js() + client_explorer_js());
+    }
+    if is_get && (path == "/healthz" || path == "/health") {
+        return http_response("200 OK", "application/json; charset=utf-8", "{\"status\":\"ok\",\"engine\":\"bitmunk\",\"scratch_ready\":true}");
+    }
+    if method == "GET" && path == "/api/runtime" {
+        return http_response("200 OK", "application/json; charset=utf-8", build_runtime_json());
+    }
+    if method == "POST" && path == "/api/demo/triage" {
+        let key = get_signing_key();
+        let out = run_triage_demo(Untrusted.new(body), key);
+        let status = if out.contains("\"ok\":true") { "200 OK" } else { "422 Unprocessable Entity" };
+        return http_response(status, "application/json; charset=utf-8", out);
+    }
+    if method == "POST" && path == "/api/demo/check" {
+        let out = analyze_bitmunk_source(Untrusted.new(body));
+        let status = if out.contains("\"ok\":true") { "200 OK" } else { "422 Unprocessable Entity" };
+        return http_response(status, "application/json; charset=utf-8", out);
+    }
+    if method == "GET" && path == "/api/acorn/packages" {
+        let q = query_param(raw_path, "q");
+        let cap = query_param(raw_path, "cap");
+        let ai_free_raw = query_param(raw_path, "ai_free");
+        let ai_free = ai_free_raw == "1" || ai_free_raw == "true";
+        return http_response("200 OK", "application/json; charset=utf-8", search_packages_json(q, cap, ai_free));
+    }
+    if method == "GET" && path == "/api/acorn/package" {
+        let name = query_param(raw_path, "name");
+        match package_detail_json(name) {
+            Ok(payload) => {
+                return http_response("200 OK", "application/json; charset=utf-8", payload);
+            },
+            Err(err) => {
+                return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}");
+            },
+        }
+    }
+    if method == "POST" && path == "/api/acorn/verify" {
+        let out = verify_policy_json(Untrusted.new(body));
+        let status = if out.contains("\"ok\":true") { "200 OK" } else { "422 Unprocessable Entity" };
+        return http_response(status, "application/json; charset=utf-8", out);
+    }
+    return http_response("404 Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"route not found\"}");
+}
+
+test "router serves html, assets, runtime, demos, acorn explorer, and 404" {
+    assert(handle_http_request("GET", "/", "").contains("<!DOCTYPE html>"));
+    assert(handle_http_request("GET", "/styles.css", "").contains("text/css"));
+    assert(handle_http_request("GET", "/app.js", "").contains("application/javascript"));
+    assert(handle_http_request("GET", "/healthz", "").contains("scratch_ready"));
+    let health = handle_http_request("GET", "/health", "");
+    assert(health.contains("200 OK"));
+    assert(health.contains("scratch_ready"));
+    let rt = handle_http_request("GET", "/api/runtime", "");
+    assert(rt.contains("21.5892"));
+    assert(handle_http_request("OPTIONS", "/api/demo/triage", "").contains("204 No Content"));
+    let tr = handle_http_request("POST", "/api/demo/triage", "{\"customer_name\":\"Bob\",\"customer_email\":\"bob@example.com\",\"subject\":\"Invoice\",\"message\":\"Need refund\",\"amount\":\"50.00\",\"mode\":\"sandbox\"}");
+    assert(tr.contains("\"queue\":\"billing\""));
+    let ck = handle_http_request("POST", "/api/demo/check", "{\"code\":\"module a uses {}\\npub fn f() -> Int { return 1; }\\ntest \\\"f\\\" { assert_eq(f(), 1); }\"}");
+    assert(ck.contains("\"passed\":true"));
+    let pkgs = handle_http_request("GET", "/api/acorn/packages?q=bmdock&cap=all&ai_free=1", "");
+    assert(pkgs.contains("bmdock"));
+    let det = handle_http_request("GET", "/api/acorn/package?name=bmdock", "");
+    assert(det.contains("build_oci_bundle"));
+    let miss = handle_http_request("GET", "/api/acorn/package?name=does_not_exist", "");
+    assert(miss.contains("404 Not Found"));
+    let ver = handle_http_request("POST", "/api/acorn/verify", "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"\"}");
+    assert(ver.contains("\"verified\":true"));
+    assert(handle_http_request("GET", "/favicon.ico", "").contains("204 No Content"));
+    assert(handle_http_request("HEAD", "/styles.css", "").contains("200 OK"));
+    assert(handle_http_request("GET", "/nope", "").contains("404 Not Found"));
+}
