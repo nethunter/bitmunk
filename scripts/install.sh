@@ -150,11 +150,17 @@ if [ -f "${EXTRACTED}/README.md" ]; then
     cp "${EXTRACTED}/README.md" "${INSTALL_DIR}/README.md"
 fi
 chmod 0755 "${INSTALL_DIR}/bin/bitmunk" "${INSTALL_DIR}/bin/acorn"
+if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
+    chmod 0755 "${INSTALL_DIR}/bin/bitmunk-stage0"
+fi
 
 echo ""
 echo "Installed Bitmunk ${VERSION} to ${INSTALL_DIR}"
-echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk"
+echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk (self-hosted)"
 echo "  acorn:   ${INSTALL_DIR}/bin/acorn"
+if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
+    echo "  stage0:  ${INSTALL_DIR}/bin/bitmunk-stage0"
+fi
 
 case ":${PATH}:" in
     *":${INSTALL_DIR}/bin:"*) ;;

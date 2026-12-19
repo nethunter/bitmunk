@@ -102,13 +102,13 @@ pub enum Expr {
 }
 ```
 
-Cyclic fields inside `Expr::Add(Expr, Expr)` are automatically detected by `bitmunk-sema` and lowered to ARC heap pointers (`bm_arc_alloc` / `bm_arc_retain` / `bm_arc_release`), so recursive ASTs require zero manual boxing.
+Cyclic fields inside `Expr::Add(Expr, Expr)` are automatically detected by Bitmunk's semantic checker and lowered to ARC heap pointers (`bm_arc_alloc` / `bm_arc_retain` / `bm_arc_release`), so recursive ASTs require zero manual boxing.
 
 ---
 
 ## 6. Colorless M:N Structured Concurrency
 
-Bitmunk has **no `async`/`await` function coloring** and **no shared mutable locks (`Mutex`)**. All concurrent primitives execute over `libbitmunk_rt.a`'s multi-threaded Tokio work-stealing runtime and require explicit bounds:
+Bitmunk has **no `async`/`await` function coloring** and **no shared mutable locks (`Mutex`)**. All concurrent primitives execute over the Bitmunk runtime's (`libbitmunk_rt.a`) multi-threaded work-stealing scheduler and require explicit bounds:
 
 ### Parallel Heterogeneous Tasks (`par`)
 

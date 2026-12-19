@@ -9,7 +9,7 @@ Bitmunk splits AI execution into two distinct typed language operators correspon
 
 ### Zero-Overhead Stripping When Unused
 
-If a Bitmunk program does not use `decide` or `answer` (`uses_ai == false`), the compiler omits `#include "bitmunk_ai.h"`, skips startup AI configuration checks, and does **not** link `libbitmunk_ai.a`. Pure systems binaries (such as `selfhost/` and `web_primitives_poc`) contain **zero** `bm_ai_*` symbols.
+If a Bitmunk program does not use `decide` or `answer` (`uses_ai == false`), the compiler omits `#include "bitmunk_ai.h"`, skips startup AI configuration checks, and does **not** link `libbitmunk_ai.a`. Pure systems binaries (such as the root compiler in `src/` and `web_primitives_poc`) contain **zero** `bm_ai_*` symbols.
 
 ---
 
@@ -31,14 +31,14 @@ Every `Decision<T>` exposes:
 
 ### Prompt-Injection Separation
 
-`bitmunk-sema` enforces at compile time (`E_TAINT_VIOLATION`) that the `question` / `prompt` argument of `decide` and `answer` can **never** be `Untrusted<Str>`. External data belongs strictly in the `context` argument.
+Bitmunk's semantic checker enforces at compile time (`E_TAINT_VIOLATION`) that the `question` / `prompt` argument of `decide` and `answer` can **never** be `Untrusted<Str>`. External data belongs strictly in the `context` argument.
 
 ---
 
 ## 2. `answer<T>(context, prompt) -> Result<T, Str>`
 
 When `T` is a Bitmunk `struct` or `enum`:
-1. `bitmunk-codegen` emits a compile-time **JSON Schema** string from `T`'s fields, types, and `@desc` annotations.
+1. The compiler's code generator emits a compile-time **JSON Schema** string from `T`'s fields, types, and `@desc` annotations.
 2. `libbitmunk_ai.a` passes that schema as structured output (`responseJsonSchema` on Gemini, `response_format` / `format` on Qwen).
 3. Generated C11 decodes the JSON response and executes `T`'s native compiled **`where` refinement validator** before returning `Ok(T)`.
 

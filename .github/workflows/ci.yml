@@ -33,6 +33,22 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            runtime -> target
+            stage0 -> target
 
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
+      - name: Test runtime workspace
+        run: cargo test --manifest-path runtime/Cargo.toml --locked
+
+      - name: Test stage0 workspace
+        run: cargo test --manifest-path stage0/Cargo.toml --locked
+
+      - name: Bootstrap self-hosted Bitmunk compiler (Stage 0 -> 1 -> 2 == 3)
+        run: make
+
+      - name: Rebuild self-hosted Bitmunk without Cargo
+        run: make selfhost
+
+      - name: Run example tests
+        run: make test-examples

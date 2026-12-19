@@ -1,0 +1,240 @@
+module bitmunk::token uses {}
+
+@desc("Lexical token classification for the Bitmunk language")
+pub enum TokKind {
+    @desc("module keyword") KwModule,
+    @desc("import keyword") KwImport,
+    @desc("uses keyword") KwUses,
+    @desc("pub keyword") KwPub,
+    @desc("type keyword") KwType,
+    @desc("where keyword") KwWhere,
+    @desc("struct keyword") KwStruct,
+    @desc("enum keyword") KwEnum,
+    @desc("trait keyword") KwTrait,
+    @desc("impl keyword") KwImpl,
+    @desc("fn keyword") KwFn,
+    @desc("requires keyword") KwRequires,
+    @desc("ensures keyword") KwEnsures,
+    @desc("let keyword") KwLet,
+    @desc("mut keyword") KwMut,
+    @desc("return keyword") KwReturn,
+    @desc("if keyword") KwIf,
+    @desc("else keyword") KwElse,
+    @desc("match keyword") KwMatch,
+    @desc("while keyword") KwWhile,
+    @desc("for keyword") KwFor,
+    @desc("in keyword") KwIn,
+    @desc("break keyword") KwBreak,
+    @desc("continue keyword") KwContinue,
+    @desc("defer keyword") KwDefer,
+    @desc("decide keyword") KwDecide,
+    @desc("answer keyword") KwAnswer,
+    @desc("test keyword") KwTest,
+    @desc("with keyword") KwWith,
+    @desc("mock keyword") KwMock,
+    @desc("extern keyword") KwExtern,
+    @desc("true keyword") KwTrue,
+    @desc("false keyword") KwFalse,
+    @desc("self keyword") KwSelf,
+    @desc("identifier") Ident,
+    @desc("integer literal") IntLit,
+    @desc("float literal") FloatLit,
+    @desc("decimal literal") DecLit,
+    @desc("duration literal in nanos") DurLit,
+    @desc("string literal") StrLit,
+    @desc("char literal") CharLit,
+    @desc("arrow ->") Arrow,
+    @desc("fat arrow =>") FatArrow,
+    @desc("path sep ::") ColonColon,
+    @desc("range ..") DotDot,
+    @desc("equal ==") EqEq,
+    @desc("not equal !=") BangEq,
+    @desc("less equal <=") LtEq,
+    @desc("greater equal >=") GtEq,
+    @desc("logical and &&") AndAnd,
+    @desc("logical or ||") OrOr,
+    @desc("question ?") Question,
+    @desc("at @") At,
+    @desc("dot .") Dot,
+    @desc("comma ,") Comma,
+    @desc("colon :") Colon,
+    @desc("semicolon ;") Semi,
+    @desc("left paren (") LParen,
+    @desc("right paren )") RParen,
+    @desc("left brace {") LBrace,
+    @desc("right brace }") RBrace,
+    @desc("left bracket [") LBracket,
+    @desc("right bracket ]") RBracket,
+    @desc("bang !") Bang,
+    @desc("plus +") Plus,
+    @desc("minus -") Minus,
+    @desc("star *") Star,
+    @desc("slash /") Slash,
+    @desc("percent %") Percent,
+    @desc("assign =") Eq,
+    @desc("less <") Lt,
+    @desc("greater >") Gt,
+    @desc("amp &") Amp,
+    @desc("pipe |") Pipe,
+    @desc("end of input") Eof,
+}
+
+@desc("Single token with decoded lexeme and source coordinates")
+pub struct Token {
+    pub kind: TokKind,
+    pub lexeme: Str,
+    pub int_val: Int,
+    pub line: Int,
+    pub col: Int,
+}
+
+@intent("Map a Bitmunk keyword string to its TokKind or Ident")
+pub fn tok_keyword(s: Str) -> TokKind {
+    match s {
+        "module" => TokKind::KwModule,
+        "import" => TokKind::KwImport,
+        "uses" => TokKind::KwUses,
+        "pub" => TokKind::KwPub,
+        "type" => TokKind::KwType,
+        "where" => TokKind::KwWhere,
+        "struct" => TokKind::KwStruct,
+        "enum" => TokKind::KwEnum,
+        "trait" => TokKind::KwTrait,
+        "impl" => TokKind::KwImpl,
+        "fn" => TokKind::KwFn,
+        "requires" => TokKind::KwRequires,
+        "ensures" => TokKind::KwEnsures,
+        "let" => TokKind::KwLet,
+        "mut" => TokKind::KwMut,
+        "return" => TokKind::KwReturn,
+        "if" => TokKind::KwIf,
+        "else" => TokKind::KwElse,
+        "match" => TokKind::KwMatch,
+        "while" => TokKind::KwWhile,
+        "for" => TokKind::KwFor,
+        "in" => TokKind::KwIn,
+        "break" => TokKind::KwBreak,
+        "continue" => TokKind::KwContinue,
+        "defer" => TokKind::KwDefer,
+        "decide" => TokKind::KwDecide,
+        "answer" => TokKind::KwAnswer,
+        "test" => TokKind::KwTest,
+        "with" => TokKind::KwWith,
+        "mock" => TokKind::KwMock,
+        "extern" => TokKind::KwExtern,
+        "true" => TokKind::KwTrue,
+        "false" => TokKind::KwFalse,
+        "self" => TokKind::KwSelf,
+        _ => TokKind::Ident,
+    }
+}
+
+@intent("Construct a token with explicit kind, lexeme, integer payload, and location")
+pub fn tok_make(kind: TokKind, lexeme: Str, int_val: Int, line: Int, col: Int) -> Token {
+    Token { kind: kind, lexeme: lexeme, int_val: int_val, line: line, col: col }
+}
+
+@intent("Construct a synthetic EOF token at the given position")
+pub fn tok_eof(line: Int, col: Int) -> Token {
+    Token { kind: TokKind::Eof, lexeme: "", int_val: 0, line: line, col: col }
+}
+
+@intent("Return a stable human-readable name for a TokKind")
+pub fn tok_kind_name(kind: TokKind) -> Str {
+    match kind {
+        TokKind::KwModule => "module",
+        TokKind::KwImport => "import",
+        TokKind::KwUses => "uses",
+        TokKind::KwPub => "pub",
+        TokKind::KwType => "type",
+        TokKind::KwWhere => "where",
+        TokKind::KwStruct => "struct",
+        TokKind::KwEnum => "enum",
+        TokKind::KwTrait => "trait",
+        TokKind::KwImpl => "impl",
+        TokKind::KwFn => "fn",
+        TokKind::KwRequires => "requires",
+        TokKind::KwEnsures => "ensures",
+        TokKind::KwLet => "let",
+        TokKind::KwMut => "mut",
+        TokKind::KwReturn => "return",
+        TokKind::KwIf => "if",
+        TokKind::KwElse => "else",
+        TokKind::KwMatch => "match",
+        TokKind::KwWhile => "while",
+        TokKind::KwFor => "for",
+        TokKind::KwIn => "in",
+        TokKind::KwBreak => "break",
+        TokKind::KwContinue => "continue",
+        TokKind::KwDefer => "defer",
+        TokKind::KwDecide => "decide",
+        TokKind::KwAnswer => "answer",
+        TokKind::KwTest => "test",
+        TokKind::KwWith => "with",
+        TokKind::KwMock => "mock",
+        TokKind::KwExtern => "extern",
+        TokKind::KwTrue => "true",
+        TokKind::KwFalse => "false",
+        TokKind::KwSelf => "self",
+        TokKind::Ident => "ident",
+        TokKind::IntLit => "int",
+        TokKind::FloatLit => "float",
+        TokKind::DecLit => "decimal",
+        TokKind::DurLit => "duration",
+        TokKind::StrLit => "string",
+        TokKind::CharLit => "char",
+        TokKind::Arrow => "->",
+        TokKind::FatArrow => "=>",
+        TokKind::ColonColon => "::",
+        TokKind::DotDot => "..",
+        TokKind::EqEq => "==",
+        TokKind::BangEq => "!=",
+        TokKind::LtEq => "<=",
+        TokKind::GtEq => ">=",
+        TokKind::AndAnd => "&&",
+        TokKind::OrOr => "||",
+        TokKind::Question => "?",
+        TokKind::At => "@",
+        TokKind::Dot => ".",
+        TokKind::Comma => ",",
+        TokKind::Colon => ":",
+        TokKind::Semi => ";",
+        TokKind::LParen => "(",
+        TokKind::RParen => ")",
+        TokKind::LBrace => "{",
+        TokKind::RBrace => "}",
+        TokKind::LBracket => "[",
+        TokKind::RBracket => "]",
+        TokKind::Bang => "!",
+        TokKind::Plus => "+",
+        TokKind::Minus => "-",
+        TokKind::Star => "*",
+        TokKind::Slash => "/",
+        TokKind::Percent => "%",
+        TokKind::Eq => "=",
+        TokKind::Lt => "<",
+        TokKind::Gt => ">",
+        TokKind::Amp => "&",
+        TokKind::Pipe => "|",
+        TokKind::Eof => "EOF",
+    }
+}
+
+@intent("Check whether a token kind matches the expected kind")
+pub fn tok_is(tok: Token, kind: TokKind) -> Bool {
+    tok.kind == kind
+}
+
+test "keyword lookup covers core keywords and identifiers" {
+    assert(tok_keyword("fn") == TokKind::KwFn, "fn keyword");
+    assert(tok_keyword("struct") == TokKind::KwStruct, "struct keyword");
+    assert(tok_keyword("match") == TokKind::KwMatch, "match keyword");
+    assert(tok_keyword("decide") == TokKind::KwDecide, "decide keyword");
+    assert(tok_keyword("answer") == TokKind::KwAnswer, "answer keyword");
+    assert(tok_keyword("widget") == TokKind::Ident, "regular identifier");
+    let t = tok_make(TokKind::Arrow, "->", 0, 1, 5);
+    assert(tok_is(t, TokKind::Arrow), "tok_is arrow");
+    assert_eq(tok_kind_name(t.kind), "->");
+    let e = tok_eof(3, 1);
+    assert_eq(tok_kind_name(e.kind), "EOF");
+}

@@ -1,0 +1,35 @@
+module bitmunk::main uses { env, io, fs, proc }
+
+import token
+import lexer
+import ast
+import parser_core
+import parser_expr
+import parser_items
+import sema
+import emit_c_types
+import emit_c_ctx
+import emit_c_expr
+import emit_c
+import driver
+
+@intent("Self-hosted Bitmunk compiler entrypoint")
+pub fn main() -> Int {
+    let args: List<Str> = env.args();
+    if args.len() <= 1 {
+        return drv_usage();
+    }
+    drv_main(args)
+}
+
+test "main module wires compiler pipeline end to end" {
+    let pr = parse_source("module s uses {}\npub fn sq(n: Int) -> Int { n * n }\ntest \"sq\" { assert_eq(sq(4), 16); }", "s.bm");
+    assert(pr.ok, "parse ok");
+    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    mods.push(pr.mod_val);
+    let sr = sema_check_modules(mods, 500, 100);
+    assert(sr.ok, "sema ok");
+    let c = emit_program_c(mods, sr.uses_ai, false);
+    assert(c.contains("__bm_fn_sq"), "emitted sq function");
+    assert(c.contains("bm_checked_mul_i64"), "emitted checked mul");
+}

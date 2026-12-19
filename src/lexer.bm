@@ -1,0 +1,341 @@
+module bitmunk::lexer uses {}
+
+import token
+
+@desc("Result of lexing a Bitmunk source file")
+pub struct LexResult {
+    pub ok: Bool,
+    pub tokens: List<Token>,
+    pub err_code: Str,
+    pub err_msg: Str,
+    pub err_line: Int,
+    pub err_col: Int,
+}
+
+@desc("Internal scanner state")
+struct Scanner {
+    src: Str,
+    len: Int,
+    pos: Int,
+    line: Int,
+    col: Int,
+}
+
+@intent("Return true if single-character string is an ASCII decimal digit")
+pub fn lex_is_digit(ch: Str) -> Bool {
+    ch == "0" || ch == "1" || ch == "2" || ch == "3" || ch == "4" || ch == "5" || ch == "6" || ch == "7" || ch == "8" || ch == "9"
+}
+
+@intent("Convert a single decimal digit character to its integer value")
+pub fn lex_digit_val(ch: Str) -> Int {
+    match ch {
+        "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4,
+        "5" => 5, "6" => 6, "7" => 7, "8" => 8, "9" => 9,
+        _ => 0,
+    }
+}
+
+@intent("Return true if single-character string can start an identifier")
+pub fn lex_is_alpha(ch: Str) -> Bool {
+    if ch == "_" {
+        return true;
+    }
+    let lower = "abcdefghijklmnopqrstuvwxyz";
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    ch.len() == 1 && (lower.contains(ch) || upper.contains(ch))
+}
+
+@intent("Return true if single-character string can continue an identifier")
+pub fn lex_is_alnum(ch: Str) -> Bool {
+    lex_is_alpha(ch) || lex_is_digit(ch)
+}
+
+@intent("Parse a base-10 non-negative integer string into Int")
+pub fn lex_parse_int(s: Str) -> Int {
+    let mut acc = 0;
+    let mut i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        if lex_is_digit(ch) {
+            acc = acc * 10 + lex_digit_val(ch);
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+@intent("Create a failed LexResult with structured diagnostic fields")
+fn lex_err(code: Str, msg: Str, line: Int, col: Int) -> LexResult {
+    let seed: List<Token> = [tok_eof(line, col)];
+    LexResult { ok: false, tokens: seed, err_code: code, err_msg: msg, err_line: line, err_col: col }
+}
+
+@intent("Read the character at offset pos without advancing")
+fn sc_peek(sc: Scanner) -> Str {
+    if sc.pos >= sc.len {
+        return "";
+    }
+    sc.src.slice(sc.pos, sc.pos + 1)
+}
+
+@intent("Read the character at offset pos + 1 without advancing")
+fn sc_peek2(sc: Scanner) -> Str {
+    if sc.pos + 1 >= sc.len {
+        return "";
+    }
+    sc.src.slice(sc.pos + 1, sc.pos + 2)
+}
+
+@intent("Advance scanner by one byte and update line/col tracking")
+fn sc_bump(sc: Scanner) -> Scanner {
+    let ch = sc_peek(sc);
+    if ch == "\n" {
+        return Scanner { src: sc.src, len: sc.len, pos: sc.pos + 1, line: sc.line + 1, col: 1 };
+    }
+    Scanner { src: sc.src, len: sc.len, pos: sc.pos + 1, line: sc.line, col: sc.col + 1 }
+}
+
+@intent("Skip ASCII whitespace characters")
+fn sc_skip_ws(sc_in: Scanner) -> Scanner {
+    let mut sc = sc_in;
+    while sc.pos < sc.len {
+        let ch = sc_peek(sc);
+        if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" {
+            sc = sc_bump(sc);
+        } else {
+            break;
+        }
+    }
+    sc
+}
+
+@desc("Pair of updated scanner state and decoded string token")
+struct ScanStrRes {
+    sc: Scanner,
+    ok: Bool,
+    tok: Token,
+    err: Str,
+}
+
+@intent("Scan a double-quoted string literal with escape decoding")
+fn sc_scan_string(sc_in: Scanner, line: Int, col: Int) -> ScanStrRes {
+    let mut sc = sc_bump(sc_in);
+    let sb = StrBuf.new();
+    while sc.pos < sc.len {
+        let ch = sc_peek(sc);
+        if ch == "\"" {
+            sc = sc_bump(sc);
+            let text = sb.finish();
+            return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::StrLit, text, 0, line, col), err: "" };
+        }
+        if ch == "\\" {
+            sc = sc_bump(sc);
+            let esc = sc_peek(sc);
+            if esc == "" {
+                return ScanStrRes { sc: sc, ok: false, tok: tok_eof(line, col), err: "unterminated escape" };
+            }
+            let decoded = match esc {
+                "n" => "\n", "r" => "\r", "t" => "\t",
+                "\\" => "\\", "\"" => "\"", "0" => " ",
+                _ => esc,
+            };
+            sb.push(decoded);
+            sc = sc_bump(sc);
+        } else {
+            sb.push(ch);
+            sc = sc_bump(sc);
+        }
+    }
+    ScanStrRes { sc: sc, ok: false, tok: tok_eof(line, col), err: "unterminated string literal" }
+}
+
+@intent("Scan a single-quoted char literal")
+fn sc_scan_char(sc_in: Scanner, line: Int, col: Int) -> ScanStrRes {
+    let mut sc = sc_bump(sc_in);
+    let mut ch = sc_peek(sc);
+    if ch == "\\" {
+        sc = sc_bump(sc);
+        let esc = sc_peek(sc);
+        ch = match esc {
+            "n" => "\n", "r" => "\r", "t" => "\t",
+            "\\" => "\\", "'" => "'",
+            _ => esc,
+        };
+    }
+    sc = sc_bump(sc);
+    if sc_peek(sc) != "'" {
+        return ScanStrRes { sc: sc, ok: false, tok: tok_eof(line, col), err: "unterminated char literal" };
+    }
+    sc = sc_bump(sc);
+    ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::CharLit, ch, 0, line, col), err: "" }
+}
+
+@intent("Scan an identifier or keyword token")
+fn sc_scan_ident(sc_in: Scanner, line: Int, col: Int) -> ScanStrRes {
+    let mut sc = sc_in;
+    let start = sc.pos;
+    while sc.pos < sc.len && lex_is_alnum(sc_peek(sc)) {
+        sc = sc_bump(sc);
+    }
+    let word = sc.src.slice(start, sc.pos);
+    let kind = tok_keyword(word);
+    ScanStrRes { sc: sc, ok: true, tok: tok_make(kind, word, 0, line, col), err: "" }
+}
+
+@intent("Scan an int, float, decimal (d), or duration (ms/s/m) literal")
+fn sc_scan_number(sc_in: Scanner, line: Int, col: Int) -> ScanStrRes {
+    let mut sc = sc_in;
+    let start = sc.pos;
+    let mut is_float = false;
+    while sc.pos < sc.len && lex_is_digit(sc_peek(sc)) {
+        sc = sc_bump(sc);
+    }
+    if sc_peek(sc) == "." && lex_is_digit(sc_peek2(sc)) {
+        is_float = true;
+        sc = sc_bump(sc);
+        while sc.pos < sc.len && lex_is_digit(sc_peek(sc)) {
+            sc = sc_bump(sc);
+        }
+    }
+    let num_text = sc.src.slice(start, sc.pos);
+    let suf = sc_peek(sc);
+    if suf == "d" {
+        sc = sc_bump(sc);
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::DecLit, num_text, 0, line, col), err: "" };
+    }
+    if !is_float && suf == "m" && sc_peek2(sc) == "s" {
+        sc = sc_bump(sc_bump(sc));
+        let ns = lex_parse_int(num_text) * 1000000;
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::DurLit, num_text, ns, line, col), err: "" };
+    }
+    if !is_float && suf == "s" {
+        sc = sc_bump(sc);
+        let ns = lex_parse_int(num_text) * 1000000000;
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::DurLit, num_text, ns, line, col), err: "" };
+    }
+    if !is_float && suf == "m" {
+        sc = sc_bump(sc);
+        let ns = lex_parse_int(num_text) * 60000000000;
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::DurLit, num_text, ns, line, col), err: "" };
+    }
+    if is_float {
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::FloatLit, num_text, 0, line, col), err: "" };
+    }
+    let iv = lex_parse_int(num_text);
+    ScanStrRes { sc: sc, ok: true, tok: tok_make(TokKind::IntLit, num_text, iv, line, col), err: "" }
+}
+
+@intent("Map a two-character operator pair to its TokKind, or Eof if not a pair")
+fn lex_two_char_op(a: Str, b: Str) -> TokKind {
+    let pair = a + b;
+    match pair {
+        "->" => TokKind::Arrow,
+        "=>" => TokKind::FatArrow,
+        "::" => TokKind::ColonColon,
+        ".." => TokKind::DotDot,
+        "==" => TokKind::EqEq,
+        "!=" => TokKind::BangEq,
+        "<=" => TokKind::LtEq,
+        ">=" => TokKind::GtEq,
+        "&&" => TokKind::AndAnd,
+        "||" => TokKind::OrOr,
+        _ => TokKind::Eof,
+    }
+}
+
+@intent("Map a single punctuation or operator character to its TokKind, or Eof if unknown")
+fn lex_one_char_op(ch: Str) -> TokKind {
+    match ch {
+        "?" => TokKind::Question, "@" => TokKind::At, "." => TokKind::Dot,
+        "," => TokKind::Comma, ":" => TokKind::Colon, ";" => TokKind::Semi,
+        "(" => TokKind::LParen, ")" => TokKind::RParen,
+        "{" => TokKind::LBrace, "}" => TokKind::RBrace,
+        "[" => TokKind::LBracket, "]" => TokKind::RBracket,
+        "!" => TokKind::Bang, "+" => TokKind::Plus, "-" => TokKind::Minus,
+        "*" => TokKind::Star, "/" => TokKind::Slash, "%" => TokKind::Percent,
+        "=" => TokKind::Eq, "<" => TokKind::Lt, ">" => TokKind::Gt,
+        "&" => TokKind::Amp, "|" => TokKind::Pipe,
+        _ => TokKind::Eof,
+    }
+}
+
+@intent("Scan one operator or punctuation token")
+fn sc_scan_punct(sc_in: Scanner, line: Int, col: Int) -> ScanStrRes {
+    let ch = sc_peek(sc_in);
+    let ch2 = sc_peek2(sc_in);
+    let two = lex_two_char_op(ch, ch2);
+    if two != TokKind::Eof {
+        let sc = sc_bump(sc_bump(sc_in));
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(two, ch + ch2, 0, line, col), err: "" };
+    }
+    let one = lex_one_char_op(ch);
+    if one != TokKind::Eof {
+        let sc = sc_bump(sc_in);
+        return ScanStrRes { sc: sc, ok: true, tok: tok_make(one, ch, 0, line, col), err: "" };
+    }
+    ScanStrRes { sc: sc_in, ok: false, tok: tok_eof(line, col), err: "unexpected character: " + ch }
+}
+
+@intent("Tokenize a full Bitmunk source string; index 0 is a sentinel EOF token")
+pub fn lex_source(src: Str) -> LexResult {
+    let mut sc = Scanner { src: src, len: src.len(), pos: 0, line: 1, col: 1 };
+    let mut toks: List<Token> = [tok_eof(0, 0)];
+    while sc.pos < sc.len {
+        sc = sc_skip_ws(sc);
+        if sc.pos >= sc.len {
+            break;
+        }
+        let line = sc.line;
+        let col = sc.col;
+        let ch = sc_peek(sc);
+        let ch2 = sc_peek2(sc);
+        if ch == "/" && (ch2 == "/" || ch2 == "*") {
+            return lex_err("E_PROSE_COMMENT_BANNED", "prose comments are forbidden; use @intent attributes", line, col);
+        }
+        let mut res = ScanStrRes { sc: sc, ok: false, tok: tok_eof(line, col), err: "" };
+        if ch == "\"" {
+            res = sc_scan_string(sc, line, col);
+        } else if ch == "'" {
+            res = sc_scan_char(sc, line, col);
+        } else if lex_is_alpha(ch) {
+            res = sc_scan_ident(sc, line, col);
+        } else if lex_is_digit(ch) {
+            res = sc_scan_number(sc, line, col);
+        } else {
+            res = sc_scan_punct(sc, line, col);
+        }
+        if !res.ok {
+            return lex_err("E_LEX_ERROR", res.err, line, col);
+        }
+        sc = res.sc;
+        toks.push(res.tok);
+    }
+    toks.push(tok_eof(sc.line, sc.col));
+    LexResult { ok: true, tokens: toks, err_code: "", err_msg: "", err_line: 0, err_col: 0 }
+}
+
+test "lexer tokenizes valid code and rejects prose comments" {
+    let ok_res = lex_source("fn add(a: Int, b: Int) -> Int { a + b }");
+    assert(ok_res.ok, "valid source lexes");
+    assert(ok_res.tokens.len() > 10, "emitted tokens");
+    assert(ok_res.tokens[1].kind == TokKind::KwFn, "first real token is fn");
+    assert_eq(ok_res.tokens[2].lexeme, "add");
+    let bad_line = lex_source("fn x() -> Int { /" + "/ nope\n 1 }");
+    assert(!bad_line.ok, "line comment rejected");
+    assert_eq(bad_line.err_code, "E_PROSE_COMMENT_BANNED");
+    let bad_block = lex_source("/" + "* nope *" + "/ fn x() {}");
+    assert(!bad_block.ok, "block comment rejected");
+    assert_eq(bad_block.err_code, "E_PROSE_COMMENT_BANNED");
+}
+
+test "lexer handles strings decimals durations and escapes" {
+    let res = lex_source("let s = \"hi\\n\"; let d = 12.5d; let t = 250ms; let u = 2s; let c = 'a';");
+    assert(res.ok, "literals lex cleanly");
+    assert_eq(res.tokens[4].lexeme, "hi\n");
+    assert_eq(res.tokens[9].lexeme, "12.5");
+    assert_eq(res.tokens[14].int_val, 250000000);
+    assert_eq(res.tokens[19].int_val, 2000000000);
+    assert_eq(res.tokens[24].lexeme, "a");
+    assert_eq(lex_parse_int("4207"), 4207);
+}

@@ -2,13 +2,13 @@
 
 **Acorn** is Bitmunk's package manager (analogous to Rust's `cargo`), engineered to eliminate two major LLM supply-chain hazards:
 1. **Slopsquatting & silent tampering** — Every dependency's entire `.bm` source tree is hashed into a deterministic SHA-256 Merkle digest pinned in `acorn.lock.json`.
-2. **Unbounded dependency privileges** — Every dependency declares an explicit `allow_uses: [...]` capability ceiling enforced statically by `bitmunk-sema` (`E_DEP_CAPABILITY_VIOLATION`).
+2. **Unbounded dependency privileges** — Every dependency declares an explicit `allow_uses: [...]` capability ceiling enforced statically by Bitmunk's semantic checker (`E_DEP_CAPABILITY_VIOLATION`).
 
 ---
 
 ## 1. Native Manifest (`acorn.bm`)
 
-Acorn uses a **canonical Bitmunk struct literal** (`acorn.bm`) rather than indentation-sensitive YAML or section-bleed-prone TOML. Both Stage 0 and the self-hosted Bitmunk compiler parse `acorn.bm` with Bitmunk's own parser (`acorn.json` is also accepted as a fallback).
+Acorn uses a **canonical Bitmunk struct literal** (`acorn.bm`) rather than indentation-sensitive YAML or section-bleed-prone TOML. Both the self-hosted Bitmunk compiler and the Stage-0 bootstrap compiler parse `acorn.bm` with Bitmunk's own parser (`acorn.json` is also accepted as a fallback).
 
 ```bm
 Package {
@@ -35,7 +35,7 @@ Package {
 - `name` — Package identifier.
 - `version` — Semantic version string.
 - `ai_profile` — Default compile-time AI driver profile (`"none"`, `"local"`, `"cloud"`, `"cascade"`, `"laya"`, `"gemini-decision-2"`, `"qwen"`, `"gemini"`).
-- `arch` — Project architectural limits enforced by `bitmunk-sema`:
+- `arch` — Project architectural limits enforced by Bitmunk's semantic checker:
   - `max_file_lines` (default `500`)
   - `max_file_ast_nodes` (default `3500`)
   - `max_fn_lines` (default `100`)

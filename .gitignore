@@ -1,7 +1,9 @@
 # Build artifacts
+/bin/
+/lib/
+dist/
 target/
 **/target/
-dist/
 *.o
 *.a
 *.so

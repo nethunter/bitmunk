@@ -1,0 +1,498 @@
+module bitmunk::emit_c_expr uses {}
+
+import ast
+import emit_c_types
+import emit_c_ctx
+
+@intent("Emit a binary expression using checked i64 arithmetic for integers")
+fn ec_emit_binary(ce_in: CEmit, op: BmBinOp, lhs: BmExpr, rhs: BmExpr) -> EVal {
+    let l = ec_expr(ce_in, lhs);
+    let r = ec_expr(l.ce, rhs);
+    let ce = r.ce;
+    let bool_ty = BmType::TyNamed("Bool");
+    if ec_is_str(l.ty) || ec_is_str(r.ty) {
+        let code = match op {
+            BmBinOp::Add => "bm_str_concat(" + l.code + ", " + r.code + ")",
+            BmBinOp::Neq => "__bm_str_neq(" + l.code + ", " + r.code + ")",
+            _ => "bm_str_eq(" + l.code + ", " + r.code + ")",
+        };
+        return EVal { ce: ce, code: code, ty: match op { BmBinOp::Add => BmType::TyNamed("Str"), _ => bool_ty } };
+    }
+    if ec_is_enum_ty(ce.tab, l.ty) {
+        let cmp = match op { BmBinOp::Neq => "!=", _ => "==" };
+        return EVal { ce: ce, code: "((" + l.code + ").tag " + cmp + " (" + r.code + ").tag)", ty: bool_ty };
+    }
+    let sym = ast_binop_sym(op);
+    if ec_is_float(l.ty) || ec_is_float(r.ty) {
+        let rt = match op {
+            BmBinOp::Add => BmType::TyNamed("Float"), BmBinOp::Sub => BmType::TyNamed("Float"),
+            BmBinOp::Mul => BmType::TyNamed("Float"), BmBinOp::Div => BmType::TyNamed("Float"),
+            _ => bool_ty,
+        };
+        return EVal { ce: ce, code: "((" + l.code + ") " + sym + " (" + r.code + "))", ty: rt };
+    }
+    let chk = ec_checked_i64_op(op, l.code, r.code);
+    if chk != "" { return EVal { ce: ce, code: chk, ty: BmType::TyNamed("Int") }; };
+    EVal { ce: ce, code: "((" + l.code + ") " + sym + " (" + r.code + "))", ty: bool_ty }
+}
+
+@intent("Emit a static stdlib namespace call or instance method call")
+fn ec_emit_method(ce_in: CEmit, recv_expr: BmExpr, method: Str, args: List<BmExpr>) -> EVal {
+    let mut ce = ce_in;
+    let ns = match recv_expr { BmExpr::EIdent(n) => n, _ => "" };
+    if ns != "" && ec_find_var(ce, ns) < 0 {
+        let mut codes: List<Str> = [""];
+        let mut ai = 1;
+        while ai < args.len() {
+            let av = ec_expr(ce, args[ai]);
+            ce = av.ce;
+            codes.push(av.code);
+            ai = ai + 1;
+        }
+        if ns == "Str" && method == "from_int" { return EVal { ce: ce, code: "bm_int_to_str(" + codes[1] + ")", ty: BmType::TyNamed("Str") }; };
+        if ns == "Str" && method == "from_float" { return EVal { ce: ce, code: "bm_float_to_str(" + codes[1] + ")", ty: BmType::TyNamed("Str") }; };
+        if ns == "Str" && method == "from_bool" { return EVal { ce: ce, code: "bm_bool_to_str(" + codes[1] + ")", ty: BmType::TyNamed("Str") }; };
+        if ns == "StrBuf" && method == "new" { return EVal { ce: ce, code: "bm_strbuf_new()", ty: BmType::TyStrBuf }; };
+        if ns == "env" && method == "args" { return EVal { ce: ce, code: "bm_cli_args()", ty: BmType::TyList(BmType::TyNamed("Str")) }; };
+        if ns == "env" && method == "get" { return ec_emit_env_get(ce, codes[1]); };
+        if ns == "fs" && method == "exists" { return EVal { ce: ce, code: "bm_fs_exists(" + codes[1] + ")", ty: BmType::TyNamed("Bool") }; };
+        if ns == "fs" && method == "read_to_str" {
+            let t1 = ec_fresh_tmp(ce, "fs_s");
+            let t2 = ec_fresh_tmp(t1.ce, "fs_e");
+            ce = t2.ce;
+            ce.sb.push("    BmStr " + t1.name + "={0}; BmStr " + t2.name + "={0};\n");
+            ce.sb.push("    bool " + t1.name + "_ok = bm_fs_read_to_str(" + codes[1] + ", &" + t1.name + ", &" + t2.name + ");\n");
+            return EVal { ce: ce, code: "(" + t1.name + "_ok ? __bm_ok_Result_Str_Str(" + t1.name + ") : __bm_err_Result_Str_Str(" + t2.name + "))", ty: BmType::TyResult(BmType::TyNamed("Str"), BmType::TyNamed("Str")) };
+        };
+        if ns == "fs" && method == "write_str" {
+            let t1 = ec_fresh_tmp(ce, "fw_e");
+            ce = t1.ce;
+            ce.sb.push("    BmStr " + t1.name + "={0};\n");
+            ce.sb.push("    bool " + t1.name + "_ok = bm_fs_write_str(" + codes[1] + ", " + codes[2] + ", &" + t1.name + ");\n");
+            return EVal { ce: ce, code: "(" + t1.name + "_ok ? __bm_ok_Result_Unit_Str(BM_UNIT) : __bm_err_Result_Unit_Str(" + t1.name + "))", ty: BmType::TyResult(BmType::TyUnit, BmType::TyNamed("Str")) };
+        };
+        if ns == "proc" && method == "run" {
+            let so = ec_fresh_tmp(ce, "pso");
+            let se = ec_fresh_tmp(so.ce, "pse");
+            let rc = ec_fresh_tmp(se.ce, "prc");
+            let er = ec_fresh_tmp(rc.ce, "perr");
+            ce = er.ce;
+            ce.sb.push("    BmStr " + so.name + "={0}," + se.name + "={0}," + er.name + "={0}; int32_t " + rc.name + "=0;\n");
+            ce.sb.push("    bool " + so.name + "_ok = bm_proc_run(" + codes[1] + ", " + codes[2] + ", &" + so.name + ", &" + se.name + ", &" + rc.name + ", &" + er.name + ");\n");
+            ce.sb.push("    BmStr " + er.name + "_msg = (" + so.name + "_ok && " + rc.name + " != 0) ? " + se.name + " : " + er.name + ";\n");
+            return EVal { ce: ce, code: "((" + so.name + "_ok && " + rc.name + " == 0) ? __bm_ok_Result_Str_Str(" + so.name + ") : __bm_err_Result_Str_Str(" + er.name + "_msg))", ty: BmType::TyResult(BmType::TyNamed("Str"), BmType::TyNamed("Str")) };
+        };
+    }
+    let rv = ec_expr(ce, recv_expr);
+    ce = rv.ce;
+    let mut codes: List<Str> = [""];
+    let mut ai = 1;
+    while ai < args.len() {
+        let av = ec_expr(ce, args[ai]);
+        ce = av.ce;
+        codes.push(av.code);
+        ai = ai + 1;
+    }
+    if ec_is_str(rv.ty) {
+        if method == "len" { return EVal { ce: ce, code: "((int64_t)bm_str_len(" + rv.code + "))", ty: BmType::TyNamed("Int") }; };
+        if method == "contains" { return EVal { ce: ce, code: "bm_str_contains(" + rv.code + ", " + codes[1] + ")", ty: BmType::TyNamed("Bool") }; };
+        if method == "starts_with" { return EVal { ce: ce, code: "bm_str_starts_with(" + rv.code + ", " + codes[1] + ")", ty: BmType::TyNamed("Bool") }; };
+        if method == "ends_with" { return EVal { ce: ce, code: "bm_str_ends_with(" + rv.code + ", " + codes[1] + ")", ty: BmType::TyNamed("Bool") }; };
+        if method == "trim" { return EVal { ce: ce, code: "bm_str_trim(" + rv.code + ")", ty: BmType::TyNamed("Str") }; };
+        if method == "slice" { return EVal { ce: ce, code: "bm_str_slice(" + rv.code + ", (uint64_t)(" + codes[1] + "), (uint64_t)(" + codes[2] + "))", ty: BmType::TyNamed("Str") }; };
+    }
+    match rv.ty {
+        BmType::TyStrBuf => {
+            if method == "push" || method == "push_str" {
+                ce.sb.push("    bm_strbuf_push_str(" + rv.code + ", " + codes[1] + ");\n");
+                return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit };
+            };
+            if method == "finish" { return EVal { ce: ce, code: "bm_strbuf_finish(" + rv.code + ")", ty: BmType::TyNamed("Str") }; };
+        },
+        BmType::TyList(inner) => {
+            if method == "len" { return EVal { ce: ce, code: "((int64_t)bm_list_len(" + rv.code + "))", ty: BmType::TyNamed("Int") }; };
+            if method == "push" {
+                let tr = ec_fresh_tmp(ce, "lp");
+                ce = tr.ce;
+                ce.sb.push("    " + ec_c_type(inner) + " " + tr.name + " = " + codes[1] + ";\n");
+                ce.sb.push("    bm_list_push(&(" + rv.code + "), &" + tr.name + ");\n");
+                return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit };
+            };
+        },
+        _ => {},
+    };
+    EVal { ce: ce, code: "0", ty: BmType::TyNamed("Int") }
+}
+
+@intent("Emit a function, builtin, or enum variant constructor call")
+fn ec_emit_call(ce_in: CEmit, name: Str, args: List<BmExpr>) -> EVal {
+    let mut ce = ce_in;
+    let mut vals: List<Str> = [""];
+    let mut tys: List<BmType> = [BmType::TyUnit];
+    let mut ai = 1;
+    while ai < args.len() {
+        let av = ec_expr(ce, args[ai]);
+        ce = av.ce;
+        vals.push(av.code);
+        tys.push(av.ty);
+        ai = ai + 1;
+    }
+    let afn = match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
+    if name == "println" { ce.sb.push("    bm_io_println(" + vals[1] + ");\n"); return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit }; };
+    if name == "eprintln" { ce.sb.push("    bm_io_eprintln(" + vals[1] + ");\n"); return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit }; };
+    if name == "assert" { ce.sb.push("    " + afn + "(" + vals[1] + ", \"assertion failed\", " + ec_c_str(ce.cur_file) + ", 0);\n"); return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit }; };
+    if name == "assert_eq" {
+        let mut cond = "((" + vals[1] + ") == (" + vals[2] + "))";
+        if ec_is_str(tys[1]) { cond = "bm_str_eq(" + vals[1] + ", " + vals[2] + ")"; }
+        else if ec_is_enum_ty(ce.tab, tys[1]) { cond = "((" + vals[1] + ").tag == (" + vals[2] + ").tag)"; };
+        ce.sb.push("    " + afn + "(" + cond + ", \"assert_eq failed\", " + ec_c_str(ce.cur_file) + ", 0);\n");
+        return EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit };
+    };
+    if name == "Ok" || name == "Err" {
+        let pfx = match name == "Ok" { true => "__bm_ok_", false => "__bm_err_" };
+        return EVal { ce: ce, code: pfx + ast_type_key(ce.cur_ret) + "(" + vals[1] + ")", ty: ce.cur_ret };
+    };
+    if name == "Some" { return EVal { ce: ce, code: "__bm_some_" + ast_type_key(ce.cur_ret) + "(" + vals[1] + ")", ty: ce.cur_ret }; };
+    let mut joined = "";
+    ai = 1;
+    while ai < vals.len() {
+        if ai > 1 { joined = joined + ", "; };
+        joined = joined + vals[ai];
+        ai = ai + 1;
+    }
+    if name.contains("::") {
+        let mut sep = 0;
+        let nlen = name.len();
+        while sep + 1 < nlen && name.slice(sep, sep + 2) != "::" { sep = sep + 1; }
+        let ename = name.slice(0, sep);
+        let vname = name.slice(sep + 2, nlen);
+        return EVal { ce: ce, code: "__bm_mk_" + ec_mangle(ename) + "_" + ec_mangle(vname) + "(" + joined + ")", ty: BmType::TyNamed(ename) };
+    };
+    EVal { ce: ce, code: "__bm_fn_" + ec_mangle(name) + "(" + joined + ")", ty: ec_lookup_fn_ret(ce.tab, name) }
+}
+
+@intent("Emit a match expression by buffering each arm to infer exact C result type")
+fn ec_emit_match(ce_in: CEmit, scrut: BmExpr, arms: List<BmMatchArm>) -> EVal {
+    let sv = ec_expr(ce_in, scrut);
+    let tr = ec_fresh_tmp(sv.ce, "scr");
+    let mut ce = tr.ce;
+    let scr_name = tr.name;
+    let scr_ty = sv.ty;
+    ce.sb.push("    " + ec_c_type(scr_ty) + " " + scr_name + " = " + sv.code + ";\n");
+    let mut conds: List<Str> = [""];
+    let mut bodies: List<Str> = [""];
+    let mut vals: List<Str> = [""];
+    let mut res_ty = BmType::TyUnit;
+    let mut have_ty = false;
+    let mut ai = 1;
+    while ai < arms.len() {
+        let pat = arms[ai].pat;
+        let cond = ec_pat_cond(pat, scr_name);
+        let saved_sb = ce.sb;
+        let saved_vars = ce.var_names.len();
+        let arm_sb = StrBuf.new();
+        ce = ec_with_sb(ce, arm_sb);
+        if pat.kind == "variant" {
+            let mut bi = 1;
+            while bi < pat.binds.len() {
+                let bname = pat.binds[bi];
+                if bname != "_" {
+                    let fty = ec_variant_field_ty(ce.tab, pat.name, pat.var_name, bi - 1);
+                    let boxed = ec_variant_field_boxed(ce.tab, pat.name, pat.var_name, bi - 1);
+                    let bt = ec_fresh_tmp(ce, "pv");
+                    ce = bt.ce;
+                    let acc = scr_name + ".data." + ec_mangle(pat.var_name) + ".f" + Str.from_int(bi - 1);
+                    ce.sb.push("        " + ec_c_type(fty) + " " + bt.name + " = " + match boxed { true => "(*" + acc + ")", false => acc } + ";\n");
+                    ce = ec_bind_var(ce, bname, bt.name, fty);
+                };
+                bi = bi + 1;
+            }
+        } else if pat.kind == "builtin_var" && pat.binds.len() > 1 && pat.binds[1] != "_" {
+            let fty = match scr_ty {
+                BmType::TyResult(o, e) => match pat.var_name == "Ok" { true => o, false => e },
+                BmType::TyOption(inner) => inner,
+                _ => BmType::TyNamed("Str"),
+            };
+            let acc = match pat.var_name { "Ok" => scr_name + ".data.ok", "Err" => scr_name + ".data.err", _ => scr_name + ".value" };
+            let bt = ec_fresh_tmp(ce, "bv");
+            ce = bt.ce;
+            ce.sb.push("        " + ec_c_type(fty) + " " + bt.name + " = " + acc + ";\n");
+            ce = ec_bind_var(ce, pat.binds[1], bt.name, fty);
+        };
+        let bv = ec_expr(ce, arms[ai].body);
+        ce = ec_with_sb(ec_restore_scope(bv.ce, saved_vars), saved_sb);
+        if !have_ty && !ec_is_unit(bv.ty) { res_ty = bv.ty; have_ty = true; };
+        conds.push(cond);
+        bodies.push(arm_sb.finish());
+        vals.push(bv.code);
+        ai = ai + 1;
+    }
+    let mr = ec_fresh_tmp(ce, "mr");
+    ce = mr.ce;
+    let is_u = ec_is_unit(res_ty);
+    if !is_u { ce.sb.push("    " + ec_c_type(res_ty) + " " + mr.name + " = " + ec_zero_val(res_ty) + ";\n"); };
+    ai = 1;
+    while ai < conds.len() {
+        let kw = match ai == 1 { true => "if", false => "else if" };
+        ce.sb.push("    " + kw + " (" + conds[ai] + ") {\n" + bodies[ai]);
+        if !is_u && vals[ai] != "BM_UNIT" && vals[ai] != "" { ce.sb.push("        " + mr.name + " = " + vals[ai] + ";\n"); };
+        ce.sb.push("    }\n");
+        ai = ai + 1;
+    }
+    EVal { ce: ce, code: match is_u { true => "BM_UNIT", false => mr.name }, ty: res_ty }
+}
+
+@intent("Emit a struct literal with optional where-clause runtime validation")
+fn ec_emit_struct_lit(ce_in: CEmit, sname: Str, fs: List<BmFieldInit>) -> EVal {
+    let tr = ec_fresh_tmp(ce_in, "st");
+    let mut ce = tr.ce;
+    let cn = ec_mangle(sname);
+    ce.sb.push("    " + cn + " " + tr.name + " = {0};\n");
+    let mut fi = 1;
+    while fi < fs.len() {
+        let fv = ec_expr(ce, fs[fi].value);
+        ce = fv.ce;
+        ce.sb.push("    " + tr.name + "." + ec_mangle(fs[fi].name) + " = " + fv.code + ";\n");
+        fi = fi + 1;
+    }
+    if ec_struct_has_where(ce.tab, sname) {
+        let wr = ec_fresh_tmp(ce, "we");
+        ce = wr.ce;
+        ce.sb.push("    BmStr " + wr.name + " = {0};\n");
+        ce.sb.push("    bm_assert(__bm_validate_" + cn + "(&" + tr.name + ", &" + wr.name + "), \"where failed\", " + ec_c_str(ce.cur_file) + ", 0);\n");
+    };
+    EVal { ce: ce, code: tr.name, ty: BmType::TyNamed(sname) }
+}
+
+@intent("Emit a typed list literal allocating exact sizeof element type")
+fn ec_emit_list_lit(ce_in: CEmit, es: List<BmExpr>) -> EVal {
+    let mut ce = ce_in;
+    let mut first_ty = BmType::TyNamed("Int");
+    let mut vals: List<Str> = [""];
+    let mut ei = 1;
+    while ei < es.len() {
+        let ev = ec_expr(ce, es[ei]);
+        ce = ev.ce;
+        if ei == 1 { first_ty = ev.ty; };
+        vals.push(ev.code);
+        ei = ei + 1;
+    }
+    let tr = ec_fresh_tmp(ce, "ls");
+    ce = tr.ce;
+    let ect = ec_c_type(first_ty);
+    ce.sb.push("    BmList* " + tr.name + " = bm_list_new(sizeof(" + ect + "));\n");
+    ei = 1;
+    while ei < vals.len() {
+        let er = ec_fresh_tmp(ce, "le");
+        ce = er.ce;
+        ce.sb.push("    " + ect + " " + er.name + " = " + vals[ei] + ";\n");
+        ce.sb.push("    bm_list_push(&" + tr.name + ", &" + er.name + ");\n");
+        ei = ei + 1;
+    }
+    EVal { ce: ce, code: tr.name, ty: BmType::TyList(first_ty) }
+}
+
+@intent("Emit an assignment target lvalue expression for SAssign")
+fn ec_emit_lvalue(ce: CEmit, target: BmExpr) -> Str {
+    match target {
+        BmExpr::EIdent(n) => {
+            let idx = ec_find_var(ce, n);
+            match idx >= 1 { true => ce.var_cnames[idx], false => ec_mangle(n) }
+        },
+        BmExpr::EField(obj, f) => ec_emit_lvalue(ce, obj) + "." + ec_mangle(f),
+        _ => "_unused_lval",
+    }
+}
+
+@intent("Emit an if / else statement tree cleanly in C11")
+fn ec_emit_if_stmt(ce_in: CEmit, cond: BmExpr, then_s: List<BmStmt>, has_else: Bool, else_s: List<BmStmt>) -> CEmit {
+    let cv = ec_expr(ce_in, cond);
+    let mut ce = cv.ce;
+    ce.sb.push("    if (" + cv.code + ") {\n");
+    let saved_t = ce.var_names.len();
+    ce = ec_restore_scope(ec_emit_block(ce, then_s, false).ce, saved_t);
+    ce.sb.push("    }");
+    if has_else {
+        ce.sb.push(" else {\n");
+        let saved_e = ce.var_names.len();
+        ce = ec_restore_scope(ec_emit_block(ce, else_s, false).ce, saved_e);
+        ce.sb.push("    }");
+    };
+    ce.sb.push("\n");
+    ce
+}
+
+@intent("Emit a single Bitmunk statement into C11")
+pub fn ec_emit_stmt(ce_in: CEmit, st: BmStmt) -> CEmit {
+    match st {
+        BmStmt::SLet(_, name, has_ty, ty_ann, val_expr) => {
+            let vv = ec_expr(ce_in, val_expr);
+            let mut ce = vv.ce;
+            if name == "_" { ce.sb.push("    (void)(" + vv.code + ");\n"); return ce; };
+            let eff_ty = match has_ty { true => ty_ann, false => vv.ty };
+            let vr = ec_fresh_tmp(ce, "v_" + ec_mangle(name));
+            ce = vr.ce;
+            ce.sb.push("    " + ec_c_type(eff_ty) + " " + vr.name + " = " + vv.code + ";\n");
+            ec_bind_var(ce, name, vr.name, eff_ty)
+        },
+        BmStmt::SAssign(target, val_expr) => {
+            let vv = ec_expr(ce_in, val_expr);
+            let mut ce = vv.ce;
+            ce.sb.push("    " + ec_emit_lvalue(ce, target) + " = " + vv.code + ";\n");
+            ce
+        },
+        BmStmt::SReturn(has_v, val_expr) => {
+            if has_v { let vv = ec_expr(ce_in, val_expr); let ce = vv.ce; ce.sb.push("    return " + vv.code + ";\n"); return ce; };
+            ce_in.sb.push("    return BM_UNIT;\n");
+            ce_in
+        },
+        BmStmt::SWhile(cond, body) => {
+            let mut ce = ce_in;
+            ce.sb.push("    while (1) {\n");
+            let cv = ec_expr(ce, cond);
+            ce = cv.ce;
+            ce.sb.push("        if (!(" + cv.code + ")) break;\n");
+            let saved = ce.var_names.len();
+            ce = ec_restore_scope(ec_emit_block(ce, body, false).ce, saved);
+            ce.sb.push("    }\n");
+            ce
+        },
+        BmStmt::SFor(var_name, iter_expr, body) => {
+            let iv = ec_expr(ce_in, iter_expr);
+            let mut ce = iv.ce;
+            let len_t = ec_fresh_tmp(ce, "flen");
+            let idx_t = ec_fresh_tmp(len_t.ce, "fi");
+            let el_t = ec_fresh_tmp(idx_t.ce, "fel");
+            ce = el_t.ce;
+            let ety = match iv.ty { BmType::TyList(t) => t, _ => BmType::TyNamed("Int") };
+            ce.sb.push("    uint64_t " + len_t.name + " = bm_list_len(" + iv.code + ");\n");
+            ce.sb.push("    for (uint64_t " + idx_t.name + " = 0; " + idx_t.name + " < " + len_t.name + "; " + idx_t.name + "++) {\n");
+            ce.sb.push("        " + ec_c_type(ety) + " " + el_t.name + " = " + ec_zero_val(ety) + ";\n");
+            ce.sb.push("        bm_list_get(" + iv.code + ", " + idx_t.name + ", &" + el_t.name + ");\n");
+            let saved = ce.var_names.len();
+            ce = ec_bind_var(ce, var_name, el_t.name, ety);
+            ce = ec_restore_scope(ec_emit_block(ce, body, false).ce, saved);
+            ce.sb.push("    }\n");
+            ce
+        },
+        BmStmt::SBreak => { ce_in.sb.push("    break;\n"); ce_in },
+        BmStmt::SContinue => { ce_in.sb.push("    continue;\n"); ce_in },
+        BmStmt::SDefer(body) => { let saved = ce_in.var_names.len(); ec_restore_scope(ec_emit_block(ce_in, body, false).ce, saved) },
+        BmStmt::SExpr(ex, _) => match ex {
+            BmExpr::EIf(c, ts, he, es) => ec_emit_if_stmt(ce_in, c, ts, he, es),
+            _ => {
+                let ev = ec_expr(ce_in, ex);
+                if ev.code != "" && ev.code != "BM_UNIT" { ev.ce.sb.push("    (void)(" + ev.code + ");\n"); };
+                ev.ce
+            },
+        },
+    }
+}
+
+@intent("Emit a statement list returning the trailing expression if last statement has no semicolon")
+pub fn ec_emit_block(ce_in: CEmit, stmts: List<BmStmt>, allow_tail: Bool) -> EVal {
+    let mut ce = ce_in;
+    let n = stmts.len();
+    let mut i = 1;
+    while i < n {
+        let st = stmts[i];
+        if i == n - 1 && allow_tail {
+            match st {
+                BmStmt::SExpr(ex, has_semi) => {
+                    if !has_semi {
+                        match ex {
+                            BmExpr::EIf(c, ts, he, es) => { return EVal { ce: ec_emit_if_stmt(ce, c, ts, he, es), code: "", ty: BmType::TyUnit }; },
+                            _ => { return ec_expr(ce, ex); },
+                        };
+                    };
+                },
+                _ => {},
+            };
+        }
+        ce = ec_emit_stmt(ce, st);
+        i = i + 1;
+    }
+    EVal { ce: ce, code: "", ty: BmType::TyUnit }
+}
+
+@intent("Emit a C11 expression from a BmExpr node")
+pub fn ec_expr(ce_in: CEmit, e: BmExpr) -> EVal {
+    match e {
+        BmExpr::ELitInt(v) => EVal { ce: ce_in, code: "((int64_t)" + Str.from_int(v) + "LL)", ty: BmType::TyNamed("Int") },
+        BmExpr::ELitFloat(s) => EVal { ce: ce_in, code: s, ty: BmType::TyNamed("Float") },
+        BmExpr::ELitDec(s) => EVal { ce: ce_in, code: "__bm_dec_lit(" + ec_c_str(s) + ")", ty: BmType::TyNamed("Decimal") },
+        BmExpr::ELitDur(ns) => EVal { ce: ce_in, code: "__bm_dur_ns(" + Str.from_int(ns) + "LL)", ty: BmType::TyNamed("Duration") },
+        BmExpr::ELitStr(s) => EVal { ce: ce_in, code: ec_bm_str(s), ty: BmType::TyNamed("Str") },
+        BmExpr::ELitChar(s) => EVal { ce: ce_in, code: "((uint32_t)(unsigned char)" + ec_c_str(s) + "[0])", ty: BmType::TyNamed("Char") },
+        BmExpr::ELitBool(b) => EVal { ce: ce_in, code: match b { true => "true", false => "false" }, ty: BmType::TyNamed("Bool") },
+        BmExpr::EIdent(n) => {
+            if n == "None" { return EVal { ce: ce_in, code: "__bm_none_" + ast_type_key(ce_in.cur_ret) + "()", ty: ce_in.cur_ret }; };
+            let idx = ec_find_var(ce_in, n);
+            if idx >= 1 { return EVal { ce: ce_in, code: ce_in.var_cnames[idx], ty: ce_in.var_types[idx] }; };
+            EVal { ce: ce_in, code: ec_mangle(n), ty: BmType::TyNamed("Int") }
+        },
+        BmExpr::EPath(en, vn) => EVal { ce: ce_in, code: "__bm_mk_" + ec_mangle(en) + "_" + ec_mangle(vn) + "()", ty: BmType::TyNamed(en) },
+        BmExpr::EUnary(op, inner) => {
+            let iv = ec_expr(ce_in, inner);
+            let sym = ast_unop_sym(op);
+            let code = match sym == "!" { true => "(!(" + iv.code + "))", false => "bm_checked_neg_i64((int64_t)(" + iv.code + "), __FILE__, __LINE__)" };
+            EVal { ce: iv.ce, code: code, ty: match op { BmUnOp::Not => BmType::TyNamed("Bool"), BmUnOp::Neg => iv.ty } }
+        },
+        BmExpr::EBinary(op, l, r) => ec_emit_binary(ce_in, op, l, r),
+        BmExpr::ECall(name, args) => ec_emit_call(ce_in, name, args),
+        BmExpr::EMethod(obj, meth, args) => ec_emit_method(ce_in, obj, meth, args),
+        BmExpr::EField(obj, f) => {
+            let ov = ec_expr(ce_in, obj);
+            let sname = match ov.ty { BmType::TyNamed(n) => n, _ => "" };
+            let mut fty = BmType::TyNamed("Int");
+            if ec_is_struct_name(ov.ce.tab, sname) { fty = ec_lookup_field_ty(ov.ce.tab, sname, f); };
+            EVal { ce: ov.ce, code: "(" + ov.code + ")." + ec_mangle(f), ty: fty }
+        },
+        BmExpr::EIndex(obj, ix) => {
+            let ov = ec_expr(ce_in, obj);
+            let iv = ec_expr(ov.ce, ix);
+            let ety = match ov.ty { BmType::TyList(t) => t, _ => BmType::TyNamed("Int") };
+            let tr = ec_fresh_tmp(iv.ce, "ix");
+            let mut ce = tr.ce;
+            ce.sb.push("    " + ec_c_type(ety) + " " + tr.name + " = " + ec_zero_val(ety) + ";\n");
+            ce.sb.push("    bm_list_get(" + ov.code + ", (uint64_t)(" + iv.code + "), &" + tr.name + ");\n");
+            EVal { ce: ce, code: tr.name, ty: ety }
+        },
+        BmExpr::ETry(inner) => {
+            let iv = ec_expr(ce_in, inner);
+            let tr = ec_fresh_tmp(iv.ce, "try");
+            let mut ce = tr.ce;
+            ce.sb.push("    " + ec_c_type(iv.ty) + " " + tr.name + " = " + iv.code + ";\n");
+            let ok_ty = match iv.ty { BmType::TyResult(o, _) => o, BmType::TyOption(o) => o, _ => BmType::TyNamed("Int") };
+            ce.sb.push("    if (!" + tr.name + ".is_ok) { return __bm_err_" + ast_type_key(ce.cur_ret) + "(" + tr.name + ".data.err); }\n");
+            EVal { ce: ce, code: tr.name + ".data.ok", ty: ok_ty }
+        },
+        BmExpr::EStructLit(sname, fs) => ec_emit_struct_lit(ce_in, sname, fs),
+        BmExpr::EList(es) => ec_emit_list_lit(ce_in, es),
+        BmExpr::EMatch(scr, arms) => ec_emit_match(ce_in, scr, arms),
+        BmExpr::EBlock(ss) => ec_emit_block(ce_in, ss, true),
+        BmExpr::EDecide(_, _, _) => EVal { ce: ce_in, code: "0", ty: BmType::TyNamed("Int") },
+        BmExpr::EAnswer(_, _, _) => EVal { ce: ce_in, code: "0", ty: BmType::TyNamed("Int") },
+        BmExpr::EIf(_, _, _, _) => EVal { ce: ce_in, code: "BM_UNIT", ty: BmType::TyUnit },
+        BmExpr::ENone => EVal { ce: ce_in, code: "BM_UNIT", ty: BmType::TyUnit },
+    }
+}
+
+test "emit_c_expr generates checked arithmetic blocks and string concat" {
+    let tab = ec_build_symtab([ast_empty_module("", "")]);
+    let ce = CEmit {
+        sb: StrBuf.new(), tab: tab, tmp_id: 0,
+        var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
+        cur_ret: BmType::TyNamed("Int"), cur_file: "t.bm", in_test: false,
+    };
+    let ev = ec_expr(ce, BmExpr::EBinary(BmBinOp::Add, BmExpr::ELitInt(2), BmExpr::ELitInt(3)));
+    assert(ev.code.contains("bm_checked_add_i64"), "checked i64 add emitted");
+    let es = ec_expr(ev.ce, BmExpr::EBinary(BmBinOp::Add, BmExpr::ELitStr("a"), BmExpr::ELitStr("b")));
+    assert(es.code.contains("bm_str_concat"), "string concat emitted");
+    let mut ss: List<BmStmt> = [BmStmt::SBreak];
+    ss.push(BmStmt::SExpr(BmExpr::ELitInt(9), false));
+    let eb = ec_emit_block(es.ce, ss, true);
+    assert(eb.code.contains("9LL"), "block tail emitted");
+    let ce_s = ec_emit_stmt(eb.ce, BmStmt::SBreak);
+    assert(ce_s.sb.finish().contains("break;"), "stmt break emitted");
+}

@@ -1,0 +1,26 @@
+[package]
+name = "bitmunk-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "bitmunk_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bitmunk-stage0"
+path = "src/main.rs"
+
+[[bin]]
+name = "acorn"
+path = "src/bin/acorn.rs"
+
+[dependencies]
+bitmunk-ast.workspace = true
+bitmunk-sema.workspace = true
+bitmunk-codegen.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
