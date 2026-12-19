@@ -1,0 +1,168 @@
+module bitmunk::emit_c_ops uses {}
+
+import ast
+import emit_c_types
+import emit_c_ctx
+
+@intent("Return peeled primitive/user type name for TyNamed, or empty string otherwise")
+fn eco_named(tab: SymTab, ty: BmType) -> Str {
+    match ec_peel_alias(tab, ty) {
+        BmType::TyNamed(n) => n,
+        _ => "",
+    }
+}
+
+@intent("Emit C11 lexicographical string comparison for <, <=, >, >= operators")
+fn eco_emit_str_cmp(ce_in: CEmit, op: Str, l_code: Str, r_code: Str) -> EVal {
+    let ta = ec_fresh_tmp(ce_in, "sa");
+    let tb = ec_fresh_tmp(ta.ce, "sb");
+    let tc = ec_fresh_tmp(tb.ce, "sc");
+    let ce = tc.ce;
+    ce.sb.push("    BmStr " + ta.name + " = " + l_code + "; BmStr " + tb.name + " = " + r_code + ";\n");
+    ce.sb.push("    uint64_t " + tc.name + "_n = " + ta.name + ".len < " + tb.name + ".len ? " + ta.name + ".len : " + tb.name + ".len;\n");
+    ce.sb.push("    int " + tc.name + " = " + tc.name + "_n > 0 ? memcmp(" + ta.name + ".ptr, " + tb.name + ".ptr, (size_t)" + tc.name + "_n) : 0;\n");
+    ce.sb.push("    if (" + tc.name + " == 0) " + tc.name + " = (" + ta.name + ".len < " + tb.name + ".len ? -1 : (" + ta.name + ".len > " + tb.name + ".len ? 1 : 0));\n");
+    EVal { ce: ce, code: "(" + tc.name + " " + op + " 0)", ty: BmType::TyNamed("Bool") }
+}
+
+@intent("Emit C11 exact Decimal binary arithmetic or comparison expression")
+fn eco_emit_dec_binop(ce: CEmit, op: Str, l: Str, r: Str) -> EVal {
+    let dec_ty = BmType::TyNamed("Decimal");
+    let bool_ty = BmType::TyNamed("Bool");
+    if op == "+" { return EVal { ce: ce, code: "bm_dec_add(" + l + ", " + r + ")", ty: dec_ty }; };
+    if op == "-" { return EVal { ce: ce, code: "bm_dec_sub(" + l + ", " + r + ")", ty: dec_ty }; };
+    if op == "*" { return EVal { ce: ce, code: "bm_dec_mul(" + l + ", " + r + ")", ty: dec_ty }; };
+    if op == "/" { return EVal { ce: ce, code: "bm_dec_div(" + l + ", " + r + ")", ty: dec_ty }; };
+    if op == "==" { return EVal { ce: ce, code: "bm_dec_eq(" + l + ", " + r + ")", ty: bool_ty }; };
+    if op == "!=" { return EVal { ce: ce, code: "(!bm_dec_eq(" + l + ", " + r + "))", ty: bool_ty }; };
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        return EVal { ce: ce, code: "(bm_dec_cmp(" + l + ", " + r + ") " + op + " 0)", ty: bool_ty };
+    };
+    EVal { ce: ce, code: "bm_dec_eq(" + l + ", " + r + ")", ty: bool_ty }
+}
+
+@intent("Emit C11 Duration arithmetic or comparison expression on nanosecond payloads")
+fn eco_emit_dur_binop(ce: CEmit, op: Str, l: Str, r: Str) -> EVal {
+    let dur_ty = BmType::TyNamed("Duration");
+    let bool_ty = BmType::TyNamed("Bool");
+    if op == "+" {
+        return EVal { ce: ce, code: "__bm_dur_ns(bm_checked_add_i64((" + l + ").nanos, (" + r + ").nanos, __FILE__, __LINE__))", ty: dur_ty };
+    };
+    if op == "-" {
+        return EVal { ce: ce, code: "__bm_dur_ns(bm_checked_sub_i64((" + l + ").nanos, (" + r + ").nanos, __FILE__, __LINE__))", ty: dur_ty };
+    };
+    EVal { ce: ce, code: "((" + l + ").nanos " + op + " (" + r + ").nanos)", ty: bool_ty }
+}
+
+@intent("Emit C11 Float arithmetic or comparison expression")
+fn eco_emit_float_binop(ce: CEmit, op: Str, l: Str, r: Str) -> EVal {
+    let flt_ty = BmType::TyNamed("Float");
+    let bool_ty = BmType::TyNamed("Bool");
+    if op == "%" { return EVal { ce: ce, code: "fmod(" + l + ", " + r + ")", ty: flt_ty }; };
+    let is_arith = op == "+" || op == "-" || op == "*" || op == "/";
+    let rt = match is_arith { true => flt_ty, false => bool_ty };
+    EVal { ce: ce, code: "((" + l + ") " + op + " (" + r + "))", ty: rt }
+}
+
+@intent("Emit C11 binary operator for Int, Float, Decimal, Str, Bool, Uuid, Bytes, Duration, Char, Enum")
+pub fn ec_emit_binop(ce: CEmit, op: Str, lv: EVal, rv: EVal) -> EVal {
+    let bool_ty = BmType::TyNamed("Bool");
+    let ln = eco_named(ce.tab, lv.ty);
+    let rn = eco_named(ce.tab, rv.ty);
+    if ln == "Str" || rn == "Str" {
+        if op == "+" { return EVal { ce: ce, code: "bm_str_concat(" + lv.code + ", " + rv.code + ")", ty: BmType::TyNamed("Str") }; };
+        if op == "==" { return EVal { ce: ce, code: "bm_str_eq(" + lv.code + ", " + rv.code + ")", ty: bool_ty }; };
+        if op == "!=" { return EVal { ce: ce, code: "__bm_str_neq(" + lv.code + ", " + rv.code + ")", ty: bool_ty }; };
+        if op == "<" || op == "<=" || op == ">" || op == ">=" { return eco_emit_str_cmp(ce, op, lv.code, rv.code); };
+        return EVal { ce: ce, code: "bm_str_eq(" + lv.code + ", " + rv.code + ")", ty: bool_ty };
+    }
+    if ln == "Decimal" || rn == "Decimal" { return eco_emit_dec_binop(ce, op, lv.code, rv.code); };
+    if ln == "Uuid" || rn == "Uuid" {
+        let code = match op == "!=" { true => "(!bm_uuid_eq(" + lv.code + ", " + rv.code + "))", false => "bm_uuid_eq(" + lv.code + ", " + rv.code + ")" };
+        return EVal { ce: ce, code: code, ty: bool_ty };
+    }
+    if ln == "Bytes" || rn == "Bytes" {
+        let code = match op == "!=" { true => "(!bm_bytes_eq(" + lv.code + ", " + rv.code + "))", false => "bm_bytes_eq(" + lv.code + ", " + rv.code + ")" };
+        return EVal { ce: ce, code: code, ty: bool_ty };
+    }
+    if ln == "Duration" || rn == "Duration" { return eco_emit_dur_binop(ce, op, lv.code, rv.code); };
+    if ln != "" && ec_is_enum_name(ce.tab, ln) {
+        let cmp = match op == "!=" { true => "!=", false => "==" };
+        return EVal { ce: ce, code: "((" + lv.code + ").tag " + cmp + " (" + rv.code + ").tag)", ty: bool_ty };
+    }
+    if ln == "Float" || ln == "f64" || rn == "Float" || rn == "f64" {
+        return eco_emit_float_binop(ce, op, lv.code, rv.code);
+    }
+    if op == "+" { return EVal { ce: ce, code: "bm_checked_add_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }; };
+    if op == "-" { return EVal { ce: ce, code: "bm_checked_sub_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }; };
+    if op == "*" { return EVal { ce: ce, code: "bm_checked_mul_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }; };
+    if op == "/" { return EVal { ce: ce, code: "bm_checked_div_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }; };
+    if op == "%" { return EVal { ce: ce, code: "bm_checked_mod_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }; };
+    EVal { ce: ce, code: "((" + lv.code + ") " + op + " (" + rv.code + "))", ty: bool_ty }
+}
+
+@intent("Emit C11 unary ! or - operator aware of Int, Float, and Decimal")
+pub fn ec_emit_unaryop(ce: CEmit, op: Str, val: EVal) -> EVal {
+    if op == "!" {
+        return EVal { ce: ce, code: "(!(" + val.code + "))", ty: BmType::TyNamed("Bool") };
+    }
+    let tn = eco_named(ce.tab, val.ty);
+    if tn == "Float" || tn == "f64" {
+        return EVal { ce: ce, code: "(-(" + val.code + "))", ty: BmType::TyNamed("Float") };
+    }
+    if tn == "Decimal" {
+        return EVal { ce: ce, code: "bm_dec_sub(__bm_dec_lit(\"0\"), " + val.code + ")", ty: BmType::TyNamed("Decimal") };
+    }
+    EVal { ce: ce, code: "bm_checked_neg_i64((int64_t)(" + val.code + "), __FILE__, __LINE__)", ty: BmType::TyNamed("Int") }
+}
+
+@intent("Emit type-aware C11 assert_eq check for tests and runtime assertions")
+pub fn ec_emit_assert_eq(ce: CEmit, lv: EVal, rv: EVal, line: Int) -> EVal {
+    let afn = match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
+    let ln = eco_named(ce.tab, lv.ty);
+    let mut cond = "((" + lv.code + ") == (" + rv.code + "))";
+    if ln == "Str" { cond = "bm_str_eq(" + lv.code + ", " + rv.code + ")"; }
+    else if ln == "Decimal" { cond = "bm_dec_eq(" + lv.code + ", " + rv.code + ")"; }
+    else if ln == "Uuid" { cond = "bm_uuid_eq(" + lv.code + ", " + rv.code + ")"; }
+    else if ln == "Bytes" { cond = "bm_bytes_eq(" + lv.code + ", " + rv.code + ")"; }
+    else if ln == "Duration" { cond = "((" + lv.code + ").nanos == (" + rv.code + ").nanos)"; }
+    else if ln != "" && ec_is_enum_name(ce.tab, ln) { cond = "((" + lv.code + ").tag == (" + rv.code + ").tag)"; };
+    ce.sb.push("    " + afn + "(" + cond + ", \"assert_eq failed\", " + ec_c_str(ce.cur_file) + ", " + Str.from_int(line) + ");\n");
+    EVal { ce: ce, code: "BM_UNIT", ty: BmType::TyUnit }
+}
+
+test "emit_c_ops emits decimal, uuid, bytes, float, string, duration, unary, and assert_eq C11" {
+    let tab = ec_build_symtab([ast_empty_module("", "")]);
+    let ce = CEmit {
+        sb: StrBuf.new(), hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1,
+        var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
+        cur_ret: BmType::TyNamed("Int"), cur_file: "ops.bm", in_test: true,
+    };
+    let d1 = EVal { ce: ce, code: "a", ty: BmType::TyNamed("Decimal") };
+    let d2 = EVal { ce: ce, code: "b", ty: BmType::TyNamed("Decimal") };
+    assert_eq(ec_emit_binop(ce, "+", d1, d2).code, "bm_dec_add(a, b)");
+    assert_eq(ec_emit_binop(ce, ">=", d1, d2).code, "(bm_dec_cmp(a, b) >= 0)");
+    let udec = ec_emit_unaryop(ce, "-", d1);
+    assert_eq(udec.code, "bm_dec_sub(__bm_dec_lit(\"0\"), a)");
+    let f1 = EVal { ce: ce, code: "x", ty: BmType::TyNamed("Float") };
+    let f2 = EVal { ce: ce, code: "y", ty: BmType::TyNamed("Float") };
+    assert_eq(ec_emit_binop(ce, "%", f1, f2).code, "fmod(x, y)");
+    assert_eq(ec_emit_unaryop(ce, "-", f1).code, "(-(x))");
+    let u1 = EVal { ce: ce, code: "u1", ty: BmType::TyNamed("Uuid") };
+    let u2 = EVal { ce: ce, code: "u2", ty: BmType::TyNamed("Uuid") };
+    assert_eq(ec_emit_binop(ce, "!=", u1, u2).code, "(!bm_uuid_eq(u1, u2))");
+    let b1 = EVal { ce: ce, code: "b1", ty: BmType::TyNamed("Bytes") };
+    let b2 = EVal { ce: ce, code: "b2", ty: BmType::TyNamed("Bytes") };
+    assert_eq(ec_emit_binop(ce, "==", b1, b2).code, "bm_bytes_eq(b1, b2)");
+    let t1 = EVal { ce: ce, code: "t1", ty: BmType::TyNamed("Duration") };
+    let t2 = EVal { ce: ce, code: "t2", ty: BmType::TyNamed("Duration") };
+    assert(ec_emit_binop(ce, "+", t1, t2).code.contains("bm_checked_add_i64"), "duration add");
+    let s1 = EVal { ce: ce, code: "s1", ty: BmType::TyNamed("Str") };
+    let s2 = EVal { ce: ce, code: "s2", ty: BmType::TyNamed("Str") };
+    let scmp = ec_emit_binop(ce, "<", s1, s2);
+    assert(scmp.code.contains("< 0"), "str cmp");
+    let ae = ec_emit_assert_eq(scmp.ce, d1, d2, 42);
+    let out = ae.ce.sb.finish();
+    assert(out.contains("__bm_test_assert(bm_dec_eq(a, b)"), "decimal assert_eq emitted");
+    assert(out.contains("memcmp("), "string comparison memcmp emitted");
+}

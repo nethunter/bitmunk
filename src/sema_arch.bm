@@ -1,0 +1,424 @@
+module bitmunk::sema_arch uses { fs, crypto }
+
+import ast
+import manifest_scan
+import manifest
+import sema_types
+import sema_clone
+
+@desc("Accumulator for recursive AST call-graph collection")
+struct CallAcc { fn_names: List<Str>, calls: List<Str> }
+
+@desc("DFS state for import cycle detection across root modules")
+struct CycleState { mods: List<BmModule>, visiting: List<Str>, visited: List<Str>, issues: List<SemaIssue> }
+
+@intent("Count AST nodes across a 1-indexed statement list recursively")
+fn sa_count_stmts(ss: List<BmStmt>) -> Int {
+    let mut tot = 0; let mut i = 1;
+    while i < ss.len() {
+        tot = tot + 1 + match ss[i] {
+            BmStmt::SLet(_, _, _, _, v) => ast_expr_size(v),
+            BmStmt::SAssign(l, v) => ast_expr_size(l) + ast_expr_size(v),
+            BmStmt::SReturn(hv, v) => match hv { true => ast_expr_size(v), false => 0 },
+            BmStmt::SWhile(c, b) => ast_expr_size(c) + sa_count_stmts(b),
+            BmStmt::SFor(_, it, b) => ast_expr_size(it) + sa_count_stmts(b),
+            BmStmt::SDefer(b) => sa_count_stmts(b),
+            BmStmt::SExpr(ex, _) => ast_expr_size(ex),
+            BmStmt::SBreak => 0, BmStmt::SContinue => 0,
+        };
+        i = i + 1;
+    }
+    tot
+}
+
+@intent("Count total AST nodes in a parsed module for max_file_ast_nodes budget")
+pub fn sema_count_mod_nodes(m: BmModule) -> Int {
+    let mut n = 1 + m.aliases.len() + m.structs.len() + m.enums.len();
+    let mut fi = 1;
+    while fi < m.fns.len() { n = n + 1 + m.fns[fi].params.len() + sa_count_stmts(m.fns[fi].body); fi = fi + 1; }
+    let mut ti = 1;
+    while ti < m.tests.len() { n = n + 1 + sa_count_stmts(m.tests[ti].body); ti = ti + 1; }
+    n
+}
+
+@intent("Return short module stem from a qualified module or import path")
+fn sa_mod_short(name: Str) -> Str {
+    let mut last = 0 - 1; let mut i = 0;
+    while i + 1 < name.len() { if name.slice(i, i + 2) == "::" { last = i + 2; }; i = i + 1; }
+    if last >= 0 { return name.slice(last, name.len()); };
+    name
+}
+
+@intent("Find a root module index matching an import path (0 if external or absent)")
+fn sa_find_mod_idx(mods: List<BmModule>, imp: Str) -> Int {
+    let short = sa_mod_short(imp); let mut i = 1;
+    while i < mods.len() { if mods[i].name == imp || sa_mod_short(mods[i].name) == short { return i; }; i = i + 1; }
+    0
+}
+
+@intent("Run 3-color DFS from module idx to detect cyclic module imports")
+fn sa_dfs_cycle(st_in: CycleState, idx: Int) -> CycleState {
+    let m = st_in.mods[idx];
+    if man_str_list_has(st_in.visited, m.name) { return st_in; };
+    let mut st = st_in; st.visiting.push(m.name); let mut ii = 1;
+    while ii < m.imports.len() {
+        let imp = m.imports[ii];
+        if !imp.starts_with("std") {
+            let tidx = sa_find_mod_idx(st.mods, imp);
+            if tidx > 0 {
+                let tname = st.mods[tidx].name;
+                if man_str_list_has(st.visiting, tname) {
+                    st.issues.push(SemaIssue { code: "E_IMPORT_CYCLE", msg: "cyclic module import: " + m.name + " -> " + tname, file: m.file, line: 1 });
+                } else { st = sa_dfs_cycle(st, tidx); }
+            }
+        }
+        ii = ii + 1;
+    }
+    let mut nv: List<Str> = [""]; let mut vi = 1;
+    while vi < st.visiting.len() { if st.visiting[vi] != m.name { nv.push(st.visiting[vi]); }; vi = vi + 1; }
+    st.visiting = nv; st.visited.push(m.name); st
+}
+
+@intent("Recursively list all .bm files under dir into acc")
+fn sa_list_bm_files(dir: Str, acc_in: List<Str>) -> List<Str> {
+    let mut acc = acc_in; let mut entries: List<Str> = [""]; let mut ok = false;
+    match fs.read_dir(dir) { Ok(es) => { entries = es; ok = true; }, Err(e) => { let _d = e.len(); }, }
+    if !ok { return acc; };
+    let mut i = 0;
+    while i < entries.len() {
+        let nm = entries[i];
+        if nm != "" {
+            let full = dir + "/" + nm;
+            if fs.is_dir(full) { acc = sa_list_bm_files(full, acc); }
+            else if nm.ends_with(".bm") { acc.push(full); }
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+@intent("Canonicalize a path string falling back to the original path on error")
+fn sa_canon(p: Str) -> Str {
+    let mut out = p;
+    match fs.canonicalize(p) { Ok(c) => { out = c; }, Err(e) => { let _d = e.len(); }, }
+    out
+}
+
+@intent("Check src/ directory for unimported orphan .bm files")
+fn sa_check_orphans(proj_dir: Str, root_mods: List<BmModule>, issues_in: List<SemaIssue>) -> List<SemaIssue> {
+    let mut issues = issues_in;
+    if proj_dir == "" { return issues; };
+    let src_dir = proj_dir + "/src";
+    if !fs.is_dir(src_dir) { return issues; };
+    let mut loaded: List<Str> = [""]; let mut mi = 1;
+    while mi < root_mods.len() { loaded.push(sa_canon(root_mods[mi].file)); mi = mi + 1; }
+    let disk = sa_list_bm_files(src_dir, [""]); let mut di = 1;
+    while di < disk.len() {
+        if !man_str_list_has(loaded, sa_canon(disk[di])) {
+            issues.push(SemaIssue { code: "E_ORPHAN_MODULE", msg: "orphan module `" + disk[di] + "` is not imported", file: disk[di], line: 1 });
+        }
+        di = di + 1;
+    }
+    issues
+}
+
+@intent("Record a callee name if not yet present in CallAcc")
+fn sa_add_call(acc_in: CallAcc, nm: Str) -> CallAcc {
+    if nm == "" || man_str_list_has(acc_in.calls, nm) { return acc_in; };
+    let mut acc = acc_in; acc.calls.push(nm); acc
+}
+
+@intent("Collect function calls and function-identifier callback references from an expression")
+fn sa_calls_expr(acc_in: CallAcc, e: BmExpr) -> CallAcc {
+    match e {
+        BmExpr::EIdent(nm) => match man_str_list_has(acc_in.fn_names, nm) { true => sa_add_call(acc_in, nm), false => acc_in },
+        BmExpr::ECall(nm, a) => sa_calls_exprs(sa_add_call(acc_in, nm), a),
+        BmExpr::ECallGen(nm, _, a) => sa_calls_exprs(sa_add_call(acc_in, nm), a),
+        BmExpr::EMethod(r, _, a) => sa_calls_exprs(sa_calls_expr(acc_in, r), a),
+        BmExpr::EMethodGen(r, _, _, a) => sa_calls_exprs(sa_calls_expr(acc_in, r), a),
+        BmExpr::EUnary(_, x) => sa_calls_expr(acc_in, x), BmExpr::ETry(x) => sa_calls_expr(acc_in, x),
+        BmExpr::EField(o, _) => sa_calls_expr(acc_in, o),
+        BmExpr::EIndex(o, ix) => sa_calls_expr(sa_calls_expr(acc_in, o), ix),
+        BmExpr::EBinary(_, l, r) => sa_calls_expr(sa_calls_expr(acc_in, l), r),
+        BmExpr::EList(es) => sa_calls_exprs(acc_in, es), BmExpr::ETuple(es) => sa_calls_exprs(acc_in, es),
+        BmExpr::EStructLit(_, fs) => { let mut a = acc_in; let mut i = 1; while i < fs.len() { a = sa_calls_expr(a, fs[i].value); i = i + 1; } a },
+        BmExpr::ETaggedStr(_, ps) => { let mut a = acc_in; let mut i = 1; while i < ps.len() { if ps[i].is_expr { a = sa_calls_expr(a, ps[i].expr); }; i = i + 1; } a },
+        BmExpr::EClosure(_, _, _, b) => sa_calls_expr(acc_in, b),
+        BmExpr::EPar(fs, ht, to) => { let mut a = acc_in; let mut i = 1; while i < fs.len() { a = sa_calls_expr(a, fs[i].expr); i = i + 1; } if ht { a = sa_calls_expr(a, to); }; a },
+        BmExpr::EParMap(ls, hl, lm, ht, to, mp) => { let mut a = sa_calls_expr(acc_in, ls); if hl { a = sa_calls_expr(a, lm); }; if ht { a = sa_calls_expr(a, to); }; sa_calls_expr(a, mp) },
+        BmExpr::ERace(bs, ht, to) => { let mut a = sa_calls_exprs(acc_in, bs); if ht { a = sa_calls_expr(a, to); }; a },
+        BmExpr::EIf(c, th, he, el) => { let mut a = sa_calls_stmts(sa_calls_expr(acc_in, c), th); if he { a = sa_calls_stmts(a, el); }; a },
+        BmExpr::EMatch(sc, arms) => { let mut a = sa_calls_expr(acc_in, sc); let mut i = 1; while i < arms.len() { a = sa_calls_expr(a, arms[i].body); i = i + 1; } a },
+        BmExpr::EDecide(_, c, q) => sa_calls_expr(sa_calls_expr(acc_in, c), q),
+        BmExpr::EAnswer(_, c, p) => sa_calls_expr(sa_calls_expr(acc_in, c), p),
+        BmExpr::EBlock(ss) => sa_calls_stmts(acc_in, ss),
+        _ => acc_in,
+    }
+}
+
+@intent("Collect calls across a 1-indexed expression list")
+fn sa_calls_exprs(acc_in: CallAcc, xs: List<BmExpr>) -> CallAcc {
+    let mut a = acc_in; let mut i = 1;
+    while i < xs.len() { a = sa_calls_expr(a, xs[i]); i = i + 1; }
+    a
+}
+
+@intent("Collect calls across a 1-indexed statement list")
+fn sa_calls_stmts(acc_in: CallAcc, ss: List<BmStmt>) -> CallAcc {
+    let mut a = acc_in; let mut i = 1;
+    while i < ss.len() {
+        a = match ss[i] {
+            BmStmt::SLet(_, _, _, _, v) => sa_calls_expr(a, v),
+            BmStmt::SAssign(l, v) => sa_calls_expr(sa_calls_expr(a, l), v),
+            BmStmt::SReturn(hv, v) => match hv { true => sa_calls_expr(a, v), false => a },
+            BmStmt::SWhile(c, b) => sa_calls_stmts(sa_calls_expr(a, c), b),
+            BmStmt::SFor(_, it, b) => sa_calls_stmts(sa_calls_expr(a, it), b),
+            BmStmt::SDefer(b) => sa_calls_stmts(a, b),
+            BmStmt::SExpr(ex, _) => sa_calls_expr(a, ex),
+            BmStmt::SBreak => a, BmStmt::SContinue => a,
+        };
+        i = i + 1;
+    }
+    a
+}
+
+@intent("Compute transitive closure of reachable functions from seed names across modules")
+fn sa_bfs_reach(mods: List<BmModule>, fn_names: List<Str>, seeds: List<Str>) -> List<Str> {
+    let mut reached = man_copy_str_list(seeds); let mut qi = 1;
+    while qi < reached.len() {
+        let cur = reached[qi]; let mut mi = 1;
+        while mi < mods.len() {
+            let mut fi = 1;
+            while fi < mods[mi].fns.len() {
+                if mods[mi].fns[fi].name == cur {
+                    let ca = sa_calls_stmts(CallAcc { fn_names: fn_names, calls: [""] }, mods[mi].fns[fi].body);
+                    let mut ci = 1;
+                    while ci < ca.calls.len() {
+                        if man_str_list_has(fn_names, ca.calls[ci]) && !man_str_list_has(reached, ca.calls[ci]) { reached.push(ca.calls[ci]); };
+                        ci = ci + 1;
+                    }
+                }
+                fi = fi + 1;
+            }
+            mi = mi + 1;
+        }
+        qi = qi + 1;
+    }
+    reached
+}
+
+@intent("Collect all declared function names across a 1-indexed module list")
+fn sa_all_fn_names(mods: List<BmModule>) -> List<Str> {
+    let mut out: List<Str> = [""]; let mut mi = 1;
+    while mi < mods.len() {
+        let mut fi = 1;
+        while fi < mods[mi].fns.len() { out.push(mods[mi].fns[fi].name); fi = fi + 1; }
+        mi = mi + 1;
+    }
+    out
+}
+
+@intent("Check dependency capability ceilings against acorn.bm allow_uses")
+fn sa_check_dep_caps(dep_mods: List<BmModule>, dep_names: List<Str>, m: AcornManifest, issues_in: List<SemaIssue>) -> List<SemaIssue> {
+    let mut issues = issues_in; let mut di = 1;
+    while di < dep_mods.len() {
+        let dname = match di < dep_names.len() { true => dep_names[di], false => "" };
+        let mut allowed: List<Str> = [""]; let mut ki = 1;
+        while ki < m.deps.len() { if m.deps[ki].name == dname { allowed = m.deps[ki].allow_uses; break; }; ki = ki + 1; }
+        let mut ui = 1;
+        while ui < dep_mods[di].uses_caps.len() {
+            let cap = dep_mods[di].uses_caps[ui];
+            if cap != "" && !man_str_list_has(allowed, cap) {
+                issues.push(SemaIssue { code: "E_DEP_CAPABILITY_VIOLATION", msg: "dep `" + dname + "` uses disallowed cap `" + cap + "`", file: dep_mods[di].file, line: 1 });
+            }
+            ui = ui + 1;
+        }
+        di = di + 1;
+    }
+    issues
+}
+
+@intent("Check private dead-code and test-reachability rules across root modules")
+fn sa_check_reach(root_mods: List<BmModule>, allow_untested: Bool, is_lib: Bool, issues_in: List<SemaIssue>) -> List<SemaIssue> {
+    let mut issues = issues_in;
+    let fn_names = sa_all_fn_names(root_mods);
+    let mut test_seeds: List<Str> = [""]; let mut live_seeds: List<Str> = [""];
+    let mut ri = 1;
+    while ri < root_mods.len() {
+        let mut fi = 1;
+        while fi < root_mods[ri].fns.len() {
+            let f = root_mods[ri].fns[fi];
+            if f.name == "main" || f.is_pub { live_seeds.push(f.name); };
+            fi = fi + 1;
+        }
+        let mut ti = 1;
+        while ti < root_mods[ri].tests.len() {
+            let ca = sa_calls_stmts(CallAcc { fn_names: fn_names, calls: [""] }, root_mods[ri].tests[ti].body);
+            let mut k = 1;
+            while k < ca.calls.len() {
+                if !man_str_list_has(test_seeds, ca.calls[k]) { test_seeds.push(ca.calls[k]); };
+                if !man_str_list_has(live_seeds, ca.calls[k]) { live_seeds.push(ca.calls[k]); };
+                k = k + 1;
+            }
+            ti = ti + 1;
+        }
+        ri = ri + 1;
+    }
+    let tested = sa_bfs_reach(root_mods, fn_names, test_seeds);
+    let live = sa_bfs_reach(root_mods, fn_names, live_seeds);
+    let mut rj = 1;
+    while rj < root_mods.len() {
+        let mut fi = 1;
+        while fi < root_mods[rj].fns.len() {
+            let f = root_mods[rj].fns[fi];
+            if f.name != "main" {
+                if !is_lib && !f.is_pub && !man_str_list_has(live, f.name) {
+                    issues.push(SemaIssue { code: "E_STATIC_DEAD_CODE", msg: "private fn `" + f.name + "` is unreachable dead code", file: root_mods[rj].file, line: f.start_line });
+                }
+                if !allow_untested && !f.allow_untested && !man_str_list_has(tested, f.name) {
+                    issues.push(SemaIssue { code: "E_UNTESTED_FUNCTION", msg: "fn `" + f.name + "` is not called by any test", file: root_mods[rj].file, line: f.start_line });
+                }
+            }
+            fi = fi + 1;
+        }
+        rj = rj + 1;
+    }
+    issues
+}
+
+@intent("Check budgets, clones, cycles, orphans, dep caps, dead code, and test reachability")
+pub fn sema_check_arch(proj_dir: Str, root_mods: List<BmModule>, dep_mods: List<BmModule>, dep_names: List<Str>, m: AcornManifest, allow_untested: Bool, is_lib: Bool) -> List<SemaIssue> {
+    let mut issues: List<SemaIssue> = [st_seed_issue()]; let mut mi = 1;
+    while mi < root_mods.len() {
+        let rm = root_mods[mi];
+        if rm.line_count > m.arch.max_file_lines { issues.push(SemaIssue { code: "E_BUDGET_EXCEEDED", msg: "file " + rm.file + " exceeds max_file_lines", file: rm.file, line: 1 }); };
+        if sema_count_mod_nodes(rm) > m.arch.max_file_ast_nodes { issues.push(SemaIssue { code: "E_BUDGET_EXCEEDED", msg: "file " + rm.file + " exceeds max_file_ast_nodes", file: rm.file, line: 1 }); };
+        let mut fi = 1;
+        while fi < rm.fns.len() {
+            let f = rm.fns[fi];
+            if f.end_line >= f.start_line && (f.end_line - f.start_line + 1) > m.arch.max_fn_lines {
+                issues.push(SemaIssue { code: "E_BUDGET_EXCEEDED", msg: "fn " + f.name + " exceeds max_fn_lines", file: rm.file, line: f.start_line });
+            }
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    issues = sema_check_clones(root_mods, m.arch.max_clone_stmts, issues);
+    let mut cs = CycleState { mods: root_mods, visiting: [""], visited: [""], issues: issues };
+    let mut ci = 1; while ci < root_mods.len() { cs = sa_dfs_cycle(cs, ci); ci = ci + 1; }
+    issues = sa_check_orphans(proj_dir, root_mods, cs.issues);
+    issues = sa_check_dep_caps(dep_mods, dep_names, m, issues);
+    sa_check_reach(root_mods, allow_untested, is_lib, issues)
+}
+
+@intent("Format a 1-indexed Str list as a compact JSON string array")
+fn sa_json_str_arr(xs: List<Str>) -> Str {
+    let sb = StrBuf.new(); sb.push("["); let mut first = true; let mut i = 1;
+    while i < xs.len() {
+        if xs[i] != "" { if !first { sb.push(","); }; sb.push("\"" + man_escape_str(xs[i]) + "\""); first = false; };
+        i = i + 1;
+    }
+    sb.push("]"); sb.finish()
+}
+
+@intent("Collect reverse callers for function target across all modules")
+fn sa_fn_callers(mods: List<BmModule>, fn_names: List<Str>, target: Str) -> List<Str> {
+    let mut callers: List<Str> = [""]; let mut cm = 1;
+    while cm < mods.len() {
+        let mut cf = 1;
+        while cf < mods[cm].fns.len() {
+            let c2 = sa_calls_stmts(CallAcc { fn_names: fn_names, calls: [""] }, mods[cm].fns[cf].body);
+            if man_str_list_has(c2.calls, target) { callers.push(mods[cm].fns[cf].name); };
+            cf = cf + 1;
+        }
+        cm = cm + 1;
+    }
+    man_sort_dedup_strs(callers)
+}
+
+@intent("Build compact bitmunk map JSON with root_merkle_sha256, modules, symbols, calls, callers, and uses_caps")
+pub fn sema_build_symbol_map_json(proj_dir: Str, mods: List<BmModule>, m: AcornManifest) -> Str {
+    let _pd = proj_dir.len() + m.name.len();
+    let fn_names = sa_all_fn_names(mods);
+    let mut tseeds: List<Str> = [""]; let mut mi = 1;
+    while mi < mods.len() {
+        let mut ti = 1;
+        while ti < mods[mi].tests.len() {
+            let ca = sa_calls_stmts(CallAcc { fn_names: fn_names, calls: [""] }, mods[mi].tests[ti].body);
+            let mut k = 1; while k < ca.calls.len() { tseeds.push(ca.calls[k]); k = k + 1; }
+            ti = ti + 1;
+        }
+        mi = mi + 1;
+    }
+    let tested = sa_bfs_reach(mods, fn_names, tseeds);
+    let mut pairs: List<Str> = [""]; let msb = StrBuf.new(); msb.push("{"); mi = 1;
+    while mi < mods.len() {
+        let mut raw = mods[mi].name + ":" + Str.from_int(mods[mi].fns.len());
+        match fs.read_to_str(mods[mi].file) { Ok(s) => { raw = s; }, Err(e) => { let _d = e.len(); }, }
+        let h = crypto.sha256_hex(raw); pairs.push(mods[mi].name + ":" + h);
+        if mi > 1 { msb.push(","); };
+        msb.push("\"" + man_escape_str(mods[mi].name) + "\":\"" + h + "\""); mi = mi + 1;
+    }
+    msb.push("}");
+    let root_m = crypto.sha256_hex(man_join_strs(man_sort_dedup_strs(pairs), "\n"));
+    let ssb = StrBuf.new(); ssb.push("{"); let mut first_s = true; mi = 1;
+    while mi < mods.len() {
+        let mm = mods[mi]; let mut fi = 1;
+        while fi < mm.fns.len() {
+            let f = mm.fns[fi]; let qn = mm.name + "::" + f.name;
+            let ca = sa_calls_stmts(CallAcc { fn_names: fn_names, calls: [""] }, f.body);
+            let sig = "fn " + f.name + "() -> " + ast_type_key(f.ret_ty);
+            if !first_s { ssb.push(","); }; first_s = false;
+            ssb.push("\"" + man_escape_str(qn) + "\":{\"qualified_name\":\"" + man_escape_str(qn) + "\",\"kind\":\"fn\",\"module\":\"" + man_escape_str(mm.name));
+            ssb.push("\",\"file\":\"" + man_escape_str(mm.file) + "\",\"line\":" + Str.from_int(f.start_line) + ",\"end_line\":" + Str.from_int(f.end_line));
+            ssb.push(",\"signature\":\"" + man_escape_str(sig) + "\",\"merkle_sha256\":\"" + crypto.sha256_hex(sig));
+            ssb.push("\",\"calls\":" + sa_json_str_arr(ca.calls) + ",\"callers\":" + sa_json_str_arr(sa_fn_callers(mods, fn_names, f.name)));
+            ssb.push(",\"uses_caps\":" + sa_json_str_arr(mm.uses_caps) + ",\"is_pub\":" + Str.from_bool(f.is_pub) + ",\"is_tested\":" + Str.from_bool(man_str_list_has(tested, f.name)) + "}");
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    ssb.push("}");
+    "{\"root_merkle_sha256\":\"" + root_m + "\",\"modules\":" + msb.finish() + ",\"symbols\":" + ssb.finish() + "}"
+}
+
+@intent("Collect fn:<mod>::<name> coverage site labels across all loaded modules")
+pub fn sema_collect_cov_sites(mods: List<BmModule>) -> List<Str> {
+    let mut out: List<Str> = [""]; let mut mi = 1;
+    while mi < mods.len() {
+        let mut fi = 1;
+        while fi < mods[mi].fns.len() { out.push("fn:" + mods[mi].name + "::" + mods[mi].fns[fi].name); fi = fi + 1; }
+        mi = mi + 1;
+    }
+    out
+}
+
+test "sema_arch checks cycles, dep caps, dead/untested fns, cov sites, and symbol map JSON" {
+    let mut m1 = ast_empty_module("a", "a.bm"); m1.imports.push("b"); m1.uses_caps.push("io");
+    let mut f1 = ast_seed_fn(); f1.name = "main"; f1.is_pub = true; f1.start_line = 2; f1.end_line = 5;
+    let ca: List<BmExpr> = [BmExpr::ENone]; f1.body.push(BmStmt::SExpr(BmExpr::ECall("helper", ca), true));
+    let mut f2 = ast_seed_fn(); f2.name = "helper"; f2.is_pub = false; f2.start_line = 6; f2.end_line = 8;
+    f2.body.push(BmStmt::SReturn(true, BmExpr::ELitInt(1)));
+    let mut f3 = ast_seed_fn(); f3.name = "dead_priv"; f3.is_pub = false; f3.start_line = 9; f3.end_line = 10;
+    f3.body.push(BmStmt::SReturn(true, BmExpr::ELitInt(2)));
+    m1.fns.push(f1); m1.fns.push(f2); m1.fns.push(f3);
+    let mut m2 = ast_empty_module("b", "b.bm"); m2.imports.push("a");
+    let mut roots: List<BmModule> = [ast_empty_module("", "")]; roots.push(m1); roots.push(m2);
+    let mut dm = ast_empty_module("depmod", "dep.bm"); dm.uses_caps.push("net");
+    let mut deps: List<BmModule> = [ast_empty_module("", "")]; deps.push(dm);
+    let mut dnames: List<Str> = [""]; dnames.push("netdep");
+    let mut man = manifest_default("app"); let mut nd = manifest_seed_dep(); nd.name = "netdep"; man.deps.push(nd);
+    let iss = sema_check_arch("", roots, deps, dnames, man, false, false);
+    let sb = StrBuf.new(); let mut i = 1;
+    while i < iss.len() { sb.push(iss[i].code + "|"); i = i + 1; }
+    let codes = sb.finish();
+    assert(codes.contains("E_IMPORT_CYCLE"), "cycle detected");
+    assert(codes.contains("E_DEP_CAPABILITY_VIOLATION"), "dep cap violation detected");
+    assert(codes.contains("E_STATIC_DEAD_CODE"), "dead private fn detected");
+    assert(codes.contains("E_UNTESTED_FUNCTION"), "untested fn detected");
+    assert(man_str_list_has(sema_collect_cov_sites(roots), "fn:a::main"), "cov site emitted");
+    let smap = sema_build_symbol_map_json("", roots, man);
+    assert(smap.contains("\"root_merkle_sha256\":\""), "compact merkle root present");
+    assert(smap.contains("\"uses_caps\":[\"io\"]"), "uses_caps present for bmdock");
+    assert(smap.contains("\"callers\":[\"main\"]"), "reverse caller tracked");
+}

@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Package a standalone Bitmunk release tarball containing:
-#   bin/bitmunk (self-hosted default), bin/acorn, optional bin/bitmunk-stage0
-#   lib/libbitmunk_rt.a, lib/libbitmunk_ai.a
+#   bin/bitmunk (self-hosted unified compiler + Acorn CLI), bin/acorn (-> bitmunk)
+#   optional bin/bmdock, optional bin/bitmunk-stage0
+#   lib/libbitmunk_rt.a, lib/libbitmunk_ai.a (+ optional lib/musl/*)
 #   include/bitmunk_rt.h, include/bitmunk_ai.h
 #   README.md
 #
@@ -21,7 +22,6 @@ cd "$ROOT_DIR"
 
 for required in \
   "${BIN_DIR}/bitmunk" \
-  "${BIN_DIR}/acorn" \
   "${LIB_DIR}/libbitmunk_rt.a" \
   "${LIB_DIR}/libbitmunk_ai.a" \
   "include/bitmunk_rt.h" \
@@ -41,10 +41,10 @@ PKG_DIR="${STAGE_DIR}/${ARCHIVE_BASE}"
 mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/lib" "${PKG_DIR}/include"
 
 cp "${BIN_DIR}/bitmunk" "${PKG_DIR}/bin/bitmunk"
-cp "${BIN_DIR}/acorn" "${PKG_DIR}/bin/acorn"
-chmod 0755 "${PKG_DIR}/bin/bitmunk" "${PKG_DIR}/bin/acorn"
+chmod 0755 "${PKG_DIR}/bin/bitmunk"
+ln -sf bitmunk "${PKG_DIR}/bin/acorn"
 
-BINS_TO_STRIP=("${PKG_DIR}/bin/bitmunk" "${PKG_DIR}/bin/acorn")
+BINS_TO_STRIP=("${PKG_DIR}/bin/bitmunk")
 if [[ -f "${BIN_DIR}/bitmunk-stage0" ]]; then
   cp "${BIN_DIR}/bitmunk-stage0" "${PKG_DIR}/bin/bitmunk-stage0"
   chmod 0755 "${PKG_DIR}/bin/bitmunk-stage0"

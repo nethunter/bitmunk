@@ -27,6 +27,11 @@ pub enum TokKind {
     @desc("break keyword") KwBreak,
     @desc("continue keyword") KwContinue,
     @desc("defer keyword") KwDefer,
+    @desc("par keyword") KwPar,
+    @desc("par_map keyword") KwParMap,
+    @desc("race keyword") KwRace,
+    @desc("timeout keyword") KwTimeout,
+    @desc("limit keyword") KwLimit,
     @desc("decide keyword") KwDecide,
     @desc("answer keyword") KwAnswer,
     @desc("test keyword") KwTest,
@@ -42,6 +47,7 @@ pub enum TokKind {
     @desc("decimal literal") DecLit,
     @desc("duration literal in nanos") DurLit,
     @desc("string literal") StrLit,
+    @desc("tagged interpolated string literal") TaggedStr,
     @desc("char literal") CharLit,
     @desc("arrow ->") Arrow,
     @desc("fat arrow =>") FatArrow,
@@ -116,6 +122,11 @@ pub fn tok_keyword(s: Str) -> TokKind {
         "break" => TokKind::KwBreak,
         "continue" => TokKind::KwContinue,
         "defer" => TokKind::KwDefer,
+        "par" => TokKind::KwPar,
+        "par_map" => TokKind::KwParMap,
+        "race" => TokKind::KwRace,
+        "timeout" => TokKind::KwTimeout,
+        "limit" => TokKind::KwLimit,
         "decide" => TokKind::KwDecide,
         "answer" => TokKind::KwAnswer,
         "test" => TokKind::KwTest,
@@ -167,6 +178,11 @@ pub fn tok_kind_name(kind: TokKind) -> Str {
         TokKind::KwBreak => "break",
         TokKind::KwContinue => "continue",
         TokKind::KwDefer => "defer",
+        TokKind::KwPar => "par",
+        TokKind::KwParMap => "par_map",
+        TokKind::KwRace => "race",
+        TokKind::KwTimeout => "timeout",
+        TokKind::KwLimit => "limit",
         TokKind::KwDecide => "decide",
         TokKind::KwAnswer => "answer",
         TokKind::KwTest => "test",
@@ -182,6 +198,7 @@ pub fn tok_kind_name(kind: TokKind) -> Str {
         TokKind::DecLit => "decimal",
         TokKind::DurLit => "duration",
         TokKind::StrLit => "string",
+        TokKind::TaggedStr => "TaggedStr",
         TokKind::CharLit => "char",
         TokKind::Arrow => "->",
         TokKind::FatArrow => "=>",
@@ -229,9 +246,20 @@ test "keyword lookup covers core keywords and identifiers" {
     assert(tok_keyword("fn") == TokKind::KwFn, "fn keyword");
     assert(tok_keyword("struct") == TokKind::KwStruct, "struct keyword");
     assert(tok_keyword("match") == TokKind::KwMatch, "match keyword");
+    assert(tok_keyword("par") == TokKind::KwPar, "par keyword");
+    assert(tok_keyword("par_map") == TokKind::KwParMap, "par_map keyword");
+    assert(tok_keyword("race") == TokKind::KwRace, "race keyword");
+    assert(tok_keyword("timeout") == TokKind::KwTimeout, "timeout keyword");
+    assert(tok_keyword("limit") == TokKind::KwLimit, "limit keyword");
     assert(tok_keyword("decide") == TokKind::KwDecide, "decide keyword");
     assert(tok_keyword("answer") == TokKind::KwAnswer, "answer keyword");
     assert(tok_keyword("widget") == TokKind::Ident, "regular identifier");
+    assert_eq(tok_kind_name(TokKind::KwPar), "par");
+    assert_eq(tok_kind_name(TokKind::KwParMap), "par_map");
+    assert_eq(tok_kind_name(TokKind::KwRace), "race");
+    assert_eq(tok_kind_name(TokKind::KwTimeout), "timeout");
+    assert_eq(tok_kind_name(TokKind::KwLimit), "limit");
+    assert_eq(tok_kind_name(TokKind::TaggedStr), "TaggedStr");
     let t = tok_make(TokKind::Arrow, "->", 0, 1, 5);
     assert(tok_is(t, TokKind::Arrow), "tok_is arrow");
     assert_eq(tok_kind_name(t.kind), "->");

@@ -1,0 +1,353 @@
+module bitmunk::emit_c_json uses {}
+
+import ast
+import emit_c_types
+import emit_c_wrappers
+import emit_c_json_val
+
+@intent("Emit a C11 BmJson* expression for pushing one list element into a JSON array")
+fn ec_json_elem_expr(st: SymTab, val_c: Str, ty: BmType) -> Str {
+    match ec_peel_alias(st, ty) {
+        BmType::TyNamed(n) => {
+            if n == "Int" || n == "i64" || n == "Byte" || n == "u8" { return "bm_json_parse(bm_int_to_str((int64_t)(" + val_c + ")), NULL)"; }
+            if n == "Float" || n == "f64" { return "bm_json_parse(bm_float_to_str(" + val_c + "), NULL)"; }
+            if n == "Bool" { return "bm_json_parse(bm_bool_to_str(" + val_c + "), NULL)"; }
+            if n == "Str" { return "__bm_json_str_val(" + val_c + ")"; }
+            if n == "Decimal" { return "__bm_json_str_val(bm_dec_to_str(" + val_c + "))"; }
+            if n == "Uuid" { return "__bm_json_str_val(bm_uuid_to_str(" + val_c + "))"; }
+            if ec_is_struct_name(st, n) || ec_is_enum_name(st, n) { return "__bm_to_json_" + ec_mangle(n) + "(" + val_c + ")"; }
+            "bm_json_parse(bm_str_lit(\"null\"), NULL)"
+        },
+        BmType::TyScore(_, _) => "bm_json_parse(bm_int_to_str((int64_t)(" + val_c + ")), NULL)",
+        _ => "bm_json_parse(bm_str_lit(\"null\"), NULL)",
+    }
+}
+
+@intent("Emit C11 statements setting a field on a BmJson* object from a typed Bitmunk value")
+fn ec_json_set_field(sb: StrBuf, st: SymTab, obj_c: Str, key_c: Str, val_c: Str, ty: BmType, depth: Int) {
+    let pty = ec_peel_alias(st, ty);
+    let ds = Str.from_int(depth);
+    match pty {
+        BmType::TyNamed(n) => {
+            if n == "Int" || n == "i64" || n == "Byte" || n == "u8" {
+                sb.push("    bm_json_obj_set_i64(" + obj_c + ", " + key_c + ", (int64_t)(" + val_c + "));\n");
+            } else if n == "Float" || n == "f64" {
+                sb.push("    bm_json_obj_set_f64(" + obj_c + ", " + key_c + ", " + val_c + ");\n");
+            } else if n == "Bool" {
+                sb.push("    bm_json_obj_set_bool(" + obj_c + ", " + key_c + ", " + val_c + ");\n");
+            } else if n == "Str" {
+                sb.push("    bm_json_obj_set_str(" + obj_c + ", " + key_c + ", " + val_c + ");\n");
+            } else if n == "Decimal" {
+                sb.push("    bm_json_obj_set_str(" + obj_c + ", " + key_c + ", bm_dec_to_str(" + val_c + "));\n");
+            } else if n == "Uuid" {
+                sb.push("    bm_json_obj_set_str(" + obj_c + ", " + key_c + ", bm_uuid_to_str(" + val_c + "));\n");
+            } else if n == "Duration" {
+                sb.push("    bm_json_obj_set_i64(" + obj_c + ", " + key_c + ", (" + val_c + ").nanos);\n");
+            } else if n == "Instant" {
+                sb.push("    bm_json_obj_set_i64(" + obj_c + ", " + key_c + ", (" + val_c + ").epoch_nanos);\n");
+            } else if ec_is_struct_name(st, n) || ec_is_enum_name(st, n) {
+                sb.push("    bm_json_obj_set_json(" + obj_c + ", " + key_c + ", __bm_to_json_" + ec_mangle(n) + "(" + val_c + "));\n");
+            } else {
+                sb.push("    bm_json_obj_set_null(" + obj_c + ", " + key_c + ");\n");
+            }
+        },
+        BmType::TyScore(_, _) => {
+            sb.push("    bm_json_obj_set_i64(" + obj_c + ", " + key_c + ", (int64_t)(" + val_c + "));\n");
+        },
+        BmType::TyOption(inner) => {
+            sb.push("    if ((" + val_c + ").is_some) {\n");
+            ec_json_set_field(sb, st, obj_c, key_c, "(" + val_c + ").value", inner, depth + 1);
+            sb.push("    } else { bm_json_obj_set_null(" + obj_c + ", " + key_c + "); }\n");
+        },
+        BmType::TyList(inner) => {
+            let ect = ec_c_type_st(st, inner);
+            let ez = ec_zero_val_st(st, inner);
+            sb.push("    { BmJson* _ja_" + ds + " = bm_json_arr_new(); uint64_t _jn_" + ds + " = (" + val_c + ") ? bm_list_len(" + val_c + ") : 0;\n");
+            sb.push("      for (uint64_t _ji_" + ds + " = 0; _ji_" + ds + " < _jn_" + ds + "; _ji_" + ds + "++) {\n");
+            sb.push("          " + ect + " _je_" + ds + " = " + ez + "; bm_list_get(" + val_c + ", _ji_" + ds + ", &_je_" + ds + ");\n");
+            sb.push("          BmJson* _jv_" + ds + " = " + ec_json_elem_expr(st, "_je_" + ds, inner) + "; if (_jv_" + ds + ") bm_json_arr_push(_ja_" + ds + ", _jv_" + ds + ");\n");
+            sb.push("      } bm_json_obj_set_json(" + obj_c + ", " + key_c + ", _ja_" + ds + "); }\n");
+        },
+        BmType::TyUntrusted(inner) => {
+            ec_json_set_field(sb, st, obj_c, key_c, "(" + val_c + ").value", inner, depth + 1);
+        },
+        BmType::TySecret(_) => {
+            sb.push("    bm_json_obj_set_str(" + obj_c + ", " + key_c + ", bm_str_lit(\"[REDACTED]\"));\n");
+        },
+        _ => {
+            sb.push("    bm_json_obj_set_null(" + obj_c + ", " + key_c + ");\n");
+        },
+    }
+}
+
+@intent("Emit C11 statements decoding a BmJson* value into a typed Bitmunk lvalue")
+fn ec_json_decode_val(sb: StrBuf, st: SymTab, jvar: Str, dst: Str, ty: BmType, lbl: Str, depth: Int) {
+    let alias_n = match ty {
+        BmType::TyNamed(n) => match ec_has_alias(st, n) { true => n, false => "" },
+        _ => "",
+    };
+    let pty = ec_peel_alias(st, ty);
+    let ds = Str.from_int(depth);
+    match pty {
+        BmType::TyNamed(n) => {
+            if n == "Int" || n == "i64" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_i64(" + jvar + ", (int64_t*)&(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected integer for " + lbl) + "; return false; }\n");
+            } else if n == "Byte" || n == "u8" {
+                sb.push("    { int64_t _bv_" + ds + " = 0; if (!" + jvar + " || !bm_json_as_i64(" + jvar + ", &_bv_" + ds + ") || _bv_" + ds + " < 0 || _bv_" + ds + " > 255) { if (_err) *_err = " + ec_bm_str("expected byte for " + lbl) + "; return false; } (" + dst + ") = (uint8_t)_bv_" + ds + "; }\n");
+            } else if n == "Float" || n == "f64" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_f64(" + jvar + ", &(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected number for " + lbl) + "; return false; }\n");
+            } else if n == "Bool" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_bool(" + jvar + ", &(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected bool for " + lbl) + "; return false; }\n");
+            } else if n == "Str" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_str(" + jvar + ", &(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected string for " + lbl) + "; return false; }\n");
+            } else if n == "Decimal" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_decimal(" + jvar + ", &(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected decimal for " + lbl) + "; return false; }\n");
+            } else if n == "Uuid" {
+                sb.push("    { BmStr _us_" + ds + " = {0}; if (!" + jvar + " || !bm_json_as_str(" + jvar + ", &_us_" + ds + ") || !bm_uuid_parse(_us_" + ds + ", &(" + dst + "))) { bm_str_release(_us_" + ds + "); if (_err) *_err = " + ec_bm_str("expected UUID string for " + lbl) + "; return false; } bm_str_release(_us_" + ds + "); }\n");
+            } else if n == "Duration" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_i64(" + jvar + ", &((" + dst + ").nanos))) { if (_err) *_err = " + ec_bm_str("expected duration for " + lbl) + "; return false; }\n");
+            } else if n == "Instant" {
+                sb.push("    if (!" + jvar + " || !bm_json_as_i64(" + jvar + ", &((" + dst + ").epoch_nanos))) { if (_err) *_err = " + ec_bm_str("expected instant for " + lbl) + "; return false; }\n");
+            } else if ec_is_struct_name(st, n) || ec_is_enum_name(st, n) {
+                sb.push("    if (!__bm_from_json_" + ec_mangle(n) + "(" + jvar + ", &(" + dst + "), _err)) return false;\n");
+            } else {
+                sb.push("    (void)" + jvar + ";\n");
+            }
+        },
+        BmType::TyScore(lo, hi) => {
+            sb.push("    if (!" + jvar + " || !bm_json_as_i64(" + jvar + ", &(" + dst + "))) { if (_err) *_err = " + ec_bm_str("expected score integer for " + lbl) + "; return false; }\n");
+            sb.push("    if (!" + ec_val_score_name(lo, hi) + "(&(" + dst + "), _err)) return false;\n");
+        },
+        BmType::TyOption(inner) => {
+            sb.push("    if (!" + jvar + " || bm_json_kind(" + jvar + ") == BM_JSON_NULL) { (" + dst + ").is_some = false; } else { (" + dst + ").is_some = true;\n");
+            ec_json_decode_val(sb, st, jvar, "(" + dst + ").value", inner, lbl, depth + 1);
+            sb.push("    }\n");
+        },
+        BmType::TyList(inner) => {
+            let ect = ec_c_type_st(st, inner);
+            let ez = ec_zero_val_st(st, inner);
+            sb.push("    if (!" + jvar + " || bm_json_kind(" + jvar + ") != BM_JSON_ARRAY) { if (_err) *_err = " + ec_bm_str("expected JSON array for " + lbl) + "; return false; }\n");
+            sb.push("    { uint64_t _an_" + ds + " = bm_json_len(" + jvar + "); BmList* _al_" + ds + " = bm_list_new(sizeof(" + ect + "));\n");
+            sb.push("      for (uint64_t _ai_" + ds + " = 0; _ai_" + ds + " < _an_" + ds + "; _ai_" + ds + "++) {\n");
+            sb.push("          const BmJson* _ae_" + ds + " = bm_json_at(" + jvar + ", _ai_" + ds + "); " + ect + " _av_" + ds + " = " + ez + ";\n");
+            ec_json_decode_val(sb, st, "_ae_" + ds, "_av_" + ds, inner, lbl + "[]", depth + 1);
+            sb.push("          bm_list_push(&_al_" + ds + ", &_av_" + ds + ");\n      } (" + dst + ") = _al_" + ds + "; }\n");
+        },
+        BmType::TyUntrusted(inner) => {
+            ec_json_decode_val(sb, st, jvar, "(" + dst + ").value", inner, lbl, depth + 1);
+        },
+        BmType::TySecret(inner) => {
+            ec_json_decode_val(sb, st, jvar, "(" + dst + ").value", inner, lbl, depth + 1);
+        },
+        _ => {
+            sb.push("    (void)" + jvar + ";\n");
+        },
+    }
+    if alias_n != "" {
+        sb.push("    if (!" + ec_val_name(alias_n) + "(&(" + dst + "), _err)) return false;\n");
+    }
+}
+
+@intent("Emit static inline __bm_decode_validated_<Name> helper returning Result<Name, Str>")
+fn ec_json_emit_decode_fn(sb: StrBuf, st: SymTab, name: Str) {
+    let cn = ec_mangle(name);
+    let rty = ec_res_c_name(st, BmType::TyNamed(name), BmType::TyNamed("Str"));
+    sb.push("static inline " + rty + " __bm_decode_validated_" + cn + "(BmStr _raw) {\n");
+    sb.push("    " + rty + " _r = {0}; BmStr _err = {0};\n");
+    sb.push("    BmJson* _j = bm_json_parse(_raw, &_err);\n");
+    sb.push("    if (!_j) { _r.is_ok = false; _r.data.err = _err; return _r; }\n");
+    sb.push("    " + cn + " _val = {0};\n");
+    sb.push("    bool _ok = __bm_from_json_" + cn + "(_j, &_val, &_err);\n");
+    sb.push("    bm_json_free(_j);\n");
+    sb.push("    if (!_ok) { _r.is_ok = false; _r.data.err = _err; return _r; }\n");
+    sb.push("    _r.is_ok = true; _r.data.ok = _val; return _r;\n}\n\n");
+}
+
+@intent("Emit __bm_to_json, __bm_from_json, and optional __bm_decode_validated for one struct")
+fn ec_json_emit_struct(sb: StrBuf, st: SymTab, sd: BmStructDecl, need_dec: Bool) {
+    let cn = ec_mangle(sd.name);
+    sb.push("static BmJson* __bm_to_json_" + cn + "(" + cn + " _v) {\n");
+    sb.push("    (void)_v; BmJson* _obj = bm_json_obj_new();\n");
+    let mut fi = 1;
+    while fi < sd.fields.len() {
+        let f = sd.fields[fi];
+        ec_json_set_field(sb, st, "_obj", ec_bm_str(f.name), "_v." + ec_mangle(f.name), f.ty, 0);
+        fi = fi + 1;
+    }
+    sb.push("    return _obj;\n}\n");
+    sb.push("static bool __bm_from_json_" + cn + "(const BmJson* _j, " + cn + "* _out, BmStr* _err) {\n");
+    sb.push("    if (!_j || bm_json_kind(_j) != BM_JSON_OBJECT) { if (_err) *_err = " + ec_bm_str("expected JSON object for " + sd.name) + "; return false; }\n");
+    sb.push("    memset(_out, 0, sizeof(" + cn + "));\n");
+    fi = 1;
+    while fi < sd.fields.len() {
+        let f = sd.fields[fi];
+        let fnm = ec_mangle(f.name);
+        let fv = "_jf_" + fnm;
+        sb.push("    const BmJson* " + fv + " = bm_json_get_field(_j, " + ec_bm_str(f.name) + ");\n");
+        ec_json_decode_val(sb, st, fv, "_out->" + fnm, f.ty, sd.name + "." + f.name, 0);
+        fi = fi + 1;
+    }
+    sb.push("    return " + ec_val_name(sd.name) + "(_out, _err);\n}\n");
+    if need_dec { ec_json_emit_decode_fn(sb, st, sd.name); }
+}
+
+@intent("Emit __bm_to_json, __bm_from_json, and optional __bm_decode_validated for one enum")
+fn ec_json_emit_enum(sb: StrBuf, st: SymTab, en: BmEnumDecl, need_dec: Bool) {
+    let cn = ec_mangle(en.name);
+    sb.push("static BmJson* __bm_to_json_" + cn + "(" + cn + " _v) {\n");
+    sb.push("    BmJson* _obj = bm_json_obj_new();\n    switch (_v.tag) {\n");
+    let mut vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        let vn = ec_mangle(v.name);
+        sb.push("    case " + cn + "_TAG_" + vn + ":\n");
+        sb.push("        bm_json_obj_set_str(_obj, bm_str_lit(\"tag\"), " + ec_bm_str(v.name) + ");\n");
+        let mut fi = 1;
+        while fi < v.fields.len() {
+            let fty = v.fields[fi];
+            let fkey = match v.fields.len() == 2 { true => "value", false => "f" + Str.from_int(fi - 1) };
+            let fref = "_v.data." + vn + ".f" + Str.from_int(fi - 1);
+            let is_rec = match fty { BmType::TyNamed(n) => n == en.name, _ => false };
+            if is_rec {
+                sb.push("        if (" + fref + ") {\n");
+                ec_json_set_field(sb, st, "_obj", ec_bm_str(fkey), "(*" + fref + ")", fty, 0);
+                sb.push("        }\n");
+            } else {
+                ec_json_set_field(sb, st, "_obj", ec_bm_str(fkey), fref, fty, 0);
+            }
+            fi = fi + 1;
+        }
+        sb.push("        break;\n");
+        vi = vi + 1;
+    }
+    sb.push("    default: break;\n    }\n    return _obj;\n}\n");
+    sb.push("static bool __bm_from_json_" + cn + "(const BmJson* _j, " + cn + "* _out, BmStr* _err) {\n");
+    sb.push("    if (!_j) { if (_err) *_err = " + ec_bm_str("null JSON for enum " + en.name) + "; return false; }\n");
+    sb.push("    memset(_out, 0, sizeof(" + cn + "));\n    BmStr _tag = {0};\n");
+    sb.push("    if (bm_json_kind(_j) == BM_JSON_STRING) { if (!bm_json_as_str(_j, &_tag)) return false; }\n");
+    sb.push("    else if (bm_json_kind(_j) == BM_JSON_OBJECT) {\n");
+    sb.push("        const BmJson* _tj = bm_json_get_field(_j, bm_str_lit(\"tag\"));\n");
+    sb.push("        if (!_tj || !bm_json_as_str(_tj, &_tag)) { if (_err) *_err = " + ec_bm_str("missing tag for enum " + en.name) + "; return false; }\n");
+    sb.push("    } else { if (_err) *_err = " + ec_bm_str("expected string or object for enum " + en.name) + "; return false; }\n");
+    vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        let vn = ec_mangle(v.name);
+        let kw = match vi == 1 { true => "if", false => "else if" };
+        sb.push("    " + kw + " (bm_str_eq(_tag, " + ec_bm_str(v.name) + ")) {\n");
+        sb.push("        _out->tag = " + cn + "_TAG_" + vn + ";\n");
+        let mut fi = 1;
+        while fi < v.fields.len() {
+            let fty = v.fields[fi];
+            let fkey = match v.fields.len() == 2 { true => "value", false => "f" + Str.from_int(fi - 1) };
+            let fsuf = Str.from_int(fi - 1);
+            sb.push("        const BmJson* _jv_" + fsuf + " = bm_json_get_field(_j, " + ec_bm_str(fkey) + ");\n");
+            let is_rec = match fty { BmType::TyNamed(n) => n == en.name, _ => false };
+            if is_rec {
+                sb.push("        " + cn + "* _bx_" + fsuf + " = (" + cn + "*)bm_arc_alloc(sizeof(" + cn + "), __bm_drop_" + cn + ");\n");
+                ec_json_decode_val(sb, st, "_jv_" + fsuf, "(*_bx_" + fsuf + ")", fty, en.name + "::" + v.name, 0);
+                sb.push("        _out->data." + vn + ".f" + fsuf + " = _bx_" + fsuf + ";\n");
+            } else {
+                ec_json_decode_val(sb, st, "_jv_" + fsuf, "_out->data." + vn + ".f" + fsuf, fty, en.name + "::" + v.name, 0);
+            }
+            fi = fi + 1;
+        }
+        sb.push("        bm_str_release(_tag); return " + ec_val_name(en.name) + "(_out, _err);\n    }\n");
+        vi = vi + 1;
+    }
+    sb.push("    bm_str_release(_tag); if (_err) *_err = " + ec_bm_str("unknown variant for enum " + en.name) + "; return false;\n}\n");
+    if need_dec { ec_json_emit_decode_fn(sb, st, en.name); }
+}
+
+@intent("Emit all validators and zero-macro JSON codecs for all modules in C11")
+pub fn ec_emit_validators_and_json_codecs(mods: List<BmModule>, st: SymTab) -> Str {
+    let sb = StrBuf.new();
+    let decodable = ec_val_emit_and_scan(sb, mods, st);
+    sb.push("static inline BmJson* __bm_json_str_val(BmStr _s) {\n");
+    sb.push("    BmStrBuf* _b = bm_strbuf_new(); bm_strbuf_push_cstr(_b, \"\\\"\");\n");
+    sb.push("    for (uint64_t _i = 0; _i < _s.len; _i++) {\n");
+    sb.push("        uint8_t _c = _s.ptr[_i];\n");
+    sb.push("        if (_c == '\"') bm_strbuf_push_cstr(_b, \"\\\\\\\"\"); else if (_c == '\\\\') bm_strbuf_push_cstr(_b, \"\\\\\\\\\");\n");
+    sb.push("        else if (_c == '\\n') bm_strbuf_push_cstr(_b, \"\\\\n\"); else if (_c == '\\r') bm_strbuf_push_cstr(_b, \"\\\\r\");\n");
+    sb.push("        else if (_c == '\\t') bm_strbuf_push_cstr(_b, \"\\\\t\"); else bm_strbuf_push_str(_b, bm_str_slice(_s, _i, _i + 1));\n");
+    sb.push("    }\n    bm_strbuf_push_cstr(_b, \"\\\"\"); BmStr _lit = bm_strbuf_finish(_b); bm_strbuf_free(_b);\n");
+    sb.push("    BmJson* _r = bm_json_parse(_lit, NULL); bm_str_release(_lit); return _r;\n}\n\n");
+    let mut mi = 1;
+    while mi < mods.len() {
+        let m = mods[mi];
+        let mut si = 1;
+        while si < m.structs.len() {
+            let cn = ec_mangle(m.structs[si].name);
+            sb.push("static BmJson* __bm_to_json_" + cn + "(" + cn + " _v);\n");
+            sb.push("static bool __bm_from_json_" + cn + "(const BmJson* _j, " + cn + "* _out, BmStr* _err);\n");
+            si = si + 1;
+        }
+        let mut ei = 1;
+        while ei < m.enums.len() {
+            let cn = ec_mangle(m.enums[ei].name);
+            sb.push("static BmJson* __bm_to_json_" + cn + "(" + cn + " _v);\n");
+            sb.push("static bool __bm_from_json_" + cn + "(const BmJson* _j, " + cn + "* _out, BmStr* _err);\n");
+            ei = ei + 1;
+        }
+        mi = mi + 1;
+    }
+    sb.push("\n");
+    let mut done_s: List<Str> = [""];
+    let mut done_e: List<Str> = [""];
+    mi = 1;
+    while mi < mods.len() {
+        let m = mods[mi];
+        let mut si = 1;
+        while si < m.structs.len() {
+            let sd = m.structs[si];
+            if !ec_str_list_has(done_s, sd.name) {
+                done_s.push(sd.name);
+                ec_json_emit_struct(sb, st, sd, ec_str_list_has(decodable, sd.name));
+            }
+            si = si + 1;
+        }
+        let mut ei = 1;
+        while ei < m.enums.len() {
+            let en = m.enums[ei];
+            if !ec_str_list_has(done_e, en.name) {
+                done_e.push(en.name);
+                ec_json_emit_enum(sb, st, en, ec_str_list_has(decodable, en.name));
+            }
+            ei = ei + 1;
+        }
+        mi = mi + 1;
+    }
+    sb.finish()
+}
+
+test "emit_c_json emits codecs decode_validated and alias validation" {
+    let mut m = ast_empty_module("json_demo", "json_demo.bm");
+    m.aliases.push(BmAliasDecl { name: "Email", target: BmType::TyNamed("Str"), has_where: true, where_expr: BmExpr::EBinary(BmBinOp::Neq, BmExpr::EIdent("self"), BmExpr::ELitStr("")), line: 1 });
+    let mut vs: List<BmVariant> = [ast_seed_variant()];
+    vs.push(BmVariant { name: "Billing", fields: [BmType::TyUnit], desc: "" });
+    vs.push(BmVariant { name: "Support", fields: [BmType::TyUnit], desc: "" });
+    m.enums.push(BmEnumDecl { name: "Queue", variants: vs, desc: "", line: 2 });
+    let mut fs: List<BmField> = [ast_seed_field()];
+    fs.push(BmField { name: "email", ty: BmType::TyNamed("Email"), desc: "" });
+    fs.push(BmField { name: "queue", ty: BmType::TyNamed("Queue"), desc: "" });
+    fs.push(BmField { name: "tags", ty: BmType::TyList(BmType::TyNamed("Str")), desc: "" });
+    fs.push(BmField { name: "note", ty: BmType::TyOption(BmType::TyNamed("Str")), desc: "" });
+    fs.push(BmField { name: "urg", ty: BmType::TyScore(1, 5), desc: "" });
+    m.structs.push(BmStructDecl { name: "Ticket", fields: fs, has_where: false, where_expr: BmExpr::ENone, desc: "", line: 5 });
+    let mut targs: List<BmType> = [BmType::TyUnit];
+    targs.push(BmType::TyNamed("Ticket"));
+    let mut cargs: List<BmExpr> = [BmExpr::ENone];
+    cargs.push(BmExpr::ELitStr("{}"));
+    let mut body: List<BmStmt> = [BmStmt::SBreak];
+    body.push(BmStmt::SExpr(BmExpr::EMethodGen(BmExpr::EIdent("Json"), "decode_validated", targs, cargs), false));
+    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, params: [ast_seed_param()], ret_ty: BmType::TyResult(BmType::TyNamed("Ticket"), BmType::TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
+    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    mods.push(m);
+    let st = ec_build_symtab(mods);
+    let c = ec_emit_validators_and_json_codecs(mods, st);
+    assert(c.contains("__bm_to_json_Ticket(Ticket _v)"), "by-value to_json emitted");
+    assert(c.contains("__bm_decode_validated_Ticket(BmStr _raw)"), "decode_validated emitted");
+    assert(c.contains("__bm_validate_Email(&(_out->email), _err)"), "alias validator invoked in from_json");
+    assert(c.contains("__bm_from_json_Queue("), "nested enum decode emitted");
+    assert(c.contains("BM_JSON_ARRAY"), "list decode emitted");
+}

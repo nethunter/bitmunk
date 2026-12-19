@@ -8,7 +8,7 @@ use std::hash::Hasher;
 use std::io::Write;
 use std::os::raw::{c_char, c_void};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::str::FromStr;
 use std::sync::atomic::{fence, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1576,6 +1576,23 @@ pub unsafe extern "C" fn bm_json_arr_push(arr: *mut BmJson, val: *mut BmJson) {
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn bm_json_obj_keys(json: *const BmJson) -> *mut BmList {
+    let mut list = bm_list_new(std::mem::size_of::<BmStr>());
+    if json.is_null() {
+        return list;
+    }
+    if let serde_json::Value::Object(map) = unsafe { &(*json).0 } {
+        let mut keys: Vec<&String> = map.keys().collect();
+        keys.sort();
+        for k in keys {
+            let s = BmStr::from_rust_str(k);
+            unsafe { bm_list_push(&mut list, (&s as *const BmStr) as *const c_void) };
+        }
+    }
+    list
+}
+
 // ============================================================================
 // Cryptography
 // ============================================================================
@@ -1766,6 +1783,98 @@ pub extern "C" fn bm_fs_exists(path: BmStr) -> bool {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn bm_fs_read_dir(
+    path: BmStr,
+    out_entries: *mut *mut BmList,
+    out_err: *mut BmStr,
+) -> bool {
+    let p = path.to_owned_string();
+    let rd = match std::fs::read_dir(&p) {
+        Ok(rd) => rd,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            return false;
+        }
+    };
+    let mut names = Vec::new();
+    for entry_res in rd {
+        match entry_res {
+            Ok(entry) => {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name != "." && name != ".." {
+                    names.push(name);
+                }
+            }
+            Err(e) => {
+                unsafe { write_err(out_err, &e.to_string()) };
+                return false;
+            }
+        }
+    }
+    names.sort();
+    let mut list = bm_list_new(std::mem::size_of::<BmStr>());
+    for name in names {
+        let s = BmStr::from_rust_str(&name);
+        unsafe { bm_list_push(&mut list, (&s as *const BmStr) as *const c_void) };
+    }
+    if !out_entries.is_null() {
+        unsafe { *out_entries = list };
+    } else {
+        unsafe { bm_list_release(list) };
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn bm_fs_is_dir(path: BmStr) -> bool {
+    Path::new(path.to_owned_string().as_str()).is_dir()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_remove_file(path: BmStr, out_err: *mut BmStr) -> bool {
+    let p = path.to_owned_string();
+    match std::fs::remove_file(&p) {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_fs_mtime_ms(path: BmStr) -> i64 {
+    let p = path.to_owned_string();
+    std::fs::metadata(&p)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_canonicalize(
+    path: BmStr,
+    out_val: *mut BmStr,
+    out_err: *mut BmStr,
+) -> bool {
+    let p = path.to_owned_string();
+    match std::fs::canonicalize(&p) {
+        Ok(canon) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = BmStr::from_rust_str(&canon.to_string_lossy()) };
+            }
+            true
+        }
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn bm_env_get(name: BmStr, out_val: *mut BmStr) -> bool {
     let key = name.to_owned_string();
     match std::env::var(&key) {
@@ -1776,6 +1885,14 @@ pub unsafe extern "C" fn bm_env_get(name: BmStr, out_val: *mut BmStr) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_env_cwd() -> BmStr {
+    match std::env::current_dir() {
+        Ok(p) => BmStr::from_rust_str(&p.to_string_lossy()),
+        Err(_) => BmStr::from_rust_str("."),
     }
 }
 
@@ -1819,6 +1936,42 @@ pub unsafe extern "C" fn bm_proc_run(
             }
             if !out_code.is_null() {
                 unsafe { *out_code = output.status.code().unwrap_or(-1) };
+            }
+            true
+        }
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_proc_exec_inherit(
+    cmd: BmStr,
+    args: *const BmList,
+    out_code: *mut i64,
+    out_err: *mut BmStr,
+) -> bool {
+    let program = cmd.to_owned_string();
+    let mut command = Command::new(&program);
+    if !args.is_null() && unsafe { list_elem_size(args) } == std::mem::size_of::<BmStr>() {
+        let n = unsafe { bm_list_len(args) };
+        for i in 0..n {
+            let mut s = BmStr::empty();
+            if unsafe { bm_list_get(args, i, (&mut s as *mut BmStr) as *mut c_void) } {
+                command.arg(s.to_owned_string());
+            }
+        }
+    }
+    command
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    match command.status() {
+        Ok(status) => {
+            if !out_code.is_null() {
+                unsafe { *out_code = status.code().unwrap_or(-1) as i64 };
             }
             true
         }

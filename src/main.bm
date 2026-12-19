@@ -4,20 +4,37 @@ import token
 import lexer
 import ast
 import parser_core
+import parser_pat
 import parser_expr
 import parser_items
+import manifest_scan
+import manifest
+import acorn_cmd
+import sema_types
+import sema_arch
 import sema
 import emit_c_types
+import emit_c_wrappers
+import emit_c_schema
+import emit_c_json_val
+import emit_c_json
 import emit_c_ctx
+import emit_c_ops
+import emit_c_stdlib_ext
+import emit_c_stdlib
 import emit_c_expr
 import emit_c
+import driver_opts
+import driver_build
 import driver
 
-@intent("Self-hosted Bitmunk compiler entrypoint")
+@intent("Unified self-hosted Bitmunk compiler and Acorn package manager entrypoint")
 pub fn main() -> Int {
     let args: List<Str> = env.args();
     if args.len() <= 1 {
-        return drv_usage();
+        let mut exe = "";
+        if args.len() > 0 { exe = args[0]; };
+        return drv_usage(drv_is_acorn_exe(exe));
     }
     drv_main(args)
 }
@@ -29,7 +46,7 @@ test "main module wires compiler pipeline end to end" {
     mods.push(pr.mod_val);
     let sr = sema_check_modules(mods, 500, 100);
     assert(sr.ok, "sema ok");
-    let c = emit_program_c(mods, sr.uses_ai, false);
+    let c = emit_program_c_full(mods, sr.uses_ai, false, "none", "", [""], false, false);
     assert(c.contains("__bm_fn_sq"), "emitted sq function");
     assert(c.contains("bm_checked_mul_i64"), "emitted checked mul");
 }

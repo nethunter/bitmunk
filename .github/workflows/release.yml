@@ -96,30 +96,31 @@ jobs:
         if: matrix.native_test
         run: |
           cargo test --manifest-path runtime/Cargo.toml --locked
-          cargo test --manifest-path stage0/Cargo.toml --locked
+          cargo test --manifest-path stage0/Cargo.toml
 
-      - name: Build release runtime archives and Stage-0 tools
+      - name: Build release runtime archives
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           cargo build --release --locked \
             --manifest-path runtime/Cargo.toml \
             --target "${{ matrix.target }}"
-          cargo build --release --locked \
-            --manifest-path stage0/Cargo.toml \
-            --target "${{ matrix.target }}"
 
-      - name: Build self-hosted Bitmunk compiler (native fixed-point bootstrap)
+      - name: Build self-hosted Bitmunk compiler & Acorn CLI (native fixed-point bootstrap)
         if: matrix.native_test
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
+          cargo build --release \
+            --manifest-path stage0/Cargo.toml \
+            --target "${{ matrix.target }}"
           mkdir -p lib dist_stage/bin target/bootstrap
           cp "runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" lib/libbitmunk_rt.a
           cp "runtime/target/${{ matrix.target }}/release/libbitmunk_ai.a" lib/libbitmunk_ai.a
-          cp "stage0/target/${{ matrix.target }}/release/acorn" dist_stage/bin/acorn
-          cp "stage0/target/${{ matrix.target }}/release/bitmunk-stage0" dist_stage/bin/bitmunk-stage0
+          STAGE0="stage0/target/${{ matrix.target }}/release/bitmunk-stage0"
 
-          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk-stage0 build "$PWD" \
+          BITMUNK_HOME="$PWD" "$STAGE0" build "$PWD" \
             -o target/bootstrap/bitmunk-stage1
           BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage1 build "$PWD" \
             -o target/bootstrap/bitmunk-stage2 \
@@ -133,8 +134,9 @@ jobs:
           test "$AI_SYMS" = "0"
           BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 test "$PWD"
           cp target/bootstrap/bitmunk-stage2 dist_stage/bin/bitmunk
+          ln -sf bitmunk dist_stage/bin/acorn
 
-      - name: Build self-hosted Bitmunk compiler (cross-compile fixed-point C11)
+      - name: Build self-hosted Bitmunk compiler & Acorn CLI (cross-compile fixed-point C11)
         if: "!matrix.native_test && runner.os == 'macOS'"
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -142,14 +144,13 @@ jobs:
           set -euo pipefail
           make
           mkdir -p dist_stage/bin
-          cp "stage0/target/${{ matrix.target }}/release/acorn" dist_stage/bin/acorn
-          cp "stage0/target/${{ matrix.target }}/release/bitmunk-stage0" dist_stage/bin/bitmunk-stage0
           clang -std=c11 -O2 -arch x86_64 -mmacosx-version-min=11.0 \
-            -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable -Wno-parentheses-equality \
+            -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable -Wno-parentheses-equality \
             -I include target/bootstrap/stage2.c \
             "runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" \
             -lpthread -ldl -lm \
             -o dist_stage/bin/bitmunk
+          ln -sf bitmunk dist_stage/bin/acorn
 
       - name: Package release tarball
         run: |
@@ -173,14 +174,12 @@ jobs:
 
           unset BITMUNK_HOME
           "${BUNDLE}/bin/bitmunk" --version | grep -q "self-hosted"
-          "${BUNDLE}/bin/acorn" --version
-          "${BUNDLE}/bin/bitmunk-stage0" --version
+          "${BUNDLE}/bin/acorn" --version | grep -q "acorn.*self-hosted"
 
           # Test via symlinked binaries (e.g. ~/.local/bin/bitmunk -> ~/.bitmunk/bin/bitmunk)
           mkdir -p "${SMOKE_DIR}/usrbin"
           ln -s "${BUNDLE}/bin/bitmunk" "${SMOKE_DIR}/usrbin/bitmunk"
           ln -s "${BUNDLE}/bin/acorn" "${SMOKE_DIR}/usrbin/acorn"
-          ln -s "${BUNDLE}/bin/bitmunk-stage0" "${SMOKE_DIR}/usrbin/bitmunk-stage0"
 
           cat > "${SMOKE_DIR}/self_smoke.bm" <<'EOF'
           module smoke uses { io }
@@ -214,11 +213,12 @@ jobs:
             "${SMOKE_DIR}/usrbin/acorn" test "${SMOKE_DIR}/ai_triage_engine" --json
           )
 
-      - name: Verify cross-compiled Mach-O binaries
+      - name: Verify cross-compiled Mach-O binary
         if: "!matrix.native_test && runner.os == 'macOS'"
         run: |
-          file dist_stage/bin/bitmunk dist_stage/bin/acorn dist_stage/bin/bitmunk-stage0
-          lipo -info dist_stage/bin/bitmunk dist_stage/bin/acorn dist_stage/bin/bitmunk-stage0
+          file dist_stage/bin/bitmunk
+          lipo -info dist_stage/bin/bitmunk
+          test -L dist_stage/bin/acorn
 
       - name: Upload release archive artifact
         uses: actions/upload-artifact@v4
@@ -270,7 +270,7 @@ jobs:
           curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh
           \`\`\`
 
-          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (self-hosted), \`bin/acorn\`, \`bin/bitmunk-stage0\`, \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
+          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (unified self-hosted Bitmunk compiler), \`bin/acorn\` (self-hosted multi-call Acorn CLI symlink), \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

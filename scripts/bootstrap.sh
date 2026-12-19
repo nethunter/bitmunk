@@ -11,12 +11,11 @@ cargo build --release --manifest-path "$REPO_ROOT/runtime/Cargo.toml"
 cp "$REPO_ROOT/runtime/target/release/libbitmunk_rt.a" "$REPO_ROOT/lib/libbitmunk_rt.a"
 cp "$REPO_ROOT/runtime/target/release/libbitmunk_ai.a" "$REPO_ROOT/lib/libbitmunk_ai.a"
 
-echo "==> [2/3] Building Stage-0 seed compiler & Acorn CLI (stage0/)"
+echo "==> [2/3] Building frozen minimal Stage-0 bootstrap seed (stage0/)"
 cargo build --release --manifest-path "$REPO_ROOT/stage0/Cargo.toml"
 cp "$REPO_ROOT/stage0/target/release/bitmunk-stage0" "$REPO_ROOT/bin/bitmunk-stage0"
-cp "$REPO_ROOT/stage0/target/release/acorn" "$REPO_ROOT/bin/acorn"
 
-echo "==> [3/3] Bootstrapping self-hosted Bitmunk compiler (Stage 0 -> 1 -> 2 == 3)"
+echo "==> [3/3] Bootstrapping self-hosted Bitmunk compiler & Acorn CLI (Stage 0 -> 1 -> 2 == 3)"
 BITMUNK_HOME="$REPO_ROOT" "$REPO_ROOT/bin/bitmunk-stage0" build "$REPO_ROOT" \
     -o "$BOOTSTRAP_DIR/bitmunk-stage1"
 
@@ -42,11 +41,12 @@ echo "==> Running self-hosted inline tests (Stage 2)"
 BITMUNK_HOME="$REPO_ROOT" "$BOOTSTRAP_DIR/bitmunk-stage2" test "$REPO_ROOT"
 
 cp "$BOOTSTRAP_DIR/bitmunk-stage2" "$REPO_ROOT/bin/bitmunk"
+ln -sf bitmunk "$REPO_ROOT/bin/acorn"
 
 echo ""
 echo "Bootstrap complete:"
 echo "  bin/bitmunk         (default self-hosted Bitmunk compiler)"
-echo "  bin/acorn           (Acorn package manager)"
-echo "  bin/bitmunk-stage0  (initial Stage-0 bootstrap compiler)"
+echo "  bin/acorn           (self-hosted multi-call Acorn CLI -> bitmunk)"
+echo "  bin/bitmunk-stage0  (frozen minimal Stage-0 bootstrap seed)"
 echo "  lib/libbitmunk_rt.a (core native runtime)"
 echo "  lib/libbitmunk_ai.a (optional AI operator runtime)"

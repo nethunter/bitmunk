@@ -50,14 +50,12 @@ Running `acorn lock` computes a sorted SHA-256 Merkle hash over every `.bm` file
 
 ```json
 {
-  "dependencies": {
-    "bm_web_kit": {
-      "path": "../bm_web_kit",
-      "sha256_merkle": "1a03808e0042d9debbd47b84c60cf7eeff315d470530c0ab4847fef502c75eb4",
-      "allowed_uses": [
-        "crypto"
-      ]
-    }
+  "bm_web_kit": {
+    "path": "../bm_web_kit",
+    "sha256_merkle": "1a03808e0042d9debbd47b84c60cf7eeff315d470530c0ab4847fef502c75eb4",
+    "allowed_uses": [
+      "crypto"
+    ]
   }
 }
 ```

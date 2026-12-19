@@ -1,0 +1,471 @@
+module bitmunk::manifest uses { fs, crypto, env }
+
+import manifest_scan
+
+@desc("Architectural complexity budgets parsed from acorn.bm")
+pub struct AcornArch {
+    pub max_file_lines: Int,
+    pub max_fn_lines: Int,
+    pub max_file_ast_nodes: Int,
+    pub max_clone_stmts: Int,
+}
+
+@desc("Declared package dependency in acorn.bm")
+pub struct AcornDep {
+    pub name: Str,
+    pub path: Str,
+    pub git: Str,
+    pub allow_uses: List<Str>,
+}
+
+@desc("Parsed Acorn package manifest from acorn.bm or acorn.json")
+pub struct AcornManifest {
+    pub name: Str,
+    pub version: Str,
+    pub ai_profile: Str,
+    pub arch: AcornArch,
+    pub deps: List<AcornDep>,
+    pub found: Bool,
+}
+
+@desc("Single pinned dependency entry in acorn.lock.json")
+pub struct AcornLockEntry {
+    pub name: Str,
+    pub source: Str,
+    pub merkle_sha256: Str,
+    pub allow_uses: List<Str>,
+}
+
+@desc("Cursor paired with a parsed AcornDep")
+struct ManDepRes { cur: ManCur, dep: AcornDep }
+
+@desc("Cursor paired with a parsed AcornArch")
+struct ManArchRes { cur: ManCur, arch: AcornArch }
+
+@intent("Return default architectural budgets matching stage0 defaults")
+pub fn manifest_default_arch() -> AcornArch {
+    AcornArch { max_file_lines: 500, max_fn_lines: 100, max_file_ast_nodes: 3500, max_clone_stmts: 8 }
+}
+
+@intent("Create a sentinel empty AcornDep for 1-indexed typed lists")
+pub fn manifest_seed_dep() -> AcornDep {
+    let empty: List<Str> = [""];
+    AcornDep { name: "", path: "", git: "", allow_uses: empty }
+}
+
+@intent("Create a sentinel empty AcornLockEntry for 1-indexed typed lists")
+pub fn manifest_seed_lock() -> AcornLockEntry {
+    let empty: List<Str> = [""];
+    AcornLockEntry { name: "", source: "", merkle_sha256: "", allow_uses: empty }
+}
+
+@intent("Create a default AcornManifest when acorn.bm is absent")
+pub fn manifest_default(name: Str) -> AcornManifest {
+    let deps: List<AcornDep> = [manifest_seed_dep()];
+    AcornManifest {
+        name: name, version: "0.1.0", ai_profile: "none",
+        arch: manifest_default_arch(), deps: deps, found: false,
+    }
+}
+
+@intent("Return a 1-indexed AcornDep list sorted deterministically by dependency name")
+pub fn man_sort_deps(deps: List<AcornDep>) -> List<AcornDep> {
+    let mut out: List<AcornDep> = [manifest_seed_dep()];
+    let mut picked: List<Str> = [""];
+    let n = deps.len();
+    let mut step = 1;
+    while step < n {
+        let mut found = false;
+        let mut best_idx = 0;
+        let mut i = 1;
+        while i < n {
+            let d = deps[i];
+            if d.name != "" && !man_str_list_has(picked, d.name) {
+                if !found || man_str_lt(d.name, deps[best_idx].name) {
+                    best_idx = i;
+                    found = true;
+                };
+            }
+            i = i + 1;
+        }
+        if !found { break; };
+        picked.push(deps[best_idx].name);
+        out.push(deps[best_idx]);
+        step = step + 1;
+    }
+    out
+}
+
+@intent("Sanitize a directory path basename into a valid package identifier")
+pub fn man_infer_pkg_name(dir_in: Str) -> Str {
+    let mut dir = dir_in.trim();
+    if dir == "" || dir == "." { dir = env.cwd(); };
+    while dir.len() > 1 && dir.ends_with("/") { dir = dir.slice(0, dir.len() - 1); }
+    let mut last_slash = 0 - 1;
+    let mut i = 0;
+    while i < dir.len() {
+        if dir.slice(i, i + 1) == "/" { last_slash = i; };
+        i = i + 1;
+    }
+    let raw = match last_slash >= 0 { true => dir.slice(last_slash + 1, dir.len()), false => dir };
+    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    let sb = StrBuf.new();
+    let mut j = 0;
+    while j < raw.len() {
+        let ch = raw.slice(j, j + 1);
+        if allowed.contains(ch) { sb.push(ch); } else { sb.push("_"); };
+        j = j + 1;
+    }
+    let clean = sb.finish();
+    if clean == "" { return "app"; };
+    clean
+}
+
+@intent("Parse an Arch { ... } or JSON arch object")
+fn mc_parse_arch(c_in: ManCur) -> ManArchRes {
+    let mut c = mc_enter_brace(c_in);
+    let mut arch = manifest_default_arch();
+    while c.pos < c.len {
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "}" { return ManArchRes { cur: mc_bump(c), arch: arch }; };
+        let kr = mc_read_key(c);
+        c = mc_skip_ws(kr.cur);
+        if mc_peek(c) == ":" { c = mc_bump(c); };
+        if kr.val == "max_file_lines" { let ir = mc_read_int(c); c = ir.cur; arch.max_file_lines = ir.val; }
+        else if kr.val == "max_fn_lines" { let ir = mc_read_int(c); c = ir.cur; arch.max_fn_lines = ir.val; }
+        else if kr.val == "max_file_ast_nodes" { let ir = mc_read_int(c); c = ir.cur; arch.max_file_ast_nodes = ir.val; }
+        else if kr.val == "max_clone_stmts" { let ir = mc_read_int(c); c = ir.cur; arch.max_clone_stmts = ir.val; }
+        else { c = mc_skip_val(c); };
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "," { c = mc_bump(c); };
+    }
+    ManArchRes { cur: c, arch: arch }
+}
+
+@intent("Parse a Dep { ... } or JSON dependency object")
+fn mc_parse_dep(c_in: ManCur) -> ManDepRes {
+    let mut c = mc_enter_brace(c_in);
+    let mut dep = manifest_seed_dep();
+    while c.pos < c.len {
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "}" { return ManDepRes { cur: mc_bump(c), dep: dep }; };
+        let kr = mc_read_key(c);
+        c = mc_skip_ws(kr.cur);
+        if mc_peek(c) == ":" { c = mc_bump(c); };
+        c = mc_skip_ws(c);
+        if kr.val == "name" { let sr = mc_read_str(c); c = sr.cur; dep.name = sr.val; }
+        else if kr.val == "path" {
+            if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; dep.path = sr.val; } else { c = mc_skip_val(c); };
+        } else if kr.val == "git" {
+            if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; dep.git = sr.val; } else { c = mc_skip_val(c); };
+        } else if kr.val == "allow_uses" || kr.val == "allowed_uses" {
+            let lr = mc_read_str_list(c); c = lr.cur; dep.allow_uses = man_sort_dedup_strs(lr.items);
+        } else { c = mc_skip_val(c); };
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "," { c = mc_bump(c); };
+    }
+    ManDepRes { cur: c, dep: dep }
+}
+
+@intent("Parse acorn.bm or acorn.json text into an AcornManifest")
+pub fn manifest_parse_text(raw: Str, fallback_name: Str, found: Bool) -> AcornManifest {
+    let mut m = manifest_default(fallback_name);
+    m.found = found;
+    let mut c = mc_enter_brace(mc_new(raw));
+    while c.pos < c.len {
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "}" { break; };
+        let kr = mc_read_key(c);
+        c = mc_skip_ws(kr.cur);
+        if mc_peek(c) == ":" { c = mc_bump(c); };
+        c = mc_skip_ws(c);
+        if kr.val == "name" { let sr = mc_read_str(c); c = sr.cur; if sr.val != "" { m.name = sr.val; }; }
+        else if kr.val == "version" { let sr = mc_read_str(c); c = sr.cur; if sr.val != "" { m.version = sr.val; }; }
+        else if kr.val == "ai_profile" {
+            if mc_peek(c) == "\"" { let sr = mc_read_str(c); c = sr.cur; m.ai_profile = sr.val; } else { c = mc_skip_val(c); };
+        } else if kr.val == "arch" {
+            let ar = mc_parse_arch(c); c = ar.cur; m.arch = ar.arch;
+        } else if kr.val == "deps" {
+            if mc_peek(c) == "[" {
+                c = mc_bump(c);
+                while c.pos < c.len {
+                    c = mc_skip_ws(c);
+                    if mc_peek(c) == "]" { c = mc_bump(c); break; };
+                    let dr = mc_parse_dep(c);
+                    c = mc_skip_ws(dr.cur);
+                    if dr.dep.name != "" { m.deps.push(dr.dep); };
+                    if mc_peek(c) == "," { c = mc_bump(c); };
+                }
+            } else { c = mc_skip_val(c); };
+        } else { c = mc_skip_val(c); };
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "," { c = mc_bump(c); };
+    }
+    m
+}
+
+@intent("Load acorn.bm or acorn.json from proj_dir, or return defaults if absent")
+pub fn manifest_load(proj_dir: Str) -> AcornManifest {
+    let pkg = man_infer_pkg_name(proj_dir);
+    let bm_path = proj_dir + "/acorn.bm";
+    if fs.exists(bm_path) {
+        let mut raw = "";
+        match fs.read_to_str(bm_path) { Ok(s) => { raw = s; }, Err(_) => { raw = ""; }, };
+        if raw != "" { return manifest_parse_text(raw, pkg, true); };
+    }
+    let js_path = proj_dir + "/acorn.json";
+    if fs.exists(js_path) {
+        let mut raw = "";
+        match fs.read_to_str(js_path) { Ok(s) => { raw = s; }, Err(_) => { raw = ""; }, };
+        if raw != "" { return manifest_parse_text(raw, pkg, true); };
+    }
+    manifest_default(pkg)
+}
+
+@intent("Format an AcornManifest as canonical acorn.bm Package syntax")
+pub fn manifest_format_bm(m: AcornManifest) -> Str {
+    let sb = StrBuf.new();
+    let prof = match m.ai_profile == "" { true => "none", false => m.ai_profile };
+    sb.push("Package {\n    name: \"" + man_escape_str(m.name) + "\",\n");
+    sb.push("    version: \"" + man_escape_str(m.version) + "\",\n");
+    sb.push("    ai_profile: \"" + man_escape_str(prof) + "\",\n    arch: Arch {\n");
+    sb.push("        max_file_lines: " + Str.from_int(m.arch.max_file_lines) + ",\n");
+    if m.arch.max_file_ast_nodes != 3500 {
+        sb.push("        max_file_ast_nodes: " + Str.from_int(m.arch.max_file_ast_nodes) + ",\n");
+    }
+    sb.push("        max_fn_lines: " + Str.from_int(m.arch.max_fn_lines));
+    if m.arch.max_clone_stmts != 8 {
+        sb.push(",\n        max_clone_stmts: " + Str.from_int(m.arch.max_clone_stmts) + "\n");
+    } else {
+        sb.push("\n");
+    };
+    sb.push("    },\n");
+    if m.deps.len() <= 1 {
+        sb.push("    deps: []\n");
+    } else {
+        sb.push("    deps: [\n");
+        let mut i = 1;
+        while i < m.deps.len() {
+            let d = m.deps[i];
+            sb.push("        Dep {\n            name: \"" + man_escape_str(d.name) + "\"");
+            if d.path != "" { sb.push(",\n            path: \"" + man_escape_str(d.path) + "\""); };
+            if d.git != "" { sb.push(",\n            git: \"" + man_escape_str(d.git) + "\""); };
+            let caps = man_sort_dedup_strs(d.allow_uses);
+            sb.push(",\n            allow_uses: [");
+            let mut ci = 1;
+            while ci < caps.len() {
+                if ci > 1 { sb.push(", "); };
+                sb.push("\"" + man_escape_str(caps[ci]) + "\"");
+                ci = ci + 1;
+            }
+            sb.push("]\n        }");
+            if i + 1 < m.deps.len() { sb.push(",\n"); } else { sb.push("\n"); };
+            i = i + 1;
+        }
+        sb.push("    ]\n");
+    };
+    sb.push("}\n");
+    sb.finish()
+}
+
+@intent("Check whether proj_dir is a library package (src/lib.bm without src/main.bm)")
+pub fn manifest_is_lib(proj_dir: Str) -> Bool {
+    !fs.exists(proj_dir + "/src/main.bm") && fs.exists(proj_dir + "/src/lib.bm")
+}
+
+@intent("Resolve a dependency path relative to proj_dir")
+pub fn manifest_resolve_dep_dir(proj_dir: Str, dep_path: Str) -> Str {
+    if dep_path.starts_with("/") { return dep_path; };
+    let mut base = proj_dir;
+    while base.len() > 1 && base.ends_with("/") { base = base.slice(0, base.len() - 1); }
+    base + "/" + dep_path
+}
+
+@intent("Recursively collect relative file paths under root skipping .git, target, .bitmunk")
+fn man_collect_rel_files(root: Str, rel_prefix: Str, acc_in: List<Str>) -> List<Str> {
+    let mut acc = acc_in;
+    let cur = match rel_prefix == "" { true => root, false => root + "/" + rel_prefix };
+    match fs.read_dir(cur) {
+        Ok(entries) => {
+            let mut i = 0;
+            while i < entries.len() {
+                let name = entries[i];
+                if name != ".git" && name != "target" && name != ".bitmunk" {
+                    let rel = match rel_prefix == "" { true => name, false => rel_prefix + "/" + name };
+                    let full = root + "/" + rel;
+                    if fs.is_dir(full) {
+                        acc = man_collect_rel_files(root, rel, acc);
+                    } else {
+                        acc.push(rel);
+                    };
+                }
+                i = i + 1;
+            }
+        },
+        Err(_) => { acc = acc; },
+    };
+    acc
+}
+
+@intent("Compute deterministic SHA-256 Merkle hash over all files in dir")
+pub fn manifest_dir_merkle_sha256(dir: Str) -> Str {
+    let raw_files: List<Str> = [""];
+    let sorted = man_sort_dedup_strs(man_collect_rel_files(dir, "", raw_files));
+    let sb = StrBuf.new();
+    let mut i = 1;
+    while i < sorted.len() {
+        let rel = sorted[i];
+        let full = dir + "/" + rel;
+        let mut content = "";
+        match fs.read_to_str(full) { Ok(s) => { content = s; }, Err(_) => { content = ""; }, };
+        let digest = crypto.sha256_hex(content);
+        sb.push(rel + ":" + digest + "\n");
+        i = i + 1;
+    }
+    crypto.sha256_hex(sb.finish())
+}
+
+@intent("Build sorted 1-indexed AcornLockEntry list for all dependencies in manifest")
+pub fn manifest_build_lock(proj_dir: Str, m: AcornManifest) -> List<AcornLockEntry> {
+    let mut out: List<AcornLockEntry> = [manifest_seed_lock()];
+    let deps = man_sort_deps(m.deps);
+    let mut i = 1;
+    while i < deps.len() {
+        let d = deps[i];
+        let caps = man_sort_dedup_strs(d.allow_uses);
+        let mut sha = "";
+        let mut src = d.path;
+        if d.path != "" {
+            let resolved = manifest_resolve_dep_dir(proj_dir, d.path);
+            if fs.is_dir(resolved) {
+                sha = manifest_dir_merkle_sha256(resolved);
+            } else {
+                sha = crypto.sha256_hex("missing");
+            };
+        } else {
+            src = d.git;
+            sha = crypto.sha256_hex(d.git);
+        };
+        out.push(AcornLockEntry { name: d.name, source: src, merkle_sha256: sha, allow_uses: caps });
+        i = i + 1;
+    }
+    out
+}
+
+@intent("Format 1-indexed AcornLockEntry list as deterministic acorn.lock.json")
+pub fn manifest_format_lock_json(entries: List<AcornLockEntry>) -> Str {
+    if entries.len() <= 1 { return "{}\n"; };
+    let sb = StrBuf.new();
+    sb.push("{\n");
+    let mut i = 1;
+    while i < entries.len() {
+        let e = entries[i];
+        sb.push("  \"" + man_escape_str(e.name) + "\": {\n");
+        if e.source != "" { sb.push("    \"path\": \"" + man_escape_str(e.source) + "\",\n"); };
+        sb.push("    \"sha256_merkle\": \"" + man_escape_str(e.merkle_sha256) + "\",\n");
+        let caps = man_sort_dedup_strs(e.allow_uses);
+        if caps.len() <= 1 {
+            sb.push("    \"allowed_uses\": []\n");
+        } else {
+            sb.push("    \"allowed_uses\": [\n");
+            let mut ci = 1;
+            while ci < caps.len() {
+                sb.push("      \"" + man_escape_str(caps[ci]) + "\"");
+                if ci + 1 < caps.len() { sb.push(",\n"); } else { sb.push("\n"); };
+                ci = ci + 1;
+            }
+            sb.push("    ]\n");
+        };
+        sb.push("  }");
+        if i + 1 < entries.len() { sb.push(",\n"); } else { sb.push("\n"); };
+        i = i + 1;
+    }
+    sb.push("}\n");
+    sb.finish()
+}
+
+@intent("Parse acorn.lock.json into a 1-indexed AcornLockEntry list (supports flat and legacy formats)")
+pub fn manifest_parse_lock_json(raw: Str) -> List<AcornLockEntry> {
+    let mut out: List<AcornLockEntry> = [manifest_seed_lock()];
+    let mut c = mc_enter_brace(mc_new(raw));
+    while c.pos < c.len {
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "}" { break; };
+        let kr = mc_read_key(c);
+        c = mc_skip_ws(kr.cur);
+        if mc_peek(c) == ":" { c = mc_bump(c); };
+        c = mc_skip_ws(c);
+        if kr.val == "dependencies" && mc_peek(c) == "{" {
+            let sub = mc_skip_ws(mc_bump(c));
+            if mc_peek(sub) == "}" { c = mc_bump(sub); } else { c = sub; };
+        } else if mc_peek(c) == "{" {
+            c = mc_bump(c);
+            let mut src = "";
+            let mut sha = "";
+            let mut caps: List<Str> = [""];
+            while c.pos < c.len {
+                c = mc_skip_ws(c);
+                if mc_peek(c) == "}" { c = mc_bump(c); break; };
+                let fk = mc_read_key(c);
+                c = mc_skip_ws(fk.cur);
+                if mc_peek(c) == ":" { c = mc_bump(c); };
+                c = mc_skip_ws(c);
+                if (fk.val == "path" || fk.val == "source") && mc_peek(c) == "\"" {
+                    let sr = mc_read_str(c); c = sr.cur; src = sr.val;
+                } else if (fk.val == "sha256_merkle" || fk.val == "merkle_sha256") && mc_peek(c) == "\"" {
+                    let sr = mc_read_str(c); c = sr.cur; sha = sr.val;
+                } else if fk.val == "allowed_uses" || fk.val == "allow_uses" {
+                    let lr = mc_read_str_list(c); c = lr.cur; caps = man_sort_dedup_strs(lr.items);
+                } else { c = mc_skip_val(c); };
+                c = mc_skip_ws(c);
+                if mc_peek(c) == "," { c = mc_bump(c); };
+            }
+            if kr.val != "" { out.push(AcornLockEntry { name: kr.val, source: src, merkle_sha256: sha, allow_uses: caps }); };
+        } else { c = mc_skip_val(c); };
+        c = mc_skip_ws(c);
+        if mc_peek(c) == "," { c = mc_bump(c); };
+    }
+    out
+}
+
+test "manifest parses and formats acorn.bm and acorn.lock.json deterministically" {
+    let bm = "Package { name: \"demo\", version: \"0.2.0\", ai_profile: \"cascade\", arch: Arch { max_file_lines: 400, max_fn_lines: 80, max_file_ast_nodes: 2000, max_clone_stmts: 6 }, deps: [ Dep { name: \"kit\", path: \"../kit\", allow_uses: [\"net\", \"crypto\", \"crypto\"] } ] }";
+    let m = manifest_parse_text(bm, "fallback", true);
+    assert(m.found, "manifest found");
+    assert_eq(m.name, "demo");
+    assert_eq(m.arch.max_file_lines, 400);
+    assert_eq(m.arch.max_clone_stmts, 6);
+    assert_eq(m.deps.len(), 2);
+    assert_eq(man_join_strs(m.deps[1].allow_uses, ","), "crypto,net");
+    let rt = manifest_format_bm(m);
+    assert(rt.contains("name: \"demo\""), "formatted name");
+    let m2 = manifest_parse_text(rt, "x", true);
+    assert_eq(m2.deps[1].path, "../kit");
+    let leg = manifest_parse_lock_json("{\"dependencies\": {}}");
+    assert_eq(leg.len(), 1);
+    let lock_txt = "{\n  \"kit\": {\n    \"path\": \"../kit\",\n    \"sha256_merkle\": \"abcd\",\n    \"allowed_uses\": [\"crypto\"]\n  }\n}\n";
+    let entries = manifest_parse_lock_json(lock_txt);
+    assert_eq(entries.len(), 2);
+    assert_eq(entries[1].merkle_sha256, "abcd");
+    assert(manifest_format_lock_json(entries).contains("\"sha256_merkle\": \"abcd\""), "formatted lockfile");
+    assert_eq(manifest_resolve_dep_dir("/a/b/", "../c"), "/a/b/../c");
+    assert_eq(man_infer_pkg_name("/tmp/my_pkg/"), "my_pkg");
+}
+
+test "manifest computes deterministic directory Merkle hash and lockfile" {
+    let base = "/tmp/bm_manifest_unit_test";
+    let dep_dir = base + "/dep_a";
+    let _ = fs.mkdir_all(dep_dir + "/src");
+    let _ = fs.write_str(dep_dir + "/src/lib.bm", "module dep_a uses {}\npub fn ok() -> Int { 1 }\n");
+    assert(manifest_is_lib(dep_dir), "dep_a detected as lib");
+    let h1 = manifest_dir_merkle_sha256(dep_dir);
+    let h2 = manifest_dir_merkle_sha256(dep_dir);
+    assert_eq(h1.len(), 64);
+    assert_eq(h1, h2);
+    let _ = fs.write_str(base + "/acorn.bm", "Package { name: \"app\", version: \"0.1.0\", ai_profile: \"none\", arch: Arch { max_file_lines: 500, max_fn_lines: 100 }, deps: [ Dep { name: \"dep_a\", path: \"dep_a\", allow_uses: [] } ] }\n");
+    let loaded = manifest_load(base);
+    assert(loaded.found, "loaded acorn.bm");
+    let lock = manifest_build_lock(base, loaded);
+    assert_eq(lock.len(), 2);
+    assert_eq(lock[1].merkle_sha256, h1);
+}

@@ -1,0 +1,236 @@
+module bitmunk::parser_pat uses {}
+
+import token
+import ast
+import lexer
+import parser_core
+
+@desc("Parser paired with a parsed match pattern")
+pub struct PPatRes {
+    pub p: Parser,
+    pub pat: BmPat,
+}
+
+@desc("Raw segment produced by splitting a TaggedStr token payload")
+pub struct RawTaggedSeg {
+    pub is_expr: Bool,
+    pub text: Str,
+}
+
+@desc("Result of splitting a TaggedStr lexeme into tag and raw literal/expr segments")
+pub struct TaggedSplitRes {
+    pub ok: Bool,
+    pub tag: Str,
+    pub segs: List<RawTaggedSeg>,
+    pub err: Str,
+}
+
+@intent("Create a sentinel empty RawTaggedSeg for 1-indexed list initialization")
+pub fn p_seed_raw_seg() -> RawTaggedSeg {
+    RawTaggedSeg { is_expr: false, text: "" }
+}
+
+@intent("Parse a single match pattern")
+pub fn p_parse_pattern(p_in: Parser) -> PPatRes {
+    let t = p_peek(p_in);
+    let empty_binds: List<Str> = [""];
+    if t.kind == TokKind::Ident && t.lexeme == "_" {
+        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "wild", name: "_", var_name: "", binds: empty_binds } };
+    }
+    if t.kind == TokKind::StrLit {
+        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "str", name: t.lexeme, var_name: "", binds: empty_binds } };
+    }
+    if t.kind == TokKind::IntLit {
+        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "int", name: Str.from_int(t.int_val), var_name: "", binds: empty_binds } };
+    }
+    if t.kind == TokKind::Minus && p_peek_at(p_in, 1).kind == TokKind::IntLit {
+        let nv = 0 - p_peek_at(p_in, 1).int_val;
+        return PPatRes { p: p_bump(p_bump(p_in)), pat: BmPat { kind: "int", name: Str.from_int(nv), var_name: "", binds: empty_binds } };
+    }
+    if t.kind == TokKind::KwTrue || t.kind == TokKind::KwFalse {
+        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "bool", name: t.lexeme, var_name: "", binds: empty_binds } };
+    }
+    if t.kind == TokKind::CharLit {
+        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "char", name: t.lexeme, var_name: "", binds: empty_binds } };
+    }
+    let nr = p_expect_name(p_in, "pattern");
+    let mut p = nr.p;
+    let mut vname = "";
+    let mut kind = "ident";
+    if p_at(p, TokKind::ColonColon) {
+        p = p_bump(p);
+        let vr = p_expect_name(p, "variant name");
+        p = vr.p;
+        vname = vr.val;
+        kind = "variant";
+    } else if nr.val == "Ok" || nr.val == "Err" || nr.val == "Some" || nr.val == "None" {
+        kind = "builtin_var";
+        vname = nr.val;
+    }
+    let mut binds: List<Str> = [""];
+    if p_at(p, TokKind::LParen) {
+        p = p_bump(p);
+        while p.ok && !p_at(p, TokKind::RParen) && !p_at(p, TokKind::Eof) {
+            let br = p_expect_name(p, "pattern binding");
+            p = br.p;
+            binds.push(br.val);
+            if p_at(p, TokKind::Comma) {
+                p = p_bump(p);
+            } else {
+                break;
+            }
+        }
+        p = p_expect(p, TokKind::RParen, "`)`");
+    }
+    PPatRes { p: p, pat: BmPat { kind: kind, name: nr.val, var_name: vname, binds: binds } }
+}
+
+@intent("Map a token kind to its binary operator precedence (0 if not binary op)")
+pub fn p_bin_prec(k: TokKind) -> Int {
+    match k {
+        TokKind::OrOr => 1,
+        TokKind::AndAnd => 2,
+        TokKind::EqEq => 3, TokKind::BangEq => 3,
+        TokKind::Lt => 4, TokKind::LtEq => 4, TokKind::Gt => 4, TokKind::GtEq => 4,
+        TokKind::Plus => 5, TokKind::Minus => 5,
+        TokKind::Star => 6, TokKind::Slash => 6, TokKind::Percent => 6,
+        _ => 0,
+    }
+}
+
+@intent("Map a binary operator token kind to BmBinOp")
+pub fn p_bin_op(k: TokKind) -> BmBinOp {
+    match k {
+        TokKind::OrOr => BmBinOp::Or, TokKind::AndAnd => BmBinOp::And,
+        TokKind::EqEq => BmBinOp::Eq, TokKind::BangEq => BmBinOp::Neq,
+        TokKind::Lt => BmBinOp::Lt, TokKind::LtEq => BmBinOp::LtEq,
+        TokKind::Gt => BmBinOp::Gt, TokKind::GtEq => BmBinOp::GtEq,
+        TokKind::Plus => BmBinOp::Add, TokKind::Minus => BmBinOp::Sub,
+        TokKind::Star => BmBinOp::Mul, TokKind::Slash => BmBinOp::Div,
+        _ => BmBinOp::Mod,
+    }
+}
+
+@intent("Decode a single escape character inside a tagged string literal segment")
+fn p_decode_tagged_esc(esc: Str) -> Str {
+    match esc {
+        "n" => "\n", "r" => "\r", "t" => "\t",
+        "\\" => "\\", "\"" => "\"", "'" => "'",
+        "{" => "{", "}" => "}",
+        _ => esc,
+    }
+}
+
+@intent("Find the closing } of an interpolation expression inside raw tagged string body, or -1")
+fn p_scan_interp_end(raw: Str, start: Int) -> Int {
+    let n = raw.len();
+    let mut i = start;
+    let mut depth = 1;
+    let mut in_str = false;
+    let mut in_chr = false;
+    let mut esc = false;
+    while i < n {
+        let ch = raw.slice(i, i + 1);
+        if in_str {
+            if esc { esc = false; }
+            else if ch == "\\" { esc = true; }
+            else if ch == "\"" { in_str = false; };
+        } else if in_chr {
+            if esc { esc = false; }
+            else if ch == "\\" { esc = true; }
+            else if ch == "'" { in_chr = false; };
+        } else if ch == "\"" {
+            in_str = true;
+        } else if ch == "'" {
+            in_chr = true;
+        } else if ch == "{" {
+            depth = depth + 1;
+        } else if ch == "}" {
+            depth = depth - 1;
+            if depth == 0 { return i; };
+        };
+        i = i + 1;
+    }
+    0 - 1
+}
+
+@intent("Split a TaggedStr token lexeme `tag:raw_body` into literal and raw expression segments")
+pub fn p_split_tagged_str(lexeme: Str) -> TaggedSplitRes {
+    let n = lexeme.len();
+    let mut sep = 0;
+    while sep < n && lexeme.slice(sep, sep + 1) != ":" {
+        sep = sep + 1;
+    }
+    let tag = lexeme.slice(0, sep);
+    let mut body = "";
+    if sep + 1 <= n { body = lexeme.slice(sep + 1, n); };
+    let mut segs: List<RawTaggedSeg> = [p_seed_raw_seg()];
+    let mut sb = StrBuf.new();
+    let mut lit_nonempty = false;
+    let blen = body.len();
+    let mut i = 0;
+    while i < blen {
+        let ch = body.slice(i, i + 1);
+        if ch == "\\" && i + 1 < blen {
+            sb.push(p_decode_tagged_esc(body.slice(i + 1, i + 2)));
+            lit_nonempty = true;
+            i = i + 2;
+        } else if ch == "{" && i + 1 < blen && body.slice(i + 1, i + 2) == "{" {
+            sb.push("{");
+            lit_nonempty = true;
+            i = i + 2;
+        } else if ch == "}" && i + 1 < blen && body.slice(i + 1, i + 2) == "}" {
+            sb.push("}");
+            lit_nonempty = true;
+            i = i + 2;
+        } else if ch == "{" {
+            if lit_nonempty {
+                segs.push(RawTaggedSeg { is_expr: false, text: sb.finish() });
+                sb = StrBuf.new();
+                lit_nonempty = false;
+            }
+            let close = p_scan_interp_end(body, i + 1);
+            if close < 0 {
+                return TaggedSplitRes { ok: false, tag: tag, segs: segs, err: "unterminated interpolation in tagged string" };
+            }
+            let expr_src = body.slice(i + 1, close);
+            segs.push(RawTaggedSeg { is_expr: true, text: expr_src });
+            i = close + 1;
+        } else {
+            sb.push(ch);
+            lit_nonempty = true;
+            i = i + 1;
+        }
+    }
+    if lit_nonempty || segs.len() == 1 {
+        segs.push(RawTaggedSeg { is_expr: false, text: sb.finish() });
+    }
+    TaggedSplitRes { ok: true, tag: tag, segs: segs, err: "" }
+}
+
+test "parser_pat parses patterns operators and splits tagged strings" {
+    let r1 = p_parse_pattern(p_new(lex_source("Queue::Billing").tokens));
+    assert(r1.p.ok && r1.pat.kind == "variant", "variant pattern");
+    assert_eq(r1.pat.name, "Queue");
+    assert_eq(r1.pat.var_name, "Billing");
+    let r2 = p_parse_pattern(p_new(lex_source("Ok(val)").tokens));
+    assert(r2.p.ok && r2.pat.kind == "builtin_var", "builtin Ok pattern");
+    assert_eq(r2.pat.binds[1], "val");
+    let r3 = p_parse_pattern(p_new(lex_source("_").tokens));
+    assert_eq(r3.pat.kind, "wild");
+    let r4 = p_parse_pattern(p_new(lex_source("-5").tokens));
+    assert_eq(r4.pat.name, "-5");
+    assert(p_bin_prec(TokKind::Star) > p_bin_prec(TokKind::Plus), "precedence order");
+    assert_eq(ast_binop_sym(p_bin_op(TokKind::AndAnd)), "&&");
+    let sp = p_split_tagged_str("sql:SELECT * FROM t WHERE id = {order_id} AND x = \"a\"");
+    assert(sp.ok, "tagged string splits");
+    assert_eq(sp.tag, "sql");
+    assert(sp.segs.len() == 4, "sentinel plus 3 segments");
+    assert(!sp.segs[1].is_expr && sp.segs[2].is_expr && !sp.segs[3].is_expr, "lit-expr-lit");
+    assert_eq(sp.segs[2].text, "order_id");
+    let nested = p_split_tagged_str("html:<p>\\n{f(\"a}b\")}</p>");
+    assert(nested.ok && nested.segs[2].is_expr, "nested quote brace handled");
+    assert_eq(nested.segs[2].text, "f(\"a}b\")");
+    let bad = p_split_tagged_str("sql:SELECT {unclosed");
+    assert(!bad.ok, "unterminated interpolation rejected");
+}

@@ -2,12 +2,21 @@ module bitmunk::parser_expr uses {}
 
 import token
 import ast
+import lexer
 import parser_core
+import parser_pat
 
 @desc("Parser paired with a list of expressions")
 struct PExprListRes {
     p: Parser,
     exprs: List<BmExpr>,
+}
+
+@desc("Parser paired with an optional expression")
+struct POptExprRes {
+    p: Parser,
+    has_val: Bool,
+    expr: BmExpr,
 }
 
 @desc("Parser paired with a single statement")
@@ -16,40 +25,29 @@ struct PStmtRes {
     stmt: BmStmt,
 }
 
-@intent("Parse a comma-separated expression argument list bounded by )")
-fn p_parse_arg_list(p_in: Parser) -> PExprListRes {
-    let mut p = p_expect(p_in, TokKind::LParen, "`(`");
-    let mut args: List<BmExpr> = [BmExpr::ENone];
-    while p.ok && !p_at(p, TokKind::RParen) && !p_at(p, TokKind::Eof) {
+@intent("Parse a comma-separated expression sequence bounded by end_tok")
+fn p_parse_expr_seq(p_in: Parser, end_tok: TokKind, end_lbl: Str) -> PExprListRes {
+    let mut p = p_in;
+    let mut exprs: List<BmExpr> = [BmExpr::ENone];
+    while p.ok && !p_at(p, end_tok) && !p_at(p, TokKind::Eof) {
         let er = p_parse_expr(p);
         p = er.p;
-        args.push(er.expr);
-        if p_at(p, TokKind::Comma) {
-            p = p_bump(p);
-        } else {
-            break;
-        }
+        exprs.push(er.expr);
+        if p_at(p, TokKind::Comma) { p = p_bump(p); } else { break; };
     }
-    p = p_expect(p, TokKind::RParen, "`)`");
-    PExprListRes { p: p, exprs: args }
+    p = p_expect(p, end_tok, end_lbl);
+    PExprListRes { p: p, exprs: exprs }
+}
+
+@intent("Parse a comma-separated expression argument list bounded by )")
+fn p_parse_arg_list(p_in: Parser) -> PExprListRes {
+    p_parse_expr_seq(p_expect(p_in, TokKind::LParen, "`(`"), TokKind::RParen, "`)`")
 }
 
 @intent("Parse a list literal [e1, e2, ...]")
 fn p_parse_list_lit(p_in: Parser) -> PExprRes {
-    let mut p = p_bump(p_in);
-    let mut elems: List<BmExpr> = [BmExpr::ENone];
-    while p.ok && !p_at(p, TokKind::RBracket) && !p_at(p, TokKind::Eof) {
-        let er = p_parse_expr(p);
-        p = er.p;
-        elems.push(er.expr);
-        if p_at(p, TokKind::Comma) {
-            p = p_bump(p);
-        } else {
-            break;
-        }
-    }
-    p = p_expect(p, TokKind::RBracket, "`]`");
-    PExprRes { p: p, expr: BmExpr::EList(elems) }
+    let r = p_parse_expr_seq(p_bump(p_in), TokKind::RBracket, "`]`");
+    PExprRes { p: r.p, expr: BmExpr::EList(r.exprs) }
 }
 
 @intent("Parse a struct literal Name { field: val, ... }")
@@ -62,71 +60,10 @@ fn p_parse_struct_lit(p_in: Parser, name: Str) -> PExprRes {
         let vr = p_parse_expr(p);
         p = vr.p;
         fields.push(BmFieldInit { name: fr.val, value: vr.expr });
-        if p_at(p, TokKind::Comma) {
-            p = p_bump(p);
-        } else {
-            break;
-        }
+        if p_at(p, TokKind::Comma) { p = p_bump(p); } else { break; };
     }
     p = p_expect(p, TokKind::RBrace, "`}`");
     PExprRes { p: p, expr: BmExpr::EStructLit(name, fields) }
-}
-
-@desc("Parser paired with a parsed match pattern")
-struct PPatRes {
-    p: Parser,
-    pat: BmPat,
-}
-
-@intent("Parse a single match pattern")
-fn p_parse_pattern(p_in: Parser) -> PPatRes {
-    let t = p_peek(p_in);
-    let empty_binds: List<Str> = [""];
-    if t.kind == TokKind::Ident && t.lexeme == "_" {
-        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "wild", name: "_", var_name: "", binds: empty_binds } };
-    }
-    if t.kind == TokKind::StrLit {
-        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "str", name: t.lexeme, var_name: "", binds: empty_binds } };
-    }
-    if t.kind == TokKind::IntLit {
-        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "int", name: Str.from_int(t.int_val), var_name: "", binds: empty_binds } };
-    }
-    if t.kind == TokKind::KwTrue || t.kind == TokKind::KwFalse {
-        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "bool", name: t.lexeme, var_name: "", binds: empty_binds } };
-    }
-    if t.kind == TokKind::CharLit {
-        return PPatRes { p: p_bump(p_in), pat: BmPat { kind: "char", name: t.lexeme, var_name: "", binds: empty_binds } };
-    }
-    let nr = p_expect_name(p_in, "pattern");
-    let mut p = nr.p;
-    let mut vname = "";
-    let mut kind = "ident";
-    if p_at(p, TokKind::ColonColon) {
-        p = p_bump(p);
-        let vr = p_expect_name(p, "variant name");
-        p = vr.p;
-        vname = vr.val;
-        kind = "variant";
-    } else if nr.val == "Ok" || nr.val == "Err" || nr.val == "Some" || nr.val == "None" {
-        kind = "builtin_var";
-        vname = nr.val;
-    }
-    let mut binds: List<Str> = [""];
-    if p_at(p, TokKind::LParen) {
-        p = p_bump(p);
-        while p.ok && !p_at(p, TokKind::RParen) && !p_at(p, TokKind::Eof) {
-            let br = p_expect_name(p, "pattern binding");
-            p = br.p;
-            binds.push(br.val);
-            if p_at(p, TokKind::Comma) {
-                p = p_bump(p);
-            } else {
-                break;
-            }
-        }
-        p = p_expect(p, TokKind::RParen, "`)`");
-    }
-    PPatRes { p: p, pat: BmPat { kind: kind, name: nr.val, var_name: vname, binds: binds } }
 }
 
 @intent("Parse a match expression with pattern arms")
@@ -141,9 +78,7 @@ fn p_parse_match(p_in: Parser) -> PExprRes {
         let br = p_parse_expr(p);
         p = br.p;
         arms.push(BmMatchArm { pat: pr.pat, body: br.expr });
-        if p_at(p, TokKind::Comma) {
-            p = p_bump(p);
-        }
+        if p_at(p, TokKind::Comma) { p = p_bump(p); };
     }
     p = p_expect(p, TokKind::RBrace, "`}`");
     PExprRes { p: p, expr: BmExpr::EMatch(scr.expr, arms) }
@@ -176,84 +111,184 @@ fn p_parse_if(p_in: Parser) -> PExprRes {
 
 @intent("Parse decide<T>(ctx, q) or answer<T>(ctx, p)")
 fn p_parse_ai_expr(p_in: Parser, is_decide: Bool) -> PExprRes {
-    let mut p = p_bump(p_in);
-    p = p_expect(p, TokKind::Lt, "`<`");
+    let mut p = p_expect(p_bump(p_in), TokKind::Lt, "`<`");
     let tr = p_parse_type(p);
     p = p_expect(tr.p, TokKind::Gt, "`>`");
     p = p_expect(p, TokKind::LParen, "`(`");
     let c_res = p_parse_expr(p);
     p = p_expect(c_res.p, TokKind::Comma, "`,`");
     let q_res = p_parse_expr(p);
-    p = p_expect(q_res.p, TokKind::RParen, "`)`");
-    if is_decide {
-        return PExprRes { p: p, expr: BmExpr::EDecide(tr.ty, c_res.expr, q_res.expr) };
-    }
+    p = p_expect(p_eat(q_res.p, TokKind::Comma), TokKind::RParen, "`)`");
+    if is_decide { return PExprRes { p: p, expr: BmExpr::EDecide(tr.ty, c_res.expr, q_res.expr) }; };
     PExprRes { p: p, expr: BmExpr::EAnswer(tr.ty, c_res.expr, q_res.expr) }
 }
 
-@intent("Parse a primary expression literal, path, struct literal, group, block, or control expr")
-fn p_parse_primary(p_in: Parser, allow_struct: Bool) -> PExprRes {
-    if !p_in.ok {
-        return PExprRes { p: p_in, expr: BmExpr::ENone };
+@intent("Parse a TaggedStr token into ETaggedStr with lexed and parsed interpolation expressions")
+fn p_parse_tagged_str(p_in: Parser, lexeme: Str) -> PExprRes {
+    let sp = p_split_tagged_str(lexeme);
+    if !sp.ok { return PExprRes { p: p_fail(p_in, sp.err), expr: BmExpr::ENone }; };
+    let mut parts: List<BmTaggedPart> = [ast_seed_tagged_part()];
+    let mut i = 1;
+    while i < sp.segs.len() {
+        let seg = sp.segs[i];
+        if !seg.is_expr {
+            parts.push(BmTaggedPart { is_expr: false, text: seg.text, expr: BmExpr::ENone });
+        } else {
+            let lr = lex_source(seg.text);
+            if !lr.ok { return PExprRes { p: p_fail(p_in, lr.err_msg), expr: BmExpr::ENone }; };
+            let er = p_parse_expr(p_new(lr.tokens));
+            if !er.p.ok { return PExprRes { p: p_fail(p_in, er.p.err_msg), expr: BmExpr::ENone }; };
+            parts.push(BmTaggedPart { is_expr: true, text: "", expr: er.expr });
+        };
+        i = i + 1;
     }
-    let t = p_peek(p_in);
-    if t.kind == TokKind::IntLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitInt(t.int_val) };
-    }
-    if t.kind == TokKind::FloatLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitFloat(t.lexeme) };
-    }
-    if t.kind == TokKind::DecLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitDec(t.lexeme) };
-    }
-    if t.kind == TokKind::DurLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitDur(t.int_val) };
-    }
-    if t.kind == TokKind::StrLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitStr(t.lexeme) };
-    }
-    if t.kind == TokKind::CharLit {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitChar(t.lexeme) };
-    }
-    if t.kind == TokKind::KwTrue {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitBool(true) };
-    }
-    if t.kind == TokKind::KwFalse {
-        return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitBool(false) };
-    }
-    if t.kind == TokKind::LParen {
-        let mut p = p_bump(p_in);
-        if p_at(p, TokKind::RParen) {
-            return PExprRes { p: p_bump(p), expr: BmExpr::ENone };
+    PExprRes { p: p_bump(p_in), expr: BmExpr::ETaggedStr(sp.tag, parts) }
+}
+
+@intent("Parse a closure expression fn(p: T, ...) -> R { ... }")
+fn p_parse_closure(p_in: Parser) -> PExprRes {
+    let mut p = p_expect(p_bump(p_in), TokKind::LParen, "`(`");
+    let mut params: List<BmParam> = [ast_seed_param()];
+    while p.ok && !p_at(p, TokKind::RParen) && !p_at(p, TokKind::Eof) {
+        let nr = p_expect_name(p, "closure param");
+        p = nr.p;
+        let mut pty = BmType::TyNamed("Unknown");
+        if p_at(p, TokKind::Colon) {
+            let tr = p_parse_type(p_bump(p));
+            p = tr.p;
+            pty = tr.ty;
         }
-        let inner = p_parse_expr(p);
-        p = p_expect(inner.p, TokKind::RParen, "`)`");
-        return PExprRes { p: p, expr: inner.expr };
+        params.push(BmParam { name: nr.val, ty: pty });
+        if p_at(p, TokKind::Comma) { p = p_bump(p); } else { break; };
     }
-    if t.kind == TokKind::LBracket {
-        return p_parse_list_lit(p_in);
+    p = p_expect(p, TokKind::RParen, "`)`");
+    let mut has_ret = false;
+    let mut ret_ty = BmType::TyUnit;
+    if p_at(p, TokKind::Arrow) {
+        has_ret = true;
+        let rr = p_parse_type(p_bump(p));
+        p = rr.p;
+        ret_ty = rr.ty;
     }
-    if t.kind == TokKind::LBrace {
-        let br = p_parse_block(p_in);
-        return PExprRes { p: br.p, expr: BmExpr::EBlock(br.stmts) };
+    let br = p_parse_block(p);
+    PExprRes { p: br.p, expr: BmExpr::EClosure(params, has_ret, ret_ty, BmExpr::EBlock(br.stmts)) }
+}
+
+@intent("Parse optional trailing timeout(expr) clause for par or race")
+fn p_parse_opt_timeout(p_in: Parser) -> POptExprRes {
+    if !p_at(p_in, TokKind::KwTimeout) {
+        return POptExprRes { p: p_in, has_val: false, expr: BmExpr::ENone };
     }
-    if t.kind == TokKind::KwIf {
-        return p_parse_if(p_in);
+    let p = p_expect(p_bump(p_in), TokKind::LParen, "`(`");
+    let er = p_parse_expr(p);
+    let p2 = p_expect(er.p, TokKind::RParen, "`)`");
+    POptExprRes { p: p2, has_val: true, expr: er.expr }
+}
+
+@intent("Parse a par { field: expr, ... } timeout(dur) expression")
+fn p_parse_par(p_in: Parser) -> PExprRes {
+    let mut p = p_expect(p_bump(p_in), TokKind::LBrace, "`{`");
+    let mut fields: List<BmParField> = [ast_seed_par_field()];
+    while p.ok && !p_at(p, TokKind::RBrace) && !p_at(p, TokKind::Eof) {
+        let nr = p_expect_name(p, "par field name");
+        p = p_expect(nr.p, TokKind::Colon, "`:`");
+        let er = p_parse_expr(p);
+        p = er.p;
+        fields.push(BmParField { name: nr.val, expr: er.expr });
+        if p_at(p, TokKind::Comma) { p = p_bump(p); } else { break; };
     }
-    if t.kind == TokKind::KwMatch {
-        return p_parse_match(p_in);
+    p = p_expect(p, TokKind::RBrace, "`}`");
+    let to = p_parse_opt_timeout(p);
+    PExprRes { p: to.p, expr: BmExpr::EPar(fields, to.has_val, to.expr) }
+}
+
+@intent("Parse par_map(list, limit: n, timeout: d, mapper) expression")
+fn p_parse_par_map(p_in: Parser) -> PExprRes {
+    let mut p = p_expect(p_bump(p_in), TokKind::LParen, "`(`");
+    let lr = p_parse_expr(p);
+    p = lr.p;
+    let mut has_lim = false;
+    let mut lim = BmExpr::ENone;
+    let mut has_to = false;
+    let mut to = BmExpr::ENone;
+    let mut has_mp = false;
+    let mut mp = BmExpr::ENone;
+    while p.ok && p_at(p, TokKind::Comma) {
+        p = p_bump(p);
+        if p_at(p, TokKind::RParen) { break; };
+        if p_at(p, TokKind::KwLimit) {
+            p = p_expect(p_bump(p), TokKind::Colon, "`:`");
+            let e = p_parse_expr(p); p = e.p; has_lim = true; lim = e.expr;
+        } else if p_at(p, TokKind::KwTimeout) {
+            p = p_expect(p_bump(p), TokKind::Colon, "`:`");
+            let e = p_parse_expr(p); p = e.p; has_to = true; to = e.expr;
+        } else {
+            let e = p_parse_expr(p); p = e.p; has_mp = true; mp = e.expr;
+        };
     }
-    if t.kind == TokKind::KwDecide {
-        return p_parse_ai_expr(p_in, true);
+    p = p_expect(p, TokKind::RParen, "`)`");
+    if !has_mp { p = p_fail(p, "par_map requires a mapper argument"); };
+    PExprRes { p: p, expr: BmExpr::EParMap(lr.expr, has_lim, lim, has_to, to, mp) }
+}
+
+@intent("Parse a race { expr, ... } timeout(dur) expression")
+fn p_parse_race(p_in: Parser) -> PExprRes {
+    let r = p_parse_expr_seq(p_expect(p_bump(p_in), TokKind::LBrace, "`{`"), TokKind::RBrace, "`}`");
+    let to = p_parse_opt_timeout(r.p);
+    PExprRes { p: to.p, expr: BmExpr::ERace(r.exprs, to.has_val, to.expr) }
+}
+
+@intent("Parse parenthesized group, unit (), or tuple (a, b, ...) expression")
+fn p_parse_paren_expr(p_in: Parser) -> PExprRes {
+    let mut p = p_bump(p_in);
+    if p_at(p, TokKind::RParen) { return PExprRes { p: p_bump(p), expr: BmExpr::ENone }; };
+    let first = p_parse_expr(p);
+    p = first.p;
+    if !p_at(p, TokKind::Comma) {
+        p = p_expect(p, TokKind::RParen, "`)`");
+        return PExprRes { p: p, expr: first.expr };
     }
-    if t.kind == TokKind::KwAnswer {
-        return p_parse_ai_expr(p_in, false);
+    let mut elems: List<BmExpr> = [BmExpr::ENone];
+    elems.push(first.expr);
+    while p.ok && p_at(p, TokKind::Comma) {
+        p = p_bump(p);
+        if p_at(p, TokKind::RParen) { break; };
+        let nxt = p_parse_expr(p);
+        p = nxt.p;
+        elems.push(nxt.expr);
     }
+    p = p_expect(p, TokKind::RParen, "`)`");
+    PExprRes { p: p, expr: BmExpr::ETuple(elems) }
+}
+
+@intent("Parse a primary expression literal, path, struct literal, tuple, closure, AI, or concurrency expr")
+fn p_parse_primary(p_in: Parser, allow_struct: Bool) -> PExprRes {
+    if !p_in.ok { return PExprRes { p: p_in, expr: BmExpr::ENone }; };
+    let t = p_peek(p_in);
+    if t.kind == TokKind::IntLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitInt(t.int_val) }; };
+    if t.kind == TokKind::FloatLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitFloat(t.lexeme) }; };
+    if t.kind == TokKind::DecLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitDec(t.lexeme) }; };
+    if t.kind == TokKind::DurLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitDur(t.int_val) }; };
+    if t.kind == TokKind::StrLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitStr(t.lexeme) }; };
+    if t.kind == TokKind::CharLit { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitChar(t.lexeme) }; };
+    if t.kind == TokKind::KwTrue { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitBool(true) }; };
+    if t.kind == TokKind::KwFalse { return PExprRes { p: p_bump(p_in), expr: BmExpr::ELitBool(false) }; };
+    if t.kind == TokKind::TaggedStr { return p_parse_tagged_str(p_in, t.lexeme); };
+    if t.kind == TokKind::LParen { return p_parse_paren_expr(p_in); };
+    if t.kind == TokKind::LBracket { return p_parse_list_lit(p_in); };
+    if t.kind == TokKind::LBrace { let br = p_parse_block(p_in); return PExprRes { p: br.p, expr: BmExpr::EBlock(br.stmts) }; };
+    if t.kind == TokKind::KwIf { return p_parse_if(p_in); };
+    if t.kind == TokKind::KwMatch { return p_parse_match(p_in); };
+    if t.kind == TokKind::KwFn { return p_parse_closure(p_in); };
+    if t.kind == TokKind::KwDecide { return p_parse_ai_expr(p_in, true); };
+    if t.kind == TokKind::KwAnswer { return p_parse_ai_expr(p_in, false); };
+    if t.kind == TokKind::KwPar { return p_parse_par(p_in); };
+    if t.kind == TokKind::KwParMap { return p_parse_par_map(p_in); };
+    if t.kind == TokKind::KwRace { return p_parse_race(p_in); };
     if t.kind == TokKind::Ident || t.kind == TokKind::KwSelf {
         let mut p = p_bump(p_in);
         if p_at(p, TokKind::ColonColon) {
-            p = p_bump(p);
-            let vr = p_expect_name(p, "path segment");
+            let vr = p_expect_name(p_bump(p), "path segment");
             p = vr.p;
             if p_at(p, TokKind::LParen) {
                 let ar = p_parse_arg_list(p);
@@ -269,7 +304,7 @@ fn p_parse_primary(p_in: Parser, allow_struct: Bool) -> PExprRes {
     PExprRes { p: p_fail(p_in, "unexpected token in expression: " + tok_kind_name(t.kind)), expr: BmExpr::ENone }
 }
 
-@intent("Parse postfix calls, method calls, field access, indexing, and ? try")
+@intent("Parse postfix calls, generic calls/methods, field access, indexing, and ? try")
 fn p_parse_postfix(p_in: Parser, allow_struct: Bool) -> PExprRes {
     let first = p_parse_primary(p_in, allow_struct);
     let mut p = first.p;
@@ -279,13 +314,14 @@ fn p_parse_postfix(p_in: Parser, allow_struct: Bool) -> PExprRes {
             p = p_bump(p);
             expr = BmExpr::ETry(expr);
         } else if p_at(p, TokKind::Dot) {
-            p = p_bump(p);
-            let mr = p_expect_name(p, "field or method");
+            let mr = p_expect_name(p_bump(p), "field or method");
             p = mr.p;
             if p_looks_like_call_targs(p) {
-                p = p_skip_type_params(p);
-            }
-            if p_at(p, TokKind::LParen) {
+                let tr = p_parse_type_args(p);
+                let ar = p_parse_arg_list(tr.p);
+                p = ar.p;
+                expr = BmExpr::EMethodGen(expr, mr.val, tr.types, ar.exprs);
+            } else if p_at(p, TokKind::LParen) {
                 let ar = p_parse_arg_list(p);
                 p = ar.p;
                 expr = BmExpr::EMethod(expr, mr.val, ar.exprs);
@@ -293,22 +329,22 @@ fn p_parse_postfix(p_in: Parser, allow_struct: Bool) -> PExprRes {
                 expr = BmExpr::EField(expr, mr.val);
             };
         } else if p_at(p, TokKind::LBracket) {
-            p = p_bump(p);
-            let ir = p_parse_expr(p);
+            let ir = p_parse_expr(p_bump(p));
             p = p_expect(ir.p, TokKind::RBracket, "`]`");
             expr = BmExpr::EIndex(expr, ir.expr);
-        } else if p_at(p, TokKind::LParen) || p_looks_like_call_targs(p) {
-            if p_looks_like_call_targs(p) {
-                p = p_skip_type_params(p);
-            }
+        } else if p_at(p, TokKind::LParen) {
             let ar = p_parse_arg_list(p);
             p = ar.p;
-            let callee_name = match expr {
-                BmExpr::EIdent(n) => n,
-                BmExpr::EPath(a, b) => a + "::" + b,
-                _ => "_call",
-            };
-            expr = BmExpr::ECall(callee_name, ar.exprs);
+            let cn = match expr { BmExpr::EIdent(n) => n, BmExpr::EPath(a, b) => a + "::" + b, _ => "_call" };
+            expr = BmExpr::ECall(cn, ar.exprs);
+        } else if p_looks_like_call_targs(p) {
+            let ok_id = match expr { BmExpr::EIdent(_) => true, BmExpr::EPath(_, _) => true, _ => false };
+            if !ok_id { break; };
+            let tr = p_parse_type_args(p);
+            let ar = p_parse_arg_list(tr.p);
+            p = ar.p;
+            let cn = match expr { BmExpr::EIdent(n) => n, BmExpr::EPath(a, b) => a + "::" + b, _ => "_call" };
+            expr = BmExpr::ECallGen(cn, tr.types, ar.exprs);
         } else {
             break;
         };
@@ -329,32 +365,6 @@ fn p_parse_unary(p_in: Parser, allow_struct: Bool) -> PExprRes {
     p_parse_postfix(p_in, allow_struct)
 }
 
-@intent("Map a token kind to its binary operator precedence (0 if not binary op)")
-fn p_bin_prec(k: TokKind) -> Int {
-    match k {
-        TokKind::OrOr => 1,
-        TokKind::AndAnd => 2,
-        TokKind::EqEq => 3, TokKind::BangEq => 3,
-        TokKind::Lt => 4, TokKind::LtEq => 4, TokKind::Gt => 4, TokKind::GtEq => 4,
-        TokKind::Plus => 5, TokKind::Minus => 5,
-        TokKind::Star => 6, TokKind::Slash => 6, TokKind::Percent => 6,
-        _ => 0,
-    }
-}
-
-@intent("Map a binary operator token kind to BmBinOp")
-fn p_bin_op(k: TokKind) -> BmBinOp {
-    match k {
-        TokKind::OrOr => BmBinOp::Or, TokKind::AndAnd => BmBinOp::And,
-        TokKind::EqEq => BmBinOp::Eq, TokKind::BangEq => BmBinOp::Neq,
-        TokKind::Lt => BmBinOp::Lt, TokKind::LtEq => BmBinOp::LtEq,
-        TokKind::Gt => BmBinOp::Gt, TokKind::GtEq => BmBinOp::GtEq,
-        TokKind::Plus => BmBinOp::Add, TokKind::Minus => BmBinOp::Sub,
-        TokKind::Star => BmBinOp::Mul, TokKind::Slash => BmBinOp::Div,
-        _ => BmBinOp::Mod,
-    }
-}
-
 @intent("Parse binary expressions with precedence climbing")
 fn p_parse_bin_prec(p_in: Parser, min_prec: Int, allow_struct: Bool) -> PExprRes {
     let left_res = p_parse_unary(p_in, allow_struct);
@@ -363,11 +373,8 @@ fn p_parse_bin_prec(p_in: Parser, min_prec: Int, allow_struct: Bool) -> PExprRes
     while p.ok {
         let k = p_peek(p).kind;
         let prec = p_bin_prec(k);
-        if prec < min_prec {
-            break;
-        }
-        p = p_bump(p);
-        let right_res = p_parse_bin_prec(p, prec + 1, allow_struct);
+        if prec < min_prec { break; };
+        let right_res = p_parse_bin_prec(p_bump(p), prec + 1, allow_struct);
         p = right_res.p;
         lhs = BmExpr::EBinary(p_bin_op(k), lhs, right_res.expr);
     }
@@ -389,35 +396,26 @@ fn p_parse_stmt(p_in: Parser) -> PStmtRes {
     let k = p_peek(p_in).kind;
     if k == TokKind::KwLet {
         let mut p = p_bump(p_in);
-        let mut is_mut = false;
-        if p_at(p, TokKind::KwMut) {
-            is_mut = true;
-            p = p_bump(p);
-        }
+        let is_mut = p_at(p, TokKind::KwMut);
+        p = p_eat(p, TokKind::KwMut);
         let nr = p_expect_name(p, "variable name");
         p = nr.p;
         let mut has_ty = false;
         let mut ty = BmType::TyUnit;
         if p_at(p, TokKind::Colon) {
             has_ty = true;
-            let tr = p_parse_type(p_bump(p));
-            p = tr.p;
-            ty = tr.ty;
+            let tr = p_parse_type(p_bump(p)); p = tr.p; ty = tr.ty;
         }
-        p = p_expect(p, TokKind::Eq, "`=`");
-        let vr = p_parse_expr(p);
-        p = p_eat(vr.p, TokKind::Semi);
-        return PStmtRes { p: p, stmt: BmStmt::SLet(is_mut, nr.val, has_ty, ty, vr.expr) };
+        let vr = p_parse_expr(p_expect(p, TokKind::Eq, "`=`"));
+        return PStmtRes { p: p_eat(vr.p, TokKind::Semi), stmt: BmStmt::SLet(is_mut, nr.val, has_ty, ty, vr.expr) };
     }
     if k == TokKind::KwReturn {
-        let mut p = p_bump(p_in);
+        let p = p_bump(p_in);
         if p_at(p, TokKind::Semi) || p_at(p, TokKind::RBrace) {
-            p = p_eat(p, TokKind::Semi);
-            return PStmtRes { p: p, stmt: BmStmt::SReturn(false, BmExpr::ENone) };
+            return PStmtRes { p: p_eat(p, TokKind::Semi), stmt: BmStmt::SReturn(false, BmExpr::ENone) };
         }
         let vr = p_parse_expr(p);
-        p = p_eat(vr.p, TokKind::Semi);
-        return PStmtRes { p: p, stmt: BmStmt::SReturn(true, vr.expr) };
+        return PStmtRes { p: p_eat(vr.p, TokKind::Semi), stmt: BmStmt::SReturn(true, vr.expr) };
     }
     if k == TokKind::KwWhile {
         let cr = p_parse_expr_no_struct(p_bump(p_in));
@@ -425,33 +423,21 @@ fn p_parse_stmt(p_in: Parser) -> PStmtRes {
         return PStmtRes { p: br.p, stmt: BmStmt::SWhile(cr.expr, br.stmts) };
     }
     if k == TokKind::KwFor {
-        let mut p = p_bump(p_in);
-        let nr = p_expect_name(p, "loop variable");
-        p = p_expect(nr.p, TokKind::KwIn, "`in`");
-        let ir = p_parse_expr_no_struct(p);
+        let nr = p_expect_name(p_bump(p_in), "loop variable");
+        let ir = p_parse_expr_no_struct(p_expect(nr.p, TokKind::KwIn, "`in`"));
         let br = p_parse_block(ir.p);
         return PStmtRes { p: br.p, stmt: BmStmt::SFor(nr.val, ir.expr, br.stmts) };
     }
-    if k == TokKind::KwBreak {
-        return PStmtRes { p: p_eat(p_bump(p_in), TokKind::Semi), stmt: BmStmt::SBreak };
-    }
-    if k == TokKind::KwContinue {
-        return PStmtRes { p: p_eat(p_bump(p_in), TokKind::Semi), stmt: BmStmt::SContinue };
-    }
-    if k == TokKind::KwDefer {
-        let br = p_parse_block(p_bump(p_in));
-        return PStmtRes { p: br.p, stmt: BmStmt::SDefer(br.stmts) };
-    }
+    if k == TokKind::KwBreak { return PStmtRes { p: p_eat(p_bump(p_in), TokKind::Semi), stmt: BmStmt::SBreak }; };
+    if k == TokKind::KwContinue { return PStmtRes { p: p_eat(p_bump(p_in), TokKind::Semi), stmt: BmStmt::SContinue }; };
+    if k == TokKind::KwDefer { let br = p_parse_block(p_bump(p_in)); return PStmtRes { p: br.p, stmt: BmStmt::SDefer(br.stmts) }; };
     let er = p_parse_expr(p_in);
-    let mut p = er.p;
-    if p_at(p, TokKind::Eq) {
-        let vr = p_parse_expr(p_bump(p));
-        p = p_eat(vr.p, TokKind::Semi);
-        return PStmtRes { p: p, stmt: BmStmt::SAssign(er.expr, vr.expr) };
+    if p_at(er.p, TokKind::Eq) {
+        let vr = p_parse_expr(p_bump(er.p));
+        return PStmtRes { p: p_eat(vr.p, TokKind::Semi), stmt: BmStmt::SAssign(er.expr, vr.expr) };
     }
-    let has_semi = p_at(p, TokKind::Semi);
-    p = p_eat(p, TokKind::Semi);
-    PStmtRes { p: p, stmt: BmStmt::SExpr(er.expr, has_semi) }
+    let has_semi = p_at(er.p, TokKind::Semi);
+    PStmtRes { p: p_eat(er.p, TokKind::Semi), stmt: BmStmt::SExpr(er.expr, has_semi) }
 }
 
 @intent("Parse a brace-delimited block returning sentinel-seeded BmStmt list")
@@ -467,19 +453,29 @@ pub fn p_parse_block(p_in: Parser) -> PStmtsRes {
     PStmtsRes { p: p, stmts: stmts }
 }
 
-test "parser_expr parses expressions statements and blocks" {
-    let l1 = lex_source("1 + 2 * 3");
-    let r1 = p_parse_expr(p_new(l1.tokens));
-    assert(r1.p.ok, "binary expr parses");
-    assert(ast_expr_size(r1.expr) == 5, "expr tree size 5");
-    let l2 = lex_source("{ let mut x: Int = 1; x = x + 2; return x; }");
-    let r2 = p_parse_block(p_new(l2.tokens));
-    assert(r2.p.ok, "block parses");
-    assert(r2.stmts.len() == 4, "sentinel plus 3 statements");
-    let l3 = lex_source("match k { TokKind::KwFn => 1, _ => 0 }");
-    let r3 = p_parse_expr(p_new(l3.tokens));
+test "parser_expr parses expressions closures par par_map race tuples and generic calls" {
+    let r1 = p_parse_expr(p_new(lex_source("1 + 2 * 3").tokens));
+    assert(r1.p.ok && ast_expr_size(r1.expr) == 5, "binary expr parses");
+    let r2 = p_parse_block(p_new(lex_source("{ let mut x: Int = 1; x = x + 2; return x; }").tokens));
+    assert(r2.p.ok && r2.stmts.len() == 4, "block parses");
+    let r3 = p_parse_expr(p_new(lex_source("match k { TokKind::KwFn => 1, _ => 0 }").tokens));
     assert(r3.p.ok, "match parses");
-    let l4 = lex_source("if true { 1 } else { 2 }");
-    let r4 = p_parse_expr_no_struct(p_new(l4.tokens));
+    let r4 = p_parse_expr_no_struct(p_new(lex_source("if true { 1 } else { 2 }").tokens));
     assert(r4.p.ok, "if parses");
+    let rc = p_parse_expr(p_new(lex_source("fn(x: Str) -> Int { x.len() }").tokens));
+    assert(rc.p.ok, "closure parses");
+    let rpar = p_parse_expr(p_new(lex_source("par { a: 1, b: 2 } timeout(5s)").tokens));
+    assert(rpar.p.ok, "par parses");
+    let rpm = p_parse_expr(p_new(lex_source("par_map(xs, limit: 4, timeout: 2s, fn(x: Str) -> Str { x })").tokens));
+    assert(rpm.p.ok, "par_map parses");
+    let rrc = p_parse_expr(p_new(lex_source("race { 1, 2 } timeout(1s)").tokens));
+    assert(rrc.p.ok, "race parses");
+    let rtup = p_parse_expr(p_new(lex_source("(1, \"a\")").tokens));
+    assert(rtup.p.ok, "tuple parses");
+    let rgm = p_parse_expr(p_new(lex_source("Json.decode_validated<OrderRequest>(raw)").tokens));
+    assert(rgm.p.ok, "generic method parses");
+    let rgc = p_parse_expr(p_new(lex_source("decode<Int>(x)").tokens));
+    assert(rgc.p.ok, "generic call parses");
+    let rts = p_parse_expr(p_new(lex_source("sql\"SELECT {id}\"").tokens));
+    assert(rts.p.ok, "tagged str parses");
 }

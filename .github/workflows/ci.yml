@@ -41,17 +41,26 @@ jobs:
       - name: Test runtime workspace
         run: cargo test --manifest-path runtime/Cargo.toml --locked
 
-      - name: Test stage0 workspace
-        run: cargo test --manifest-path stage0/Cargo.toml --locked
+      - name: Test minimal Stage-0 bootstrap seed
+        run: cargo test --manifest-path stage0/Cargo.toml
 
-      - name: Bootstrap self-hosted Bitmunk compiler (Stage 0 -> 1 -> 2 == 3)
+      - name: Bootstrap self-hosted Bitmunk compiler & Acorn CLI (Stage 0 -> 1 -> 2 == 3)
         run: make
 
-      - name: Rebuild self-hosted Bitmunk without Cargo
+      - name: Rebuild self-hosted Bitmunk & Acorn without Cargo
         run: make selfhost
 
-      - name: Run example tests
+      - name: Verify self-hosted compiler & CLI versions
+        run: |
+          ./bin/bitmunk --version | grep -q "self-hosted"
+          ./bin/acorn --version | grep -q "acorn.*self-hosted"
+          make test-selfhost
+
+      - name: Run example tests (via self-hosted acorn)
         run: make test-examples
 
-      - name: Run bmdock tests
+      - name: Run bmdock tests (via self-hosted acorn)
         run: make test-bmdock
+
+      - name: Run website tests (via self-hosted acorn)
+        run: make test-website

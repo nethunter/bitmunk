@@ -1,0 +1,393 @@
+module bitmunk::acorn_cmd uses { fs, io, crypto, env }
+
+import manifest_scan
+import manifest
+
+@intent("Emit a single structured error diagnostic in JSON or human format")
+fn ac_emit_err(code: Str, msg: Str, file: Str, json: Bool) {
+    if json {
+        let sb = StrBuf.new();
+        sb.push("[{\"severity\":\"error\",\"code\":\"" + man_escape_str(code));
+        sb.push("\",\"message\":\"" + man_escape_str(msg));
+        sb.push("\",\"file\":\"" + man_escape_str(file) + "\",\"line\":1,\"col\":1}]");
+        println(sb.finish());
+    } else {
+        eprintln("error[" + code + "]: " + msg + " (" + file + ":1:1)");
+    };
+}
+
+@intent("Write a text file returning empty string on success or error message on failure")
+fn ac_write_file(path: Str, content: Str) -> Str {
+    let mut err = "";
+    match fs.write_str(path, content) {
+        Ok(_) => { err = ""; },
+        Err(e) => { err = e; },
+    };
+    err
+}
+
+@intent("Format a 1-indexed Str list as a JSON string array")
+fn ac_json_str_array(xs: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push("[");
+    let mut i = 1;
+    while i < xs.len() {
+        if i > 1 { sb.push(", "); };
+        sb.push("\"" + man_escape_str(xs[i]) + "\"");
+        i = i + 1;
+    }
+    sb.push("]");
+    sb.finish()
+}
+
+@intent("Build default starter Bitmunk source file for a new library or binary package")
+fn ac_starter_source(pkg_name: Str, is_lib: Bool) -> Str {
+    if is_lib {
+        return "module lib\n\n@intent(\"Add two integers using checked arithmetic\")\npub fn add(a: Int, b: Int) -> Int {\n    return a + b;\n}\n\ntest \"add computes sum\" {\n    assert_eq(add(20, 22), 42);\n    assert_eq(add(0, 5), 5);\n}\n";
+    }
+    let sb = StrBuf.new();
+    sb.push("module main uses { io }\n\n@intent(\"Add two integers using checked arithmetic\")\n");
+    sb.push("pub fn add(a: Int, b: Int) -> Int {\n    return a + b;\n}\n\n");
+    sb.push("@intent(\"Entry point for " + man_escape_str(pkg_name) + "\")\n");
+    sb.push("pub fn main() -> Int {\n    let result = add(20, 22);\n    println(Str.from_int(result));\n    return 0;\n}\n\n");
+    sb.push("test \"add computes sum\" {\n    assert_eq(add(20, 22), 42);\n    assert_eq(add(0, 0), 0);\n}\n");
+    sb.finish()
+}
+
+@intent("Create or initialize a Bitmunk package directory with acorn.bm, lockfile, and src/")
+fn ac_scaffold(dir: Str, is_lib: Bool, is_init: Bool, json: Bool) -> Int {
+    if !is_init && fs.is_dir(dir) {
+        let mut non_empty = false;
+        match fs.read_dir(dir) {
+            Ok(es) => { if es.len() > 0 { non_empty = true; }; },
+            Err(_) => { non_empty = false; },
+        };
+        if non_empty {
+            ac_emit_err("E_SCAFFOLD_ERROR", "target directory `" + dir + "` already exists and is not empty; use `acorn init` instead", dir, json);
+            return 1;
+        }
+    }
+    let mut mk_err = "";
+    match fs.mkdir_all(dir + "/src") {
+        Ok(_) => { mk_err = ""; },
+        Err(e) => { mk_err = e; },
+    };
+    if mk_err != "" {
+        ac_emit_err("E_SCAFFOLD_ERROR", "failed to create `" + dir + "/src`: " + mk_err, dir, json);
+        return 1;
+    }
+    let pkg_name = man_infer_pkg_name(dir);
+    let man_path = dir + "/acorn.bm";
+    if !is_init || !fs.exists(man_path) {
+        let m = manifest_default(pkg_name);
+        let we = ac_write_file(man_path, manifest_format_bm(m));
+        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", "failed to write acorn.bm: " + we, man_path, json); return 1; };
+    }
+    let lock_path = dir + "/acorn.lock.json";
+    if !is_init || !fs.exists(lock_path) {
+        let we = ac_write_file(lock_path, "{}\n");
+        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", "failed to write acorn.lock.json: " + we, lock_path, json); return 1; };
+    }
+    let entry_path = match is_lib { true => dir + "/src/lib.bm", false => dir + "/src/main.bm" };
+    if !is_init || !fs.exists(entry_path) {
+        let we = ac_write_file(entry_path, ac_starter_source(pkg_name, is_lib));
+        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", "failed to write starter source: " + we, entry_path, json); return 1; };
+    }
+    if json {
+        println("{\"ok\":true,\"name\":\"" + man_escape_str(pkg_name) + "\",\"path\":\"" + man_escape_str(dir) + "\",\"lib\":" + Str.from_bool(is_lib) + "}");
+    } else {
+        let kind = match is_lib { true => "library", false => "binary" };
+        println("created " + kind + " package `" + pkg_name + "` at " + dir);
+    };
+    0
+}
+
+@intent("Scaffold a brand-new Bitmunk package directory")
+pub fn acorn_cmd_new(dir: Str, is_lib: Bool, json: Bool) -> Int {
+    ac_scaffold(dir, is_lib, false, json)
+}
+
+@intent("Initialize a Bitmunk package in an existing directory without clobbering files")
+pub fn acorn_cmd_init(dir: Str, is_lib: Bool, json: Bool) -> Int {
+    ac_scaffold(dir, is_lib, true, json)
+}
+
+@intent("Look up a lockfile entry index by dependency name, or -1 if missing")
+fn ac_find_lock_idx(entries: List<AcornLockEntry>, dep_name: Str) -> Int {
+    let mut i = 1;
+    while i < entries.len() {
+        if entries[i].name == dep_name { return i; };
+        i = i + 1;
+    }
+    0 - 1
+}
+
+@intent("Compare two sorted 1-indexed capability lists for exact set equality")
+fn ac_str_lists_eq(a: List<Str>, b: List<Str>) -> Bool {
+    if a.len() != b.len() { return false; };
+    let mut i = 1;
+    while i < a.len() {
+        if a[i] != b[i] { return false; };
+        i = i + 1;
+    }
+    true
+}
+
+@intent("Add or update a path dependency in acorn.bm and pin its Merkle hash in acorn.lock.json")
+pub fn acorn_cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, allow_uses: List<Str>, json: Bool) -> Int {
+    let mut m = manifest_load(proj_dir);
+    let bm_path = proj_dir + "/acorn.bm";
+    if !m.found {
+        ac_emit_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", bm_path, json);
+        return 1;
+    }
+    let resolved = manifest_resolve_dep_dir(proj_dir, dep_path);
+    if !fs.is_dir(resolved) {
+        ac_emit_err("E_DEP_NOT_FOUND", "dependency `" + dep_name + "` path `" + resolved + "` does not exist or is not a directory", bm_path, json);
+        return 1;
+    }
+    let mut raw_caps: List<Str> = [""];
+    let mut ci = 0;
+    while ci < allow_uses.len() {
+        if allow_uses[ci] != "" { raw_caps = man_split_csv(allow_uses[ci], raw_caps); };
+        ci = ci + 1;
+    }
+    let caps = man_sort_dedup_strs(raw_caps);
+    let mut next_deps: List<AcornDep> = [manifest_seed_dep()];
+    let mut di = 1;
+    while di < m.deps.len() {
+        if m.deps[di].name != dep_name { next_deps.push(m.deps[di]); };
+        di = di + 1;
+    }
+    next_deps.push(AcornDep { name: dep_name, path: dep_path, git: "", allow_uses: caps });
+    m.deps = man_sort_deps(next_deps);
+    let we1 = ac_write_file(bm_path, manifest_format_bm(m));
+    if we1 != "" { ac_emit_err("E_IO_ERROR", "failed to write acorn.bm: " + we1, bm_path, json); return 1; };
+    let lock_entries = manifest_build_lock(proj_dir, m);
+    let lock_path = proj_dir + "/acorn.lock.json";
+    let we2 = ac_write_file(lock_path, manifest_format_lock_json(lock_entries));
+    if we2 != "" { ac_emit_err("E_LOCKFILE_ERROR", "failed to write acorn.lock.json: " + we2, lock_path, json); return 1; };
+    let lidx = ac_find_lock_idx(lock_entries, dep_name);
+    let sha = match lidx >= 1 { true => lock_entries[lidx].merkle_sha256, false => "" };
+    if json {
+        println("{\"ok\":true,\"name\":\"" + man_escape_str(dep_name) + "\",\"path\":\"" + man_escape_str(dep_path) + "\",\"allow_uses\":" + ac_json_str_array(caps) + ",\"sha256_merkle\":\"" + man_escape_str(sha) + "\"}");
+    } else {
+        println("added dep `" + dep_name + "` (" + dep_path + ") sha256=" + sha + " allow_uses=[" + man_join_strs(caps, ", ") + "]");
+    };
+    0
+}
+
+@intent("Recompute and write deterministic acorn.lock.json for all manifest dependencies")
+pub fn acorn_cmd_lock(proj_dir: Str, json: Bool) -> Int {
+    let m = manifest_load(proj_dir);
+    if !m.found {
+        ac_emit_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", proj_dir + "/acorn.bm", json);
+        return 1;
+    }
+    let lock_entries = manifest_build_lock(proj_dir, m);
+    let lock_text = manifest_format_lock_json(lock_entries);
+    let lock_path = proj_dir + "/acorn.lock.json";
+    let we = ac_write_file(lock_path, lock_text);
+    if we != "" {
+        ac_emit_err("E_LOCKFILE_ERROR", "failed to write acorn.lock.json: " + we, lock_path, json);
+        return 1;
+    }
+    if json {
+        println(lock_text.trim());
+    } else {
+        println("locked " + Str.from_int(lock_entries.len() - 1) + " dependency(ies) in " + lock_path);
+    };
+    0
+}
+
+@intent("Load and parse acorn.lock.json if present, returning sentinel list if absent")
+fn ac_read_lock(proj_dir: Str) -> List<AcornLockEntry> {
+    let lock_path = proj_dir + "/acorn.lock.json";
+    if !fs.exists(lock_path) { return [manifest_seed_lock()]; };
+    let mut raw = "";
+    match fs.read_to_str(lock_path) {
+        Ok(s) => { raw = s; },
+        Err(_) => { raw = ""; },
+    };
+    if raw == "" { return [manifest_seed_lock()]; };
+    manifest_parse_lock_json(raw)
+}
+
+@intent("Format dependency tree recursively as JSON array for acorn tree --json")
+fn ac_tree_json_deps(pkg_dir: Str, deps: List<AcornDep>, lock: List<AcornLockEntry>, visited: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push("[");
+    let mut i = 1;
+    while i < deps.len() {
+        if i > 1 { sb.push(","); };
+        let d = deps[i];
+        let lidx = ac_find_lock_idx(lock, d.name);
+        let mut sha = match lidx >= 1 { true => lock[lidx].merkle_sha256, false => "" };
+        let mut ver = "";
+        let mut sub_json = "[]";
+        if d.path != "" {
+            let resolved = manifest_resolve_dep_dir(pkg_dir, d.path);
+            if sha == "" && fs.is_dir(resolved) { sha = manifest_dir_merkle_sha256(resolved); };
+            if fs.is_dir(resolved) && !man_str_list_has(visited, d.name) {
+                let sub_m = manifest_load(resolved);
+                if sub_m.found {
+                    ver = sub_m.version;
+                    let mut next_vis = man_copy_str_list(visited);
+                    next_vis.push(d.name);
+                    sub_json = ac_tree_json_deps(resolved, sub_m.deps, ac_read_lock(resolved), next_vis);
+                }
+            }
+        }
+        let caps = man_sort_dedup_strs(d.allow_uses);
+        sb.push("{\"name\":\"" + man_escape_str(d.name) + "\"");
+        if ver != "" { sb.push(",\"version\":\"" + man_escape_str(ver) + "\""); };
+        if d.path != "" { sb.push(",\"path\":\"" + man_escape_str(d.path) + "\""); };
+        if d.git != "" { sb.push(",\"git\":\"" + man_escape_str(d.git) + "\""); };
+        if sha != "" { sb.push(",\"sha256_merkle\":\"" + man_escape_str(sha) + "\""); };
+        sb.push(",\"allow_uses\":" + ac_json_str_array(caps) + ",\"deps\":" + sub_json + "}");
+        i = i + 1;
+    }
+    sb.push("]");
+    sb.finish()
+}
+
+@intent("Print dependency tree recursively in human-readable box-drawing format")
+fn ac_tree_print_deps(pkg_dir: Str, deps: List<AcornDep>, lock: List<AcornLockEntry>, visited: List<Str>, prefix: Str) {
+    let mut i = 1;
+    while i < deps.len() {
+        let d = deps[i];
+        let is_last = i + 1 == deps.len();
+        let branch = match is_last { true => "└── ", false => "├── " };
+        let lidx = ac_find_lock_idx(lock, d.name);
+        let mut sha = match lidx >= 1 { true => lock[lidx].merkle_sha256, false => "" };
+        let mut ver = "";
+        let mut has_sub = false;
+        let mut sub_dir = "";
+        let mut sub_m = manifest_default("");
+        if d.path != "" {
+            sub_dir = manifest_resolve_dep_dir(pkg_dir, d.path);
+            if sha == "" && fs.is_dir(sub_dir) { sha = manifest_dir_merkle_sha256(sub_dir); };
+            if fs.is_dir(sub_dir) && !man_str_list_has(visited, d.name) {
+                sub_m = manifest_load(sub_dir);
+                if sub_m.found { ver = " v" + sub_m.version; has_sub = true; };
+            }
+        }
+        let short_sha = match sha == "" {
+            true => "unlocked",
+            false => match sha.len() > 12 { true => sha.slice(0, 12), false => sha },
+        };
+        let caps = man_sort_dedup_strs(d.allow_uses);
+        let caps_txt = match caps.len() <= 1 { true => "none", false => man_join_strs(caps, ",") };
+        println(prefix + branch + d.name + ver + " (sha256:" + short_sha + ", allow_uses:[" + caps_txt + "])");
+        if has_sub {
+            let child_pfx = match is_last { true => prefix + "    ", false => prefix + "│   " };
+            let mut next_vis = man_copy_str_list(visited);
+            next_vis.push(d.name);
+            ac_tree_print_deps(sub_dir, sub_m.deps, ac_read_lock(sub_dir), next_vis, child_pfx);
+        }
+        i = i + 1;
+    }
+}
+
+@intent("Print package dependency tree with Merkle hashes and allow_uses capabilities")
+pub fn acorn_cmd_tree(proj_dir: Str, json: Bool) -> Int {
+    let m = manifest_load(proj_dir);
+    if !m.found {
+        ac_emit_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", proj_dir + "/acorn.bm", json);
+        return 1;
+    }
+    let lock = ac_read_lock(proj_dir);
+    let mut visited: List<Str> = [""];
+    visited.push(m.name);
+    if json {
+        let deps_json = ac_tree_json_deps(proj_dir, m.deps, lock, visited);
+        println("{\"name\":\"" + man_escape_str(m.name) + "\",\"version\":\"" + man_escape_str(m.version) + "\",\"deps\":" + deps_json + "}");
+    } else {
+        println(m.name + " v" + m.version);
+        ac_tree_print_deps(proj_dir, m.deps, lock, visited, "");
+    };
+    0
+}
+
+@intent("Verify lockfile presence, allow_uses sets, and Merkle hashes returning 1-indexed error list")
+pub fn acorn_verify_lock(proj_dir: Str) -> List<Str> {
+    let mut errs: List<Str> = [""];
+    let m = manifest_load(proj_dir);
+    if !m.found {
+        errs.push("E_MANIFEST_ERROR: no acorn.bm found in `" + proj_dir + "`");
+        return errs;
+    }
+    if m.deps.len() <= 1 { return errs; };
+    let lock_path = proj_dir + "/acorn.lock.json";
+    if !fs.exists(lock_path) {
+        errs.push("E_LOCKFILE_MISMATCH: missing acorn.lock.json for package `" + m.name + "`");
+        return errs;
+    }
+    let mut raw = "";
+    let mut read_err = "";
+    match fs.read_to_str(lock_path) {
+        Ok(s) => { raw = s; },
+        Err(e) => { read_err = e; },
+    };
+    if read_err != "" {
+        errs.push("E_LOCKFILE_MISMATCH: failed to read acorn.lock.json: " + read_err);
+        return errs;
+    }
+    let lock = manifest_parse_lock_json(raw);
+    let mut i = 1;
+    while i < m.deps.len() {
+        let d = m.deps[i];
+        let lidx = ac_find_lock_idx(lock, d.name);
+        if lidx < 1 {
+            errs.push("E_LOCKFILE_MISMATCH: dependency `" + d.name + "` declared in acorn.bm is missing from acorn.lock.json");
+        } else {
+            let entry = lock[lidx];
+            let exp_caps = man_sort_dedup_strs(d.allow_uses);
+            let got_caps = man_sort_dedup_strs(entry.allow_uses);
+            if !ac_str_lists_eq(exp_caps, got_caps) {
+                errs.push("E_LOCKFILE_MISMATCH: dependency `" + d.name + "` allow_uses mismatch between acorn.bm and acorn.lock.json");
+            }
+            if d.path != "" {
+                let resolved = manifest_resolve_dep_dir(proj_dir, d.path);
+                if !fs.is_dir(resolved) {
+                    errs.push("E_LOCKFILE_MISMATCH: dependency `" + d.name + "` directory `" + resolved + "` is missing");
+                } else {
+                    let actual_sha = manifest_dir_merkle_sha256(resolved);
+                    if actual_sha != entry.merkle_sha256 {
+                        errs.push("E_LOCKFILE_MISMATCH: dependency `" + d.name + "` Merkle hash mismatch: expected " + entry.merkle_sha256 + ", actual " + actual_sha);
+                    }
+                };
+            }
+        };
+        i = i + 1;
+    }
+    errs
+}
+
+test "acorn_cmd scaffolds new/init packages adds deps locks trees and verifies tampering" {
+    let root = "/tmp/bm_acorn_cmd_test_root";
+    let lib_dir = root + "/kit_lib";
+    let app_dir = root + "/app_pkg";
+    let _ = fs.remove_file(lib_dir + "/acorn.bm");
+    let _ = fs.remove_file(lib_dir + "/acorn.lock.json");
+    let _ = fs.remove_file(lib_dir + "/src/lib.bm");
+    let _ = fs.remove_file(app_dir + "/acorn.bm");
+    let _ = fs.remove_file(app_dir + "/acorn.lock.json");
+    let _ = fs.remove_file(app_dir + "/src/main.bm");
+    assert_eq(acorn_cmd_init(lib_dir, true, true), 0);
+    assert(manifest_is_lib(lib_dir), "kit_lib is a library");
+    assert_eq(acorn_cmd_init(app_dir, false, false), 0);
+    assert_eq(acorn_cmd_new(app_dir, false, true), 1);
+    let mut caps: List<Str> = [""];
+    caps.push("crypto");
+    assert_eq(acorn_cmd_add(app_dir, "kit_lib", "../kit_lib", caps, true), 0);
+    assert_eq(acorn_cmd_lock(app_dir, true), 0);
+    assert_eq(acorn_cmd_tree(app_dir, true), 0);
+    assert_eq(acorn_cmd_tree(app_dir, false), 0);
+    let ok_errs = acorn_verify_lock(app_dir);
+    assert_eq(ok_errs.len(), 1);
+    let _ = fs.write_str(lib_dir + "/src/lib.bm", "module lib\npub fn add(a: Int, b: Int) -> Int { a + b + 1 }\n");
+    let bad_errs = acorn_verify_lock(app_dir);
+    assert(bad_errs.len() > 1, "tampered dep detected by acorn_verify_lock");
+    assert(bad_errs[1].contains("E_LOCKFILE_MISMATCH"), "mismatch code reported");
+}

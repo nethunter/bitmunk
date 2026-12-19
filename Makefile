@@ -1,4 +1,4 @@
-.PHONY: all bootstrap selfhost runtime runtime-musl stage0 bmdock test test-selfhost test-examples test-bmdock test-runtime test-stage0 clean
+.PHONY: all bootstrap selfhost runtime runtime-musl stage0 bmdock test test-selfhost test-examples test-bmdock test-website test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
@@ -15,7 +15,8 @@ selfhost:
 	BITMUNK_HOME="$(ROOT)" $(BOOTSTRAP_DIR)/bitmunk-next build "$(ROOT)" -o $(BOOTSTRAP_DIR)/bitmunk-verify --emit-c $(BOOTSTRAP_DIR)/verify.c
 	diff -u $(BOOTSTRAP_DIR)/next.c $(BOOTSTRAP_DIR)/verify.c
 	cp $(BOOTSTRAP_DIR)/bitmunk-next $(ROOT)/bin/bitmunk
-	@echo "Self-hosted rebuild complete: bin/bitmunk (fixed-point verified)"
+	ln -sf bitmunk $(ROOT)/bin/acorn
+	@echo "Self-hosted rebuild complete: bin/bitmunk + bin/acorn (fixed-point verified)"
 
 runtime:
 	@mkdir -p $(ROOT)/lib
@@ -33,13 +34,12 @@ stage0:
 	@mkdir -p $(ROOT)/bin
 	cargo build --release --manifest-path $(ROOT)/stage0/Cargo.toml
 	cp $(ROOT)/stage0/target/release/bitmunk-stage0 $(ROOT)/bin/bitmunk-stage0
-	cp $(ROOT)/stage0/target/release/acorn $(ROOT)/bin/acorn
 
 bmdock:
 	@mkdir -p $(ROOT)/bin
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build bmdock --release -o $(ROOT)/bin/bmdock
 
-test: test-selfhost test-examples test-bmdock test-runtime test-stage0
+test: test-selfhost test-examples test-bmdock test-website test-runtime test-stage0
 
 test-selfhost:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ROOT)" --json
@@ -53,6 +53,10 @@ test-examples:
 
 test-bmdock:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test bmdock --json
+
+test-website:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify website --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test website --json
 
 test-runtime:
 	cargo test --manifest-path $(ROOT)/runtime/Cargo.toml

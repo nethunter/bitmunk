@@ -2,6 +2,10 @@ module bitmunk::sema uses {}
 
 import ast
 import parser_items
+import manifest_scan
+import manifest
+import sema_types
+import sema_arch
 
 @desc("Structured compiler diagnostic serialized deterministically to JSON")
 pub struct Diag {
@@ -13,25 +17,21 @@ pub struct Diag {
     pub col: Int,
 }
 
-@desc("Aggregated semantic verification result")
+@desc("Aggregated semantic verification result for module-level checks")
 pub struct SemaResult {
     pub ok: Bool,
     pub uses_ai: Bool,
     pub diags: List<Diag>,
 }
 
-@desc("Flags indicating AI usage, forbidden stub calls, and net usage in an expression")
-struct ExprFlags {
-    ai: Bool,
-    stub: Bool,
-    net: Bool,
-}
-
-@desc("Result of checking a single function body")
-struct SemaFnRes {
-    ai: Bool,
-    net: Bool,
-    diags: List<Diag>,
+@desc("Full project-level semantic verification result with diagnostics, liveness sites, and symbol map")
+pub struct SemaProjRes {
+    pub ok: Bool,
+    pub uses_ai: Bool,
+    pub errors: List<Str>,
+    pub diags: List<Diag>,
+    pub cov_sites: List<Str>,
+    pub symbol_map_json: Str,
 }
 
 @intent("Create a sentinel Diag for typed list initialization")
@@ -44,214 +44,98 @@ pub fn sema_err(code: Str, msg: Str, file: Str, line: Int, col: Int) -> Diag {
     Diag { severity: "error", code: code, message: msg, file: file, line: line, col: col }
 }
 
-@intent("Check whether a capability list contains the given capability")
-fn sema_has_cap(caps: List<Str>, cap: Str) -> Bool {
-    let mut i = 1;
-    let n = caps.len();
-    while i < n {
-        if caps[i] == cap {
-            return true;
-        }
-        i = i + 1;
-    }
-    false
-}
-
-@intent("Combine two ExprFlags records with logical OR")
-fn sema_merge_flags(a: ExprFlags, b: ExprFlags) -> ExprFlags {
-    ExprFlags { ai: a.ai || b.ai, stub: a.stub || b.stub, net: a.net || b.net }
-}
-
-@intent("Merge ExprFlags across a 1-indexed list of expressions")
-fn sema_expr_list_flags(xs: List<BmExpr>) -> ExprFlags {
-    let mut acc = ExprFlags { ai: false, stub: false, net: false };
-    let mut i = 1;
-    while i < xs.len() {
-        acc = sema_merge_flags(acc, sema_expr_flags(xs[i]));
-        i = i + 1;
-    }
-    acc
-}
-
-@intent("Merge ExprFlags across a 1-indexed list of match arms")
-fn sema_arm_flags(arms: List<BmMatchArm>) -> ExprFlags {
-    let mut acc = ExprFlags { ai: false, stub: false, net: false };
-    let mut i = 1;
-    while i < arms.len() {
-        acc = sema_merge_flags(acc, sema_expr_flags(arms[i].body));
-        i = i + 1;
-    }
-    acc
-}
-
-@intent("Merge ExprFlags across a 1-indexed list of statements")
-fn sema_stmt_list_flags(ss: List<BmStmt>) -> ExprFlags {
-    let mut acc = ExprFlags { ai: false, stub: false, net: false };
-    let mut i = 1;
-    while i < ss.len() {
-        let fl = match ss[i] {
-            BmStmt::SLet(_, _, _, _, v) => sema_expr_flags(v),
-            BmStmt::SAssign(_, v) => sema_expr_flags(v),
-            BmStmt::SReturn(has_v, v) => match has_v { true => sema_expr_flags(v), false => ExprFlags { ai: false, stub: false, net: false } },
-            BmStmt::SExpr(ex, _) => sema_expr_flags(ex),
-            BmStmt::SWhile(c, body) => sema_merge_flags(sema_expr_flags(c), sema_stmt_list_flags(body)),
-            BmStmt::SFor(_, it, body) => sema_merge_flags(sema_expr_flags(it), sema_stmt_list_flags(body)),
-            BmStmt::SDefer(body) => sema_stmt_list_flags(body),
-            BmStmt::SBreak => ExprFlags { ai: false, stub: false, net: false },
-            BmStmt::SContinue => ExprFlags { ai: false, stub: false, net: false },
-        };
-        acc = sema_merge_flags(acc, fl);
-        i = i + 1;
-    }
-    acc
-}
-
-@intent("Detect whether an expression calls AI primitives, forbidden stubs, or net/http")
-fn sema_expr_flags(e: BmExpr) -> ExprFlags {
-    match e {
-        BmExpr::EDecide(_, _, _) => ExprFlags { ai: true, stub: false, net: false },
-        BmExpr::EAnswer(_, _, _) => ExprFlags { ai: true, stub: false, net: false },
-        BmExpr::ECall(name, args) => {
-            let base = ExprFlags { ai: false, stub: name == "todo" || name == "unimplemented", net: false };
-            sema_merge_flags(base, sema_expr_list_flags(args))
-        },
-        BmExpr::EMethod(recv, _, args) => {
-            let is_net = match recv {
-                BmExpr::EIdent(ns) => ns == "http" || ns == "net",
-                _ => false,
-            };
-            let base = ExprFlags { ai: false, stub: false, net: is_net };
-            sema_merge_flags(sema_merge_flags(base, sema_expr_flags(recv)), sema_expr_list_flags(args))
-        },
-        BmExpr::EUnary(_, inner) => sema_expr_flags(inner),
-        BmExpr::ETry(inner) => sema_expr_flags(inner),
-        BmExpr::EBinary(_, l, r) => sema_merge_flags(sema_expr_flags(l), sema_expr_flags(r)),
-        BmExpr::EMatch(scr, arms) => sema_merge_flags(sema_expr_flags(scr), sema_arm_flags(arms)),
-        BmExpr::EIf(cond, then_s, has_else, else_s) => {
-            let mut acc = sema_merge_flags(sema_expr_flags(cond), sema_stmt_list_flags(then_s));
-            if has_else { acc = sema_merge_flags(acc, sema_stmt_list_flags(else_s)); };
-            acc
-        },
-        BmExpr::EBlock(ss) => sema_stmt_list_flags(ss),
-        _ => ExprFlags { ai: false, stub: false, net: false },
-    }
-}
-
-@intent("Check a single function declaration for budget limits, stubs, AI, and net usage")
-fn sema_check_fn(f: BmFnDecl, file: Str, max_fn_lines: Int, diags_in: List<Diag>) -> SemaFnRes {
+@intent("Append SemaIssue items into a 1-indexed Diag list")
+fn sema_append_issues(diags_in: List<Diag>, issues: List<SemaIssue>) -> List<Diag> {
     let mut diags = diags_in;
-    let mut uses_ai = false;
-    let mut uses_net = false;
-    let span_lines = f.end_line - f.start_line + 1;
-    if f.end_line >= f.start_line && span_lines > max_fn_lines {
-        diags.push(sema_err("E_BUDGET_EXCEEDED", "function " + f.name + " exceeds max_fn_lines", file, f.start_line, 1));
-    }
-    if f.body.len() <= 1 {
-        diags.push(sema_err("E_STUB_FORBIDDEN", "function " + f.name + " has empty body", file, f.start_line, 1));
-        return SemaFnRes { ai: false, net: false, diags: diags };
-    }
-    let mut si = 1;
-    let sn = f.body.len();
-    let mut ast_nodes = 0;
-    while si < sn {
-        let st = f.body[si];
-        let fl = match st {
-            BmStmt::SLet(_, _, _, _, v) => { ast_nodes = ast_nodes + ast_expr_size(v); sema_expr_flags(v) },
-            BmStmt::SAssign(_, v) => { ast_nodes = ast_nodes + ast_expr_size(v); sema_expr_flags(v) },
-            BmStmt::SReturn(has_v, v) => match has_v { true => sema_expr_flags(v), false => ExprFlags { ai: false, stub: false, net: false } },
-            BmStmt::SExpr(ex, _) => { ast_nodes = ast_nodes + ast_expr_size(ex); sema_expr_flags(ex) },
-            BmStmt::SWhile(c, body) => sema_merge_flags(sema_expr_flags(c), sema_stmt_list_flags(body)),
-            BmStmt::SFor(_, it, body) => sema_merge_flags(sema_expr_flags(it), sema_stmt_list_flags(body)),
-            BmStmt::SDefer(body) => sema_stmt_list_flags(body),
-            BmStmt::SBreak => ExprFlags { ai: false, stub: false, net: false },
-            BmStmt::SContinue => ExprFlags { ai: false, stub: false, net: false },
-        };
-        if fl.ai {
-            uses_ai = true;
-        }
-        if fl.net {
-            uses_net = true;
-        }
-        if fl.stub {
-            diags.push(sema_err("E_STUB_FORBIDDEN", "stub call forbidden in " + f.name, file, f.start_line, 1));
-        }
-        si = si + 1;
-    }
-    if ast_nodes > 5000 {
-        diags.push(sema_err("E_BUDGET_EXCEEDED", "function " + f.name + " exceeds AST node budget", file, f.start_line, 1));
-    }
-    SemaFnRes { ai: uses_ai, net: uses_net, diags: diags }
-}
-
-@intent("Check a single test block for empty or tautological body")
-fn sema_check_test(td: BmTestDecl, file: Str, diags_in: List<Diag>) -> List<Diag> {
-    let mut diags = diags_in;
-    if td.body.len() <= 1 {
-        diags.push(sema_err("E_TAUTOLOGICAL_TEST", "test " + td.name + " has empty body", file, td.line, 1));
+    let mut i = 1;
+    while i < issues.len() {
+        let it = issues[i];
+        diags.push(sema_err(it.code, it.msg, it.file, it.line, 1));
+        i = i + 1;
     }
     diags
 }
 
-@intent("Run budget, stub, AI/net capability, and test checks across all loaded modules")
+@intent("Convert a 1-indexed Diag list into concise human error strings")
+fn sema_diags_to_errs(diags: List<Diag>) -> List<Str> {
+    let mut errs: List<Str> = [""];
+    let mut i = 1;
+    while i < diags.len() {
+        let d = diags[i];
+        errs.push(d.code + ": " + d.message + " (" + d.file + ":" + Str.from_int(d.line) + ")");
+        i = i + 1;
+    }
+    errs
+}
+
+@intent("Run budget, stub, capability, security, and test checks across loaded modules")
 pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_lines: Int) -> SemaResult {
     let mut diags: List<Diag> = [sema_seed_diag()];
     let mut uses_ai = false;
     let mut mi = 1;
-    let mn = mods.len();
-    while mi < mn {
+    while mi < mods.len() {
         let m = mods[mi];
         if m.line_count > max_file_lines {
             diags.push(sema_err("E_BUDGET_EXCEEDED", "file " + m.file + " exceeds max_file_lines", m.file, 1, 1));
         }
         let mut fi = 1;
-        let fn_cnt = m.fns.len();
-        while fi < fn_cnt {
-            let fr = sema_check_fn(m.fns[fi], m.file, max_fn_lines, diags);
-            diags = fr.diags;
-            if fr.ai {
-                uses_ai = true;
-                if !sema_has_cap(m.uses_caps, "ai.decide") && !sema_has_cap(m.uses_caps, "ai.answer") {
-                    diags.push(sema_err("E_MISSING_CAPABILITY", "AI expression requires ai.decide or ai.answer", m.file, m.fns[fi].start_line, 1));
-                };
-            }
-            if fr.net {
-                if !sema_has_cap(m.uses_caps, "net") && !sema_has_cap(m.uses_caps, "http") {
-                    diags.push(sema_err("E_MISSING_CAPABILITY", "http/net call requires net capability", m.file, m.fns[fi].start_line, 1));
-                };
+        while fi < m.fns.len() {
+            let f = m.fns[fi];
+            if f.end_line >= f.start_line && (f.end_line - f.start_line + 1) > max_fn_lines {
+                diags.push(sema_err("E_BUDGET_EXCEEDED", "function " + f.name + " exceeds max_fn_lines", m.file, f.start_line, 1));
             }
             fi = fi + 1;
         }
-        let mut ti = 1;
-        let tn = m.tests.len();
-        while ti < tn {
-            diags = sema_check_test(m.tests[ti], m.file, diags);
-            ti = ti + 1;
-        }
+        let tr = st_check_module_types(m, mods);
+        if tr.uses_ai { uses_ai = true; };
+        diags = sema_append_issues(diags, tr.issues);
         mi = mi + 1;
     }
-    let ok = diags.len() == 1;
-    SemaResult { ok: ok, uses_ai: uses_ai, diags: diags }
+    SemaResult { ok: diags.len() == 1, uses_ai: uses_ai, diags: diags }
+}
+
+@intent("Run full project-level semantic, arch, security, symbol-map, and liveness analysis")
+pub fn sema_check_project(
+    proj_dir: Str,
+    root_mods: List<BmModule>,
+    dep_mods: List<BmModule>,
+    dep_names: List<Str>,
+    m: AcornManifest,
+    allow_untested: Bool,
+    is_lib: Bool,
+) -> SemaProjRes {
+    let mut all_mods: List<BmModule> = [ast_empty_module("", "")];
+    let mut ri = 1;
+    while ri < root_mods.len() { all_mods.push(root_mods[ri]); ri = ri + 1; }
+    let mut di = 1;
+    while di < dep_mods.len() { all_mods.push(dep_mods[di]); di = di + 1; }
+    let mut diags: List<Diag> = [sema_seed_diag()];
+    let mut uses_ai = false;
+    let mut mi = 1;
+    while mi < all_mods.len() {
+        let tr = st_check_module_types(all_mods[mi], all_mods);
+        if tr.uses_ai { uses_ai = true; };
+        diags = sema_append_issues(diags, tr.issues);
+        mi = mi + 1;
+    }
+    let arch_issues = sema_check_arch(proj_dir, root_mods, dep_mods, dep_names, m, allow_untested, is_lib);
+    diags = sema_append_issues(diags, arch_issues);
+    let errs = sema_diags_to_errs(diags);
+    let cov_sites = sema_collect_cov_sites(all_mods);
+    let smap_json = sema_build_symbol_map_json(proj_dir, all_mods, m);
+    SemaProjRes {
+        ok: diags.len() == 1,
+        uses_ai: uses_ai,
+        errors: errs,
+        diags: diags,
+        cov_sites: cov_sites,
+        symbol_map_json: smap_json,
+    }
 }
 
 @intent("Escape a string for valid JSON output")
 pub fn sema_json_escape(s: Str) -> Str {
-    let sb = StrBuf.new();
-    let mut i = 0;
-    let n = s.len();
-    while i < n {
-        let ch = s.slice(i, i + 1);
-        let mapped = match ch {
-            "\"" => "\\\"",
-            "\\" => "\\\\",
-            "\n" => "\\n",
-            "\r" => "\\r",
-            "\t" => "\\t",
-            _ => ch,
-        };
-        sb.push(mapped);
-        i = i + 1;
-    }
-    sb.finish()
+    man_escape_str(s)
 }
 
 @intent("Serialize a diagnostic list deterministically as a JSON array")
@@ -259,11 +143,8 @@ pub fn sema_diags_to_json(diags: List<Diag>) -> Str {
     let sb = StrBuf.new();
     sb.push("[");
     let mut i = 1;
-    let n = diags.len();
-    while i < n {
-        if i > 1 {
-            sb.push(",");
-        }
+    while i < diags.len() {
+        if i > 1 { sb.push(","); };
         let d = diags[i];
         sb.push("{\"severity\":\"" + sema_json_escape(d.severity));
         sb.push("\",\"code\":\"" + sema_json_escape(d.code));
@@ -293,16 +174,23 @@ test "sema catches empty stubs and formats JSON diagnostics" {
     assert(js.contains("E_STUB_FORBIDDEN"), "diagnostic JSON includes stub error");
 }
 
-test "sema enforces net capability for http.serve" {
+test "sema enforces net capability and runs full project check" {
     let bad = parse_source("module bad_srv uses {}\nfn h(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); 0 }", "bad_srv.bm");
     let mut bmods: List<BmModule> = [ast_empty_module("", "")];
     bmods.push(bad.mod_val);
     let r_bad = sema_check_modules(bmods, 500, 100);
     assert(!r_bad.ok, "http.serve without net cap rejected");
     assert(sema_diags_to_json(r_bad.diags).contains("E_MISSING_CAPABILITY"), "missing net capability reported");
-    let good = parse_source("module good_srv uses { net }\nfn h(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); 0 }", "good_srv.bm");
+    let good = parse_source("module good_srv uses { net }\nfn h(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, h); 0 }\ntest \"h\" { assert_eq(h(\"G\", \"/\", \"\"), \"ok\"); }", "good_srv.bm");
     let mut gmods: List<BmModule> = [ast_empty_module("", "")];
     gmods.push(good.mod_val);
     let r_good = sema_check_modules(gmods, 500, 100);
     assert(r_good.ok, "http.serve with net cap accepted");
+    let empty_deps: List<BmModule> = [ast_empty_module("", "")];
+    let empty_names: List<Str> = [""];
+    let pr = sema_check_project("", gmods, empty_deps, empty_names, manifest_default("srv"), false, false);
+    assert(pr.ok, "valid project passes sema_check_project");
+    assert(!pr.uses_ai, "non-AI project has uses_ai=false");
+    assert(pr.symbol_map_json.contains("\"root_merkle_sha256\":\""), "symbol map JSON built");
+    assert(pr.cov_sites.len() >= 3, "cov sites collected");
 }

@@ -656,3 +656,127 @@ fn liveness_delta_merge_and_sigusr1() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fs_dir_meta_env_cwd_proc_inherit_and_json_keys() {
+    unsafe {
+        let base = format!("/tmp/bm_rt_ext_test_{}", std::process::id());
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = format!("{}/subdir", base);
+        let f_b = format!("{}/b.txt", base);
+        let f_a = format!("{}/a.txt", base);
+        let mut err = BmStr::empty();
+
+        assert!(bm_fs_mkdir_all(cstr_bm(&sub), &mut err));
+        assert!(bm_fs_write_str(cstr_bm(&f_b), cstr_bm("beta"), &mut err));
+        assert!(bm_fs_write_str(cstr_bm(&f_a), cstr_bm("alpha"), &mut err));
+
+        assert!(bm_fs_is_dir(cstr_bm(&base)));
+        assert!(bm_fs_is_dir(cstr_bm(&sub)));
+        assert!(!bm_fs_is_dir(cstr_bm(&f_a)));
+        assert!(!bm_fs_is_dir(cstr_bm(&format!("{}/missing", base))));
+
+        // bm_fs_read_dir returns sorted entry names
+        let mut entries: *mut BmList = std::ptr::null_mut();
+        assert!(bm_fs_read_dir(cstr_bm(&base), &mut entries, &mut err));
+        assert!(!entries.is_null());
+        assert_eq!(bm_list_len(entries), 3);
+        let mut names = Vec::new();
+        for i in 0..bm_list_len(entries) {
+            let mut s = BmStr::empty();
+            assert!(bm_list_get(entries, i, &mut s as *mut BmStr as *mut c_void));
+            names.push(str_to_rust(s));
+        }
+        assert_eq!(names, vec!["a.txt", "b.txt", "subdir"]);
+        bm_list_release(entries);
+
+        // bm_fs_read_dir error on missing dir
+        let mut missing_entries: *mut BmList = std::ptr::null_mut();
+        assert!(!bm_fs_read_dir(cstr_bm(&format!("{}/nope", base)), &mut missing_entries, &mut err));
+        assert!(!str_to_rust(err).is_empty());
+        bm_str_release(err);
+        err = BmStr::empty();
+
+        // bm_fs_mtime_ms
+        assert!(bm_fs_mtime_ms(cstr_bm(&f_a)) > 0);
+        assert_eq!(bm_fs_mtime_ms(cstr_bm(&format!("{}/nope", base))), 0);
+
+        // bm_fs_canonicalize
+        let mut canon = BmStr::empty();
+        assert!(bm_fs_canonicalize(cstr_bm(&format!("{}/subdir/..", base)), &mut canon, &mut err));
+        assert!(str_to_rust(canon).ends_with(&format!("bm_rt_ext_test_{}", std::process::id())));
+        bm_str_release(canon);
+
+        // bm_fs_remove_file
+        assert!(bm_fs_remove_file(cstr_bm(&f_b), &mut err));
+        assert!(!bm_fs_exists(cstr_bm(&f_b)));
+        assert!(!bm_fs_remove_file(cstr_bm(&f_b), &mut err));
+        bm_str_release(err);
+        err = BmStr::empty();
+
+        let _ = std::fs::remove_dir_all(&base);
+
+        // bm_env_cwd
+        let cwd = bm_env_cwd();
+        assert!(!str_to_rust(cwd).is_empty());
+        bm_str_release(cwd);
+
+        // bm_proc_exec_inherit (exit 0 and exit 7)
+        let mut args0 = bm_list_new(std::mem::size_of::<BmStr>());
+        let sh_c = cstr_bm("-c");
+        let sh_ok = cstr_bm("exit 0");
+        bm_list_push(&mut args0, &sh_c as *const BmStr as *const c_void);
+        bm_list_push(&mut args0, &sh_ok as *const BmStr as *const c_void);
+        let mut code: i64 = -1;
+        assert!(bm_proc_exec_inherit(cstr_bm("/bin/sh"), args0, &mut code, &mut err));
+        assert_eq!(code, 0);
+        bm_list_release(args0);
+
+        let mut args7 = bm_list_new(std::mem::size_of::<BmStr>());
+        let sh_7 = cstr_bm("exit 7");
+        bm_list_push(&mut args7, &sh_c as *const BmStr as *const c_void);
+        bm_list_push(&mut args7, &sh_7 as *const BmStr as *const c_void);
+        assert!(bm_proc_exec_inherit(cstr_bm("/bin/sh"), args7, &mut code, &mut err));
+        assert_eq!(code, 7);
+        bm_list_release(args7);
+
+        // spawn failure returns false
+        let empty_args = bm_list_new(std::mem::size_of::<BmStr>());
+        assert!(!bm_proc_exec_inherit(
+            cstr_bm("/nonexistent/bitmunk_proc_binary_xyz"),
+            empty_args,
+            &mut code,
+            &mut err
+        ));
+        assert!(!str_to_rust(err).is_empty());
+        bm_str_release(err);
+        err = BmStr::empty();
+        bm_list_release(empty_args);
+
+        // bm_json_obj_keys (sorted keys for object, empty list for non-object/null)
+        let j = bm_json_parse(cstr_bm(r#"{"z":1,"a":2,"m":3}"#), &mut err);
+        assert!(!j.is_null());
+        let keys = bm_json_obj_keys(j);
+        assert_eq!(bm_list_len(keys), 3);
+        let mut got_keys = Vec::new();
+        for i in 0..bm_list_len(keys) {
+            let mut k = BmStr::empty();
+            assert!(bm_list_get(keys, i, &mut k as *mut BmStr as *mut c_void));
+            got_keys.push(str_to_rust(k));
+        }
+        assert_eq!(got_keys, vec!["a", "m", "z"]);
+        bm_list_release(keys);
+        bm_json_free(j);
+
+        let arr = bm_json_arr_new();
+        let arr_keys = bm_json_obj_keys(arr);
+        assert_eq!(bm_list_len(arr_keys), 0);
+        bm_list_release(arr_keys);
+        bm_json_free(arr);
+
+        let null_keys = bm_json_obj_keys(std::ptr::null());
+        assert_eq!(bm_list_len(null_keys), 0);
+        bm_list_release(null_keys);
+    }
+}
+

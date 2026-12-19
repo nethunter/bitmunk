@@ -1,50 +1,43 @@
 # Compiler Architecture & Self-Hosting Bootstrap
 
-Bitmunk is a **self-hosting** compiled language whose default compiler (`bin/bitmunk`) lives at the repository root ([`acorn.bm`](../acorn.bm) and [`src/`](../src/)). It lowers `.bm` source to strict, UB-free C11 (`-std=c11 -O2/-O3`) linked against C-ABI static runtime libraries built from [`runtime/`](../runtime/) (`libbitmunk_rt.a` and, optionally, `libbitmunk_ai.a`).
+Bitmunk is a **self-hosting** compiled language whose unified compiler and Acorn package manager (`bin/bitmunk` + multi-call symlink `bin/acorn`) live directly at the repository root ([`acorn.bm`](../acorn.bm) and [`src/`](../src/)). It lowers `.bm` source to strict, UB-free C11 (`-std=c11 -O2/-O3`) linked against C-ABI static runtime libraries built from [`runtime/`](../runtime/) (`libbitmunk_rt.a` and, optionally, `libbitmunk_ai.a`).
 
-The initial Rust bootstrap compiler lives separately in [`stage0/`](../stage0/) (`bin/bitmunk-stage0` and `bin/acorn`).
+A **frozen minimal bootstrap-only seed** (`bin/bitmunk-stage0`) lives separately in [`stage0/`](../stage0/) solely to compile `src/` into `bitmunk-stage1` on a fresh checkout; all language, semantic, codegen, and Acorn features live exclusively in `src/` and `runtime/`.
 
 ---
 
-## 1. Self-Hosted Bitmunk Compiler (`src/`, Default)
+## 1. Unified Self-Hosted Bitmunk Compiler & Acorn CLI (`src/`, Default)
 
-[`src/`](../src/) is the default Bitmunk compiler (`bitmunk`) written in pure Bitmunk, adhering to every Bitmunk rule (zero prose comments, every file `< 500` lines, every function `< 100` lines, `ai_profile: "none"` linking zero AI symbols):
+[`src/`](../src/) is the complete self-hosted Bitmunk compiler and Acorn CLI written in pure Bitmunk, adhering to every Bitmunk rule (zero prose comments, every file `< 500` lines, every function `< 100` lines, `ai_profile: "none"` linking zero AI symbols):
 
-| Module | Lines | Role |
-|---|---:|---|
-| `src/token.bm` | 240 | `TokKind`, `Token`, keyword lookup |
-| `src/lexer.bm` | 341 | Scanner enforcing `E_PROSE_COMMENT_BANNED`, literals & escapes |
-| `src/ast.bm` | 314 | Recursive auto-ARC AST (`BmType`, `BmExpr`, `BmStmt`, decls) |
-| `src/parser_core.bm` | 309 | Cursor helpers, attribute skipping, type parser |
-| `src/parser_expr.bm` | 485 | Precedence-climbing expression, pattern, statement, and block parser |
-| `src/parser_items.bm` | 304 | Top-level module, import, struct, enum, alias, fn, and test parser |
-| `src/sema.bm` | 221 | Budget, stub, tautological test, and AI capability checks + JSON diagnostics |
-| `src/emit_c_types.bm` | 497 | Strict C11 preamble, dependency-ordered structs/enums, ARC boxing, liveness tables |
-| `src/emit_c_ctx.bm` | 256 | Emitter scope management, symbol lookup, checked i64 op helpers, `env.get` emission |
-| `src/emit_c_expr.bm` | 498 | Expressions, statements, match arms, `where` checks, stdlib lowering |
-| `src/emit_c.bm` | 176 | `where` validators (`self.field` & bare field), `TestBinary` & `AppBinary` harnesses |
-| `src/driver.bm` | 433 | CLI (`build`, `check`, `test`, `run`, `version`, `help`), portable path lookup, DFS loader, `clang -std=c11 -O2` |
-| `src/main.bm` | 35 | Entrypoint wiring all 13 modules |
+| Layer | Modules in `src/` | Role |
+|---|---|---|
+| **Frontend** | `token.bm`, `lexer.bm`, `ast.bm`, `parser_core.bm`, `parser_pat.bm`, `parser_expr.bm`, `parser_items.bm` | Comment-banning scanner (tagged strings, durations, decimals, escapes), recursive auto-ARC AST, LL(1) parser (`decide`/`answer`, `par`/`par_map`/`race`, closures, `where`, `with mock`, `@live_ai`, `@desc`). |
+| **Manifest & Acorn** | `manifest_scan.bm`, `manifest.bm`, `acorn_cmd.bm` | Native `acorn.bm` + `acorn.json` loader, FIPS 180-4 SHA-256 directory Merkle lockfiles (`acorn.lock.json`), `new`, `init`, `add`, `lock`, `tree`, and lockfile tamper verification. |
+| **Semantics & Gates** | `sema_types.bm`, `sema_clone.bm`, `sema_arch.bm`, `sema.bm` | All 9 capabilities, `Untrusted<T>` taint & `Secret<T>` leak guards, `E_SILENT_ERROR_SWALLOW`, `E_INVALID_DECIDE_TYPE`, `E_TAUTOLOGICAL_TEST`, alpha-invariant whole-function clone detection, import cycles, orphan files, `E_DEP_CAPABILITY_VIOLATION`, dead/untested reachability, `bitmunk map --json`, and liveness cov sites. |
+| **C11 Codegen** | `emit_c_types.bm`, `emit_c_wrappers.bm`, `emit_c_schema.bm`, `emit_c_json_val.bm`, `emit_c_json.bm`, `emit_c_ctx.bm`, `emit_c_ops.bm`, `emit_c_stdlib_ext.bm`, `emit_c_stdlib.bm`, `emit_c_hoist.bm`, `emit_c_expr.bm`, `emit_c.bm` | Strict C11 preamble, dependency-ordered structs & ARC-boxed recursive enums, topological wrappers (`Option`/`Result`/`Decision`/`Untrusted`/`Secret`/`Tuple`), `BmTypeInfo` + compile-time JSON Schema, `where` validators & zero-macro JSON codecs, LIFO `defer`, hoisted closures/`par`/`par_map`/`race`, AI mock harness, and atomic liveness counters. |
+| **Multi-Call Driver** | `driver_opts.bm`, `driver_build.bm`, `driver.bm`, `main.bm` | Unified `argv[0]` dispatch for `bin/bitmunk` and `bin/acorn`, multi-package DFS loader, `clang -O2/-O3` & `musl-gcc -static`, `--emit-c`/`--emit-llvm`/`--emit-asm`, mandatory inline TDD gate, `bmdock` `--docker` integration, `run`, `deadcode`, `map`, and `verify`. |
 
 ### Reproducing the Fixed-Point Bootstrap
 
 The recommended entrypoint runs [`scripts/bootstrap.sh`](../scripts/bootstrap.sh) via `make`:
 
 ```bash
-# Build runtime/, stage0/, bootstrap Stage 0 -> 1 -> 2 == 3, run self-tests, install bin/bitmunk
+# Build runtime/, minimal stage0/, bootstrap Stage 0 -> 1 -> 2 == 3,
+# run Stage-2 self-tests, and install bin/bitmunk + bin/acorn -> bitmunk
 make
 
-# After initial bootstrap, rebuild using bin/bitmunk alone (zero Rust/Cargo invocation)
+# After initial bootstrap, rebuild both bin/bitmunk and bin/acorn using bin/bitmunk alone (zero Rust/Cargo!)
 make selfhost
 ```
 
 Or step by step:
 
 ```bash
-# Build runtime archives and Stage-0 seed compiler
+# Build runtime archives and frozen Stage-0 seed compiler
 make runtime stage0
 
-# Stage 0 -> Stage 1 (runs inline tests first)
+# Stage 0 -> Stage 1
 BITMUNK_HOME="$PWD" ./bin/bitmunk-stage0 build . -o target/bootstrap/bitmunk-stage1
 
 # Stage 1 -> Stage 2
@@ -64,7 +57,7 @@ nm target/bootstrap/bitmunk-stage2 | grep -c bm_ai_
 
 ## 2. C11 ABI Contracts (`include/`) & Native Runtime (`runtime/`)
 
-Both the self-hosted Bitmunk compiler and the Stage-0 bootstrap compiler target the exact same C11 ABI headers:
+The self-hosted Bitmunk compiler targets the C11 ABI headers under `include/`:
 
 - **[`include/bitmunk_rt.h`](../include/bitmunk_rt.h)**:
   - Overflow-checked `i64` arithmetic inline helpers (`bm_checked_{add,sub,mul,div,mod,neg}_i64`) guarding `INT64_MIN / -1`, `INT64_MIN % -1`, `-INT64_MIN`, and division by zero.
@@ -83,13 +76,8 @@ The native runtime workspace lives in [`runtime/`](../runtime/):
 
 ---
 
-## 3. Initial Stage-0 Bootstrap Compiler (`stage0/`)
+## 3. Frozen Minimal Stage-0 Bootstrap Seed (`stage0/`)
 
-The initial Stage-0 seed compiler (`bin/bitmunk-stage0`) and Acorn package manager (`bin/acorn`) live in [`stage0/`](../stage0/) as a standalone Cargo workspace with no compile-time dependency on `runtime/`:
+[`stage0/`](../stage0/) is a **frozen, minimal bootstrap-only seed compiler** producing only `bin/bitmunk-stage0` (`bitmunk-stage0 build <dir> [-o <out>] [--emit-c <path>]` and `--version`). It implements only the strict bootstrap language subset required to compile `src/` into `bitmunk-stage1` (and contains zero Acorn CLI, AI, concurrency, JSON codec, or full-language compiler logic).
 
-| Crate | Path | Key Modules & Responsibility |
-|---|---|---|
-| `bitmunk-ast` | `stage0/crates/bitmunk-ast` | `token.rs`, `lexer.rs` (bans `//` & `/* */`), `parser.rs` (LL(1) recursive-descent), `ast.rs` (serializable AST + α-renaming FNV-1a `structural_hash`). |
-| `bitmunk-sema` | `stage0/crates/bitmunk-sema` | `manifest.rs` (`acorn.bm`/`acorn.json` + FIPS 180-4 SHA-256 Merkle), `diagnostics.rs`, `arch_check.rs` (DAG, orphans, budgets, clones, stubs, TDD & dep-cap gates), `typecheck.rs` (7-pillar types, monomorphization, recursive enum cycle detection, taint/secret/purity/decide checks, `CheckedProgram`). |
-| `bitmunk-codegen` | `stage0/crates/bitmunk-codegen` | `bir.rs` (monomorphized type registration & topo sort), `schema.rs` (compile-time JSON Schema), `emit_types.rs` (C structs, ARC-boxed tagged unions, `BmTypeInfo`, `where` validators, JSON codecs), `emit_c.rs` (UB-free C11, `#line` directives, LIFO `defer`, `par`/`par_map`/`race`, `decide`/`answer`, atomic liveness counters, `TestBinary` & `AppBinary`). |
-| `bitmunk-cli` | `stage0/crates/bitmunk-cli` | `bitmunk-stage0` (`src/main.rs`) and `acorn` (`src/bin/acorn.rs`) CLIs orchestrating `paths.rs`, `pipeline.rs`, and `acorn.rs`. |
+**Development rule**: Never add new Bitmunk language or CLI features to `stage0/`. Implement every new feature once in `src/` (staying inside the bootstrap subset for `src/`'s own implementation) and `runtime/`. See [`stage0/README.md`](../stage0/README.md) for details.

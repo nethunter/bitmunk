@@ -143,21 +143,32 @@ EXTRACTED="${TMP_DIR}/bitmunk-${VERSION}-${TARGET}"
 
 mkdir -p "${INSTALL_DIR}"
 rm -rf "${INSTALL_DIR}/bin" "${INSTALL_DIR}/lib" "${INSTALL_DIR}/include"
-cp -R "${EXTRACTED}/bin" "${INSTALL_DIR}/bin"
+cp -PR "${EXTRACTED}/bin" "${INSTALL_DIR}/bin"
 cp -R "${EXTRACTED}/lib" "${INSTALL_DIR}/lib"
 cp -R "${EXTRACTED}/include" "${INSTALL_DIR}/include"
 if [ -f "${EXTRACTED}/README.md" ]; then
     cp "${EXTRACTED}/README.md" "${INSTALL_DIR}/README.md"
 fi
-chmod 0755 "${INSTALL_DIR}/bin/bitmunk" "${INSTALL_DIR}/bin/acorn"
+chmod 0755 "${INSTALL_DIR}/bin/bitmunk"
+if [ ! -e "${INSTALL_DIR}/bin/acorn" ] && [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
+    ln -sf bitmunk "${INSTALL_DIR}/bin/acorn"
+elif [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
+    chmod 0755 "${INSTALL_DIR}/bin/acorn"
+fi
 if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
     chmod 0755 "${INSTALL_DIR}/bin/bitmunk-stage0"
+fi
+if [ -f "${INSTALL_DIR}/bin/bmdock" ]; then
+    chmod 0755 "${INSTALL_DIR}/bin/bmdock"
 fi
 
 echo ""
 echo "Installed Bitmunk ${VERSION} to ${INSTALL_DIR}"
 echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk (self-hosted)"
-echo "  acorn:   ${INSTALL_DIR}/bin/acorn"
+echo "  acorn:   ${INSTALL_DIR}/bin/acorn (self-hosted -> bitmunk)"
+if [ -f "${INSTALL_DIR}/bin/bmdock" ]; then
+    echo "  bmdock:  ${INSTALL_DIR}/bin/bmdock"
+fi
 if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
     echo "  stage0:  ${INSTALL_DIR}/bin/bitmunk-stage0"
 fi

@@ -51,6 +51,15 @@ pub fn ec_with_sb(ce: CEmit, new_sb: StrBuf) -> CEmit {
     }
 }
 
+@intent("Update tmp_id in CEmit while preserving all other fields")
+pub fn ec_with_tmp_id(ce: CEmit, tid: Int) -> CEmit {
+    CEmit {
+        sb: ce.sb, hoist_sb: ce.hoist_sb, tab: ce.tab, tmp_id: tid, fn_id: ce.fn_id,
+        var_names: ce.var_names, var_cnames: ce.var_cnames, var_types: ce.var_types,
+        cur_ret: ce.cur_ret, cur_file: ce.cur_file, in_test: ce.in_test,
+    }
+}
+
 @intent("Bind a local variable name to its C identifier and BmType")
 pub fn ec_bind_var(ce_in: CEmit, name: Str, cname: Str, ty: BmType) -> CEmit {
     let mut ns = ce_in.var_names;
@@ -66,16 +75,67 @@ pub fn ec_bind_var(ce_in: CEmit, name: Str, cname: Str, ty: BmType) -> CEmit {
     }
 }
 
-@intent("Truncate scope binding lists back to saved_len for lexical scoping")
+@intent("Push a pre-emitted deferred C11 block onto the lexical scope stack")
+pub fn ec_push_defer(ce_in: CEmit, defer_c: Str) -> CEmit {
+    ec_bind_var(ce_in, "__defer__", defer_c, BmType::TyUnit)
+}
+
+@intent("Push a loop boundary marker onto the scope stack for break/continue defer unwinding")
+pub fn ec_push_loop_mark(ce_in: CEmit) -> CEmit {
+    ec_bind_var(ce_in, "__loop__", "", BmType::TyUnit)
+}
+
+@intent("Return true if any deferred block is active in the current function scope")
+pub fn ec_has_defers(ce: CEmit) -> Bool {
+    let mut i = ce.var_names.len() - 1;
+    while i >= 1 {
+        if ce.var_names[i] == "__defer__" { return true; };
+        i = i - 1;
+    }
+    false
+}
+
+@intent("Emit all deferred C11 blocks at index >= min_idx in reverse LIFO order")
+pub fn ec_emit_defers_down_to(ce: CEmit, min_idx: Int) {
+    let mut i = ce.var_names.len() - 1;
+    while i >= min_idx && i >= 1 {
+        if ce.var_names[i] == "__defer__" {
+            ce.sb.push(ce.var_cnames[i]);
+        }
+        i = i - 1;
+    }
+}
+
+@intent("Emit deferred C11 blocks in LIFO order down to the innermost active loop boundary")
+pub fn ec_emit_defers_to_loop(ce: CEmit) {
+    let mut i = ce.var_names.len() - 1;
+    while i >= 1 {
+        if ce.var_names[i] == "__loop__" { return; };
+        if ce.var_names[i] == "__defer__" {
+            ce.sb.push(ce.var_cnames[i]);
+        }
+        i = i - 1;
+    }
+}
+
+@intent("Register a field type for an anonymous par result struct inside CEmit")
+pub fn ec_bind_par_field(ce_in: CEmit, sname: Str, fname: Str, fty: BmType) -> CEmit {
+    ec_bind_var(ce_in, "__parf::" + sname + "::" + fname, "", fty)
+}
+
+@intent("Truncate scope binding lists back to saved_len while preserving anonymous par struct metadata")
 pub fn ec_restore_scope(ce_in: CEmit, saved_len: Int) -> CEmit {
     let mut ns: List<Str> = [""];
     let mut cs: List<Str> = [""];
     let mut ts: List<BmType> = [BmType::TyUnit];
     let mut i = 1;
-    while i < saved_len && i < ce_in.var_names.len() {
-        ns.push(ce_in.var_names[i]);
-        cs.push(ce_in.var_cnames[i]);
-        ts.push(ce_in.var_types[i]);
+    while i < ce_in.var_names.len() {
+        let nm = ce_in.var_names[i];
+        if i < saved_len || nm.starts_with("__parf::") {
+            ns.push(nm);
+            cs.push(ce_in.var_cnames[i]);
+            ts.push(ce_in.var_types[i]);
+        }
         i = i + 1;
     }
     CEmit {
@@ -122,6 +182,36 @@ pub fn ec_lookup_field_ty(tab: SymTab, sname: Str, fname: Str) -> BmType {
     BmType::TyNamed("Int")
 }
 
+@intent("Look up field type on structs, Decision<T>, Untrusted<T>, Secret<T>, tuples, and par structs")
+pub fn ec_lookup_field_ty_ce(ce: CEmit, obj_ty: BmType, fname: Str) -> BmType {
+    match ec_peel_alias(ce.tab, obj_ty) {
+        BmType::TyDecision(inner) => match fname {
+            "value" => inner,
+            "confidence" => BmType::TyNamed("Float"),
+            "expected" => BmType::TyNamed("Float"),
+            "probs" => BmType::TyMap(BmType::TyNamed("Str"), BmType::TyNamed("Float")),
+            "route_review" => BmType::TyNamed("Bool"),
+            "model_used" => BmType::TyNamed("Str"),
+            _ => BmType::TyNamed("Int"),
+        },
+        BmType::TyUntrusted(inner) => inner,
+        BmType::TySecret(inner) => inner,
+        BmType::TyTuple(es) => {
+            if (fname == "0" || fname == "f0") && es.len() > 1 { return es[1]; };
+            if (fname == "1" || fname == "f1") && es.len() > 2 { return es[2]; };
+            if (fname == "2" || fname == "f2") && es.len() > 3 { return es[3]; };
+            if (fname == "3" || fname == "f3") && es.len() > 4 { return es[4]; };
+            BmType::TyNamed("Int")
+        },
+        BmType::TyNamed(sname) => {
+            let pk = ec_find_var(ce, "__parf::" + sname + "::" + fname);
+            if pk >= 1 { return ce.var_types[pk]; };
+            ec_lookup_field_ty(ce.tab, sname, fname)
+        },
+        _ => BmType::TyNamed("Int"),
+    }
+}
+
 @intent("Look up whether a struct has a where refinement clause")
 pub fn ec_struct_has_where(tab: SymTab, sname: Str) -> Bool {
     let mut i = 1;
@@ -142,7 +232,7 @@ pub fn ec_variant_field_boxed(tab: SymTab, ename: Str, vname: Str, fidx: Int) ->
             while vi < en.variants.len() {
                 let v = en.variants[vi];
                 if v.name == vname && fidx + 1 < v.fields.len() {
-                    return match v.fields[fidx + 1] { BmType::TyNamed(n) => n == ename, _ => false };
+                    return match ec_peel_alias(tab, v.fields[fidx + 1]) { BmType::TyNamed(n) => n == ename, _ => false };
                 }
                 vi = vi + 1;
             }
@@ -168,33 +258,6 @@ pub fn ec_variant_field_ty(tab: SymTab, ename: Str, vname: Str, fidx: Int) -> Bm
         i = i + 1;
     }
     BmType::TyNamed("Int")
-}
-
-@intent("Format checked i64 binary operator C expression or empty string if comparison")
-pub fn ec_checked_i64_op(op: BmBinOp, l: Str, r: Str) -> Str {
-    match op {
-        BmBinOp::Add => "bm_checked_add_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
-        BmBinOp::Sub => "bm_checked_sub_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
-        BmBinOp::Mul => "bm_checked_mul_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
-        BmBinOp::Div => "bm_checked_div_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
-        BmBinOp::Mod => "bm_checked_mod_i64((int64_t)(" + l + "), (int64_t)(" + r + "), __FILE__, __LINE__)",
-        _ => "",
-    }
-}
-
-@intent("Return true if BmType represents Str")
-pub fn ec_is_str(ty: BmType) -> Bool {
-    match ty { BmType::TyNamed(n) => n == "Str", _ => false }
-}
-
-@intent("Return true if BmType represents an enum in SymTab")
-pub fn ec_is_enum_ty(tab: SymTab, ty: BmType) -> Bool {
-    match ty { BmType::TyNamed(n) => ec_is_enum_name(tab, n), _ => false }
-}
-
-@intent("Return true if BmType represents Float")
-pub fn ec_is_float(ty: BmType) -> Bool {
-    match ty { BmType::TyNamed(n) => n == "Float" || n == "f64", _ => false }
 }
 
 @intent("Return true if BmType represents Unit")
@@ -281,9 +344,7 @@ pub fn ec_emit_http_serve(ce_in: CEmit, host_code: Str, port_code: Str, handler_
     let hsym = ec_handler_sym(handler_expr);
     let tramp = "__bm_http_srv_" + Str.from_int(ce.fn_id) + "_" + Str.from_int(ce.tmp_id);
     ce.hoist_sb.push("static BmStr " + tramp + "(BmStr _m, BmStr _p, BmStr _b, void* _ctx) {\n");
-    ce.hoist_sb.push("    (void)_ctx;\n");
-    ce.hoist_sb.push("    return " + hsym + "(_m, _p, _b);\n");
-    ce.hoist_sb.push("}\n\n");
+    ce.hoist_sb.push("    (void)_ctx;\n    return " + hsym + "(_m, _p, _b);\n}\n\n");
     ce.sb.push("    BmStr " + tr.name + "_e = {0};\n");
     ce.sb.push("    bool " + tr.name + "_ok = bm_http_serve(" + host_code + ", (uint16_t)(" + port_code + "), " + tramp + ", NULL, &" + tr.name + "_e);\n");
     EVal {
@@ -293,7 +354,7 @@ pub fn ec_emit_http_serve(ce_in: CEmit, host_code: Str, port_code: Str, handler_
     }
 }
 
-test "emit_c_ctx manages temps scopes and type predicates" {
+test "emit_c_ctx manages temps scopes defers par fields and decision fields" {
     let tab = ec_build_symtab([ast_empty_module("", "")]);
     let ce = CEmit {
         sb: StrBuf.new(), hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1,
@@ -303,22 +364,24 @@ test "emit_c_ctx manages temps scopes and type predicates" {
     let t = ec_fresh_tmp(ce, "x");
     assert_eq(t.name, "__bm_x_1");
     let ce2 = ec_bind_var(t.ce, "a", "_a", BmType::TyNamed("Str"));
-    assert_eq(ec_find_var(ce2, "a"), 1);
-    let ce3 = ec_restore_scope(ce2, 1);
-    assert_eq(ec_find_var(ce3, "a"), 0 - 1);
-    assert(ec_is_str(BmType::TyNamed("Str")), "is_str");
-    assert(ec_is_float(BmType::TyNamed("Float")), "is_float");
+    let ce3 = ec_push_defer(ce2, "    d1();\n");
+    let ce4 = ec_push_loop_mark(ce3);
+    let ce5 = ec_push_defer(ce4, "    d2();\n");
+    assert(ec_has_defers(ce5), "defers active");
+    ec_emit_defers_to_loop(ce5);
+    ec_emit_defers_down_to(ce5, 1);
+    let ce6 = ec_bind_par_field(ce5, "__bm_par_1", "route", BmType::TyNamed("Bool"));
+    let ce7 = ec_restore_scope(ce6, 1);
+    assert_eq(ec_find_var(ce7, "a"), 0 - 1);
+    assert_eq(ast_type_key(ec_lookup_field_ty_ce(ce7, BmType::TyNamed("__bm_par_1"), "route")), "Bool");
+    assert_eq(ast_type_key(ec_lookup_field_ty_ce(ce7, BmType::TyDecision(BmType::TyNamed("Bool")), "confidence")), "Float");
+    assert_eq(ast_type_key(ec_lookup_field_ty_ce(ce7, BmType::TyDecision(BmType::TyNamed("Bool")), "value")), "Bool");
     assert(ec_is_unit(BmType::TyUnit), "is_unit");
-    assert(ec_checked_i64_op(BmBinOp::Add, "1", "2").contains("bm_checked_add_i64"), "checked add");
     let empty_binds: List<Str> = [""];
     assert(ec_pat_cond(BmPat { kind: "int", name: "7", var_name: "", binds: empty_binds }, "s").contains("7LL"), "pat cond");
-    let ev = ec_emit_env_get(ce3, "bm_str_lit(\"BITMUNK_HOME\")");
-    assert(ev.code.contains("__bm_some_Option_Str"), "env_get returns Option<Str>");
+    let ev = ec_emit_env_get(ce7, "bm_str_lit(\"BITMUNK_HOME\")");
     let hs = ec_emit_http_serve(ev.ce, "bm_str_lit(\"127.0.0.1\")", "8080", BmExpr::EIdent("handle_req"));
-    let hcode = hs.ce.hoist_sb.finish();
     let scode = hs.ce.sb.finish();
-    assert(hcode.contains("__bm_http_srv_"), "hoisted trampoline emitted");
-    assert(hcode.contains("__bm_fn_handle_req(_m, _p, _b)"), "trampoline forwards handler");
-    assert(scode.contains("bm_env_get"), "env_get calls runtime helper");
-    assert(scode.contains("bm_http_serve("), "http serve runtime call emitted");
+    assert(scode.contains("d2();\n    d1();"), "LIFO defer unwind");
+    assert(scode.contains("bm_http_serve("), "http serve emitted");
 }

@@ -1,0 +1,155 @@
+module bitmunk::sema_clone uses { crypto }
+
+import ast
+import manifest_scan
+import sema_types
+
+@intent("Count recursive statements in a 1-indexed statement list for clone threshold")
+fn sc_count_rec_stmts(ss: List<BmStmt>) -> Int {
+    let mut tot = ss.len() - 1;
+    let mut i = 1;
+    while i < ss.len() {
+        tot = tot + match ss[i] {
+            BmStmt::SWhile(_, b) => sc_count_rec_stmts(b),
+            BmStmt::SFor(_, _, b) => sc_count_rec_stmts(b),
+            BmStmt::SDefer(b) => sc_count_rec_stmts(b),
+            BmStmt::SExpr(ex, _) => match ex {
+                BmExpr::EIf(_, th, he, el) => sc_count_rec_stmts(th) + match he { true => sc_count_rec_stmts(el), false => 0 },
+                BmExpr::EBlock(b) => sc_count_rec_stmts(b),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        i = i + 1;
+    }
+    tot
+}
+
+@intent("Return 1-based alpha-renamed slot index for a local variable name, or 0 if global")
+fn sc_var_slot(vars: List<Str>, nm: Str) -> Int {
+    let mut i = vars.len() - 1;
+    while i >= 1 {
+        if vars[i] == nm { return i; };
+        i = i - 1;
+    }
+    0
+}
+
+@intent("Append alpha-normalized recursive structural signature of an expression list")
+fn sc_hash_exprs(sb: StrBuf, xs: List<BmExpr>, vars: List<Str>) {
+    sb.push("[" + Str.from_int(xs.len()) + ":");
+    let mut i = 1;
+    while i < xs.len() { sc_hash_expr(sb, xs[i], vars); sb.push(","); i = i + 1; }
+    sb.push("]");
+}
+
+@intent("Append alpha-normalized recursive structural signature of an expression")
+fn sc_hash_expr(sb: StrBuf, e: BmExpr, vars: List<Str>) {
+    match e {
+        BmExpr::ELitInt(v) => sb.push("I:" + Str.from_int(v)),
+        BmExpr::ELitFloat(v) => sb.push("F:" + v), BmExpr::ELitDec(v) => sb.push("D:" + v),
+        BmExpr::ELitDur(v) => sb.push("U:" + Str.from_int(v)), BmExpr::ELitStr(v) => sb.push("S:" + Str.from_int(v.len()) + ":" + v),
+        BmExpr::ELitChar(v) => sb.push("C:" + v), BmExpr::ELitBool(v) => sb.push("B:" + Str.from_bool(v)),
+        BmExpr::EIdent(nm) => { let sl = sc_var_slot(vars, nm); if sl > 0 { sb.push("$v" + Str.from_int(sl)); } else { sb.push("@" + nm); } },
+        BmExpr::EPath(a, b) => sb.push("P:" + a + "::" + b),
+        BmExpr::EUnary(op, x) => { sb.push("U" + ast_unop_sym(op) + "("); sc_hash_expr(sb, x, vars); sb.push(")"); },
+        BmExpr::EBinary(op, l, r) => { sb.push("("); sc_hash_expr(sb, l, vars); sb.push(ast_binop_sym(op)); sc_hash_expr(sb, r, vars); sb.push(")"); },
+        BmExpr::ECall(nm, a) => { sb.push("c:" + nm); sc_hash_exprs(sb, a, vars); },
+        BmExpr::ECallGen(nm, _, a) => { sb.push("cg:" + nm); sc_hash_exprs(sb, a, vars); },
+        BmExpr::EMethod(r, m, a) => { sb.push("m("); sc_hash_expr(sb, r, vars); sb.push("." + m); sc_hash_exprs(sb, a, vars); sb.push(")"); },
+        BmExpr::EMethodGen(r, m, _, a) => { sb.push("mg("); sc_hash_expr(sb, r, vars); sb.push("." + m); sc_hash_exprs(sb, a, vars); sb.push(")"); },
+        BmExpr::EField(o, f) => { sc_hash_expr(sb, o, vars); sb.push("." + f); },
+        BmExpr::EIndex(o, ix) => { sc_hash_expr(sb, o, vars); sb.push("["); sc_hash_expr(sb, ix, vars); sb.push("]"); },
+        BmExpr::ETry(x) => { sb.push("?("); sc_hash_expr(sb, x, vars); sb.push(")"); },
+        BmExpr::EStructLit(nm, fs) => { sb.push("st:" + nm + "{"); let mut i = 1; while i < fs.len() { sb.push(fs[i].name + ":"); sc_hash_expr(sb, fs[i].value, vars); sb.push(","); i = i + 1; } sb.push("}"); },
+        BmExpr::EList(es) => { sb.push("ls"); sc_hash_exprs(sb, es, vars); },
+        BmExpr::ETuple(es) => { sb.push("tp"); sc_hash_exprs(sb, es, vars); },
+        BmExpr::ETaggedStr(t, ps) => { sb.push("ts:" + t + "{"); let mut i = 1; while i < ps.len() { if ps[i].is_expr { sc_hash_expr(sb, ps[i].expr, vars); } else { sb.push("L:" + ps[i].text); }; i = i + 1; } sb.push("}"); },
+        BmExpr::EClosure(ps, _, _, b) => { sb.push("cl#" + Str.from_int(ps.len())); sc_hash_expr(sb, b, vars); },
+        BmExpr::EPar(fs, _, _) => { sb.push("par{"); let mut i = 1; while i < fs.len() { sb.push(fs[i].name + ":"); sc_hash_expr(sb, fs[i].expr, vars); i = i + 1; } sb.push("}"); },
+        BmExpr::EParMap(ls, _, _, _, _, mp) => { sb.push("pm("); sc_hash_expr(sb, ls, vars); sc_hash_expr(sb, mp, vars); sb.push(")"); },
+        BmExpr::ERace(bs, _, _) => { sb.push("rc"); sc_hash_exprs(sb, bs, vars); },
+        BmExpr::EIf(c, th, he, el) => { sb.push("if("); sc_hash_expr(sb, c, vars); sb.push("){"); let _t = sc_hash_stmts(sb, th, vars); sb.push("}"); if he { sb.push("el{"); let _e = sc_hash_stmts(sb, el, vars); sb.push("}"); }; },
+        BmExpr::EMatch(sc, arms) => { sb.push("ma("); sc_hash_expr(sb, sc, vars); sb.push("){"); let mut i = 1; while i < arms.len() { sb.push(arms[i].pat.kind + ":" + arms[i].pat.name + ":" + arms[i].pat.var_name + "=>"); sc_hash_expr(sb, arms[i].body, vars); sb.push(";"); i = i + 1; } sb.push("}"); },
+        BmExpr::EDecide(ty, c, q) => { sb.push("dc:" + ast_type_key(ty)); sc_hash_expr(sb, c, vars); sc_hash_expr(sb, q, vars); },
+        BmExpr::EAnswer(ty, c, p) => { sb.push("an:" + ast_type_key(ty)); sc_hash_expr(sb, c, vars); sc_hash_expr(sb, p, vars); },
+        BmExpr::EBlock(ss) => { sb.push("{"); let _b = sc_hash_stmts(sb, ss, vars); sb.push("}"); },
+        BmExpr::ENone => sb.push("N"),
+    }
+}
+
+@intent("Append alpha-normalized structural signature of a statement list tracking local bindings")
+fn sc_hash_stmts(sb: StrBuf, ss: List<BmStmt>, vars_in: List<Str>) -> List<Str> {
+    let mut vars = man_copy_str_list(vars_in);
+    let mut i = 1;
+    while i < ss.len() {
+        match ss[i] {
+            BmStmt::SLet(mu, nm, ht, ty, v) => { sb.push("l:" + Str.from_bool(mu) + ":" + match ht { true => ast_type_key(ty), false => "_" } + "="); sc_hash_expr(sb, v, vars); vars.push(nm); },
+            BmStmt::SAssign(l, v) => { sb.push("a:"); sc_hash_expr(sb, l, vars); sb.push("="); sc_hash_expr(sb, v, vars); },
+            BmStmt::SReturn(hv, v) => { sb.push("r:"); if hv { sc_hash_expr(sb, v, vars); }; },
+            BmStmt::SWhile(c, b) => { sb.push("w("); sc_hash_expr(sb, c, vars); sb.push("){"); let _w = sc_hash_stmts(sb, b, vars); sb.push("}"); },
+            BmStmt::SFor(nm, it, b) => { sb.push("f("); sc_hash_expr(sb, it, vars); sb.push("){"); let mut fv = man_copy_str_list(vars); fv.push(nm); let _f = sc_hash_stmts(sb, b, fv); sb.push("}"); },
+            BmStmt::SDefer(b) => { sb.push("d{"); let _d = sc_hash_stmts(sb, b, vars); sb.push("}"); },
+            BmStmt::SExpr(ex, semi) => { sb.push("e:" + Str.from_bool(semi) + ":"); sc_hash_expr(sb, ex, vars); },
+            BmStmt::SBreak => sb.push("brk"), BmStmt::SContinue => sb.push("cnt"),
+        }
+        sb.push(";");
+        i = i + 1;
+    }
+    vars
+}
+
+@intent("Detect whole-function alpha-invariant AST clones meeting max_clone_stmts threshold")
+pub fn sema_check_clones(mods: List<BmModule>, min_stmts: Int, issues_in: List<SemaIssue>) -> List<SemaIssue> {
+    let mut issues = issues_in;
+    if min_stmts < 2 { return issues; };
+    let mut hashes: List<Str> = [""];
+    let mut owners: List<Str> = [""];
+    let mut mi = 1;
+    while mi < mods.len() {
+        let mut fi = 1;
+        while fi < mods[mi].fns.len() {
+            let f = mods[mi].fns[fi];
+            if sc_count_rec_stmts(f.body) >= min_stmts {
+                let owner = mods[mi].name + "::" + f.name;
+                let sb = StrBuf.new();
+                let mut vars: List<Str> = [""];
+                let mut pi = 1;
+                while pi < f.params.len() { sb.push(ast_type_key(f.params[pi].ty) + ","); vars.push(f.params[pi].name); pi = pi + 1; }
+                sb.push("->" + ast_type_key(f.ret_ty) + "{");
+                let _v = sc_hash_stmts(sb, f.body, vars);
+                let h = crypto.sha256_hex(sb.finish());
+                let mut dup = "";
+                let mut si = 1;
+                while si < hashes.len() { if hashes[si] == h && owners[si] != owner { dup = owners[si]; break; }; si = si + 1; }
+                if dup != "" {
+                    issues.push(SemaIssue { code: "E_DUPLICATE_AST_CLONE", msg: "duplicate function body in " + owner + " matches " + dup, file: mods[mi].file, line: f.start_line });
+                } else { hashes.push(h); owners.push(owner); }
+            }
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    issues
+}
+
+test "sema_clone detects alpha-renamed duplicates and ignores distinct string builders" {
+    let mut m = ast_empty_module("cl", "cl.bm");
+    let mut f1 = ast_seed_fn(); f1.name = "dup_a"; f1.start_line = 2; f1.ret_ty = BmType::TyNamed("Int");
+    f1.params.push(BmParam { name: "x", ty: BmType::TyNamed("Int") });
+    f1.body.push(BmStmt::SLet(false, "a", false, BmType::TyUnit, BmExpr::EBinary(BmBinOp::Add, BmExpr::EIdent("x"), BmExpr::ELitInt(1))));
+    f1.body.push(BmStmt::SReturn(true, BmExpr::EBinary(BmBinOp::Mul, BmExpr::EIdent("a"), BmExpr::ELitInt(2))));
+    let mut f2 = ast_seed_fn(); f2.name = "dup_b"; f2.start_line = 10; f2.ret_ty = BmType::TyNamed("Int");
+    f2.params.push(BmParam { name: "y", ty: BmType::TyNamed("Int") });
+    f2.body.push(BmStmt::SLet(false, "b", false, BmType::TyUnit, BmExpr::EBinary(BmBinOp::Add, BmExpr::EIdent("y"), BmExpr::ELitInt(1))));
+    f2.body.push(BmStmt::SReturn(true, BmExpr::EBinary(BmBinOp::Mul, BmExpr::EIdent("b"), BmExpr::ELitInt(2))));
+    let mut f3 = ast_seed_fn(); f3.name = "diff_lit"; f3.start_line = 20; f3.ret_ty = BmType::TyNamed("Int");
+    f3.params.push(BmParam { name: "z", ty: BmType::TyNamed("Int") });
+    f3.body.push(BmStmt::SLet(false, "c", false, BmType::TyUnit, BmExpr::EBinary(BmBinOp::Add, BmExpr::EIdent("z"), BmExpr::ELitInt(9))));
+    f3.body.push(BmStmt::SReturn(true, BmExpr::EBinary(BmBinOp::Mul, BmExpr::EIdent("c"), BmExpr::ELitInt(2))));
+    m.fns.push(f1); m.fns.push(f2); m.fns.push(f3);
+    let mut mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(m);
+    let iss = sema_check_clones(mods, 2, [st_seed_issue()]);
+    assert_eq(iss.len(), 2);
+    assert_eq(iss[1].code, "E_DUPLICATE_AST_CLONE");
+}
