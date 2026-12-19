@@ -2085,6 +2085,50 @@ impl CEmitter {
         type_args: &[TypeExpr],
         args: &[Expr],
     ) -> Option<CExpr> {
+        if ns == "http" && method == "serve" && args.len() == 3 {
+            let host_e = self.emit_expr(w, &args[0]);
+            let port_e = self.emit_expr(w, &args[1]);
+            let handler_sym = match &args[2] {
+                Expr::Ident { name, .. } => self
+                    .fn_symbols
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("__bm_fn_{}", mangle_ident(name))),
+                Expr::Path { segments, .. } => {
+                    let joined = segments.join("::");
+                    self.fn_symbols
+                        .get(&joined)
+                        .cloned()
+                        .unwrap_or_else(|| format!("__bm_fn_{}", mangle_ident(&joined)))
+                }
+                _ => return None,
+            };
+            let hid = self.fresh_hoisted();
+            let tramp_fn = format!("__bm_http_srv_{hid}");
+            self.hoisted_defs.line(&format!(
+                "static BmStr {tramp_fn}(BmStr method, BmStr path, BmStr body, void* _ctx) {{"
+            ));
+            self.hoisted_defs.push_indent();
+            self.hoisted_defs.line("(void)_ctx;");
+            self.hoisted_defs
+                .line(&format!("return {handler_sym}(method, path, body);"));
+            self.hoisted_defs.pop_indent();
+            self.hoisted_defs.line("}");
+            let err = self.fresh_tmp("hsrv_e");
+            let ok = self.fresh_tmp("hsrv_ok");
+            let res_ty =
+                CheckedType::Result(Box::new(CheckedType::Unit), Box::new(CheckedType::Str));
+            let rk = mangle_type_key(&res_ty.mangled_name());
+            w.line(&format!("BmStr {err} = {{0}};"));
+            w.line(&format!(
+                "bool {ok} = bm_http_serve({}, (uint16_t)({}), {tramp_fn}, NULL, &{err});",
+                host_e.code, port_e.code
+            ));
+            return Some(CExpr {
+                code: format!("({ok} ? __bm_ok_{rk}(BM_UNIT) : __bm_err_{rk}({err}))"),
+                ty: res_ty,
+            });
+        }
         let evaled: Vec<CExpr> = args.iter().map(|a| self.emit_expr(w, a)).collect();
         match (ns, method) {
             ("Json", "decode_validated") if !type_args.is_empty() && evaled.len() == 1 => {
@@ -2496,6 +2540,14 @@ impl CEmitter {
             }),
             ("Str", "from_bool") if evaled.len() == 1 => Some(CExpr {
                 code: format!("bm_bool_to_str({})", evaled[0].code),
+                ty: CheckedType::Str,
+            }),
+            ("Str", "from_decimal") if evaled.len() == 1 => Some(CExpr {
+                code: format!("bm_dec_to_str({})", evaled[0].code),
+                ty: CheckedType::Str,
+            }),
+            ("Str", "from_uuid") if evaled.len() == 1 => Some(CExpr {
+                code: format!("bm_uuid_to_str({})", evaled[0].code),
                 ty: CheckedType::Str,
             }),
             _ => None,

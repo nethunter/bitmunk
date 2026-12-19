@@ -817,6 +817,233 @@ pub unsafe extern "C" fn bm_http_serve_once(
     }
 }
 
+async fn handle_http_conn(
+    mut stream: tokio::net::TcpStream,
+    handler_fn: unsafe extern "C" fn(BmStr, BmStr, BmStr, *mut c_void) -> BmStr,
+    ctx_ptr: SendMutPtr,
+) -> Result<(), String> {
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+    const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("read failed: {}", e))?;
+        if n == 0 {
+            break None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_header_end(&buf) {
+            break Some(pos);
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            let resp = b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp).await;
+            let _ = stream.flush().await;
+            return Ok(());
+        }
+    };
+
+    if buf.is_empty() {
+        return Ok(());
+    }
+
+    let (head_bytes, mut body_bytes) = match header_end {
+        Some(pos) => (buf[..pos].to_vec(), buf[(pos + 4)..].to_vec()),
+        None => (buf, Vec::new()),
+    };
+
+    let head_str = String::from_utf8_lossy(&head_bytes);
+    let mut lines = head_str.split("\r\n");
+    let req_line = lines.next().unwrap_or("");
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+
+    let mut content_length: usize = 0;
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = val.trim().parse::<usize>().unwrap_or(0);
+            }
+        }
+    }
+
+    if content_length > MAX_BODY_BYTES {
+        let body = b"{\"ok\":false,\"error\":\"payload too large\"}";
+        let hdr = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(hdr.as_bytes()).await;
+        let _ = stream.write_all(body).await;
+        let _ = stream.flush().await;
+        return Ok(());
+    }
+
+    while body_bytes.len() < content_length {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("read body failed: {}", e))?;
+        if n == 0 {
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk[..n]);
+        if body_bytes.len() > MAX_BODY_BYTES {
+            break;
+        }
+    }
+    if body_bytes.len() > content_length {
+        body_bytes.truncate(content_length);
+    }
+
+    let is_head = method.eq_ignore_ascii_case("HEAD");
+    let resp_bytes = tokio::task::spawn_blocking(move || {
+        let m = BmStr::from_rust_str(&method);
+        let p = BmStr::from_rust_str(&path);
+        let b = BmStr::from_rust_bytes(&body_bytes);
+        let r = unsafe { handler_fn(m, p, b, ctx_ptr.as_ptr()) };
+        let out = r.as_bytes().to_vec();
+        bm_str_release(m);
+        bm_str_release(p);
+        bm_str_release(b);
+        bm_str_release(r);
+        out
+    })
+    .await
+    .map_err(|e| format!("handler task failed: {}", e))?;
+
+    if resp_bytes.starts_with(b"HTTP/1.1 ") {
+        if let Some(pos) = find_header_end(&resp_bytes) {
+            let resp_head = String::from_utf8_lossy(&resp_bytes[..pos]);
+            let resp_body = &resp_bytes[(pos + 4)..];
+            let has_cl = resp_head.split("\r\n").any(|l| {
+                l.len() >= 15 && l[..15].eq_ignore_ascii_case("content-length:")
+            });
+            let final_head = if has_cl {
+                format!("{}\r\n\r\n", resp_head)
+            } else {
+                let has_conn = resp_head.split("\r\n").any(|l| {
+                    l.len() >= 11 && l[..11].eq_ignore_ascii_case("connection:")
+                });
+                if has_conn {
+                    format!("{}\r\nContent-Length: {}\r\n\r\n", resp_head, resp_body.len())
+                } else {
+                    format!(
+                        "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp_head,
+                        resp_body.len()
+                    )
+                }
+            };
+            stream
+                .write_all(final_head.as_bytes())
+                .await
+                .map_err(|e| format!("write header failed: {}", e))?;
+            if !is_head {
+                stream
+                    .write_all(resp_body)
+                    .await
+                    .map_err(|e| format!("write body failed: {}", e))?;
+            }
+            stream
+                .flush()
+                .await
+                .map_err(|e| format!("flush failed: {}", e))?;
+            let _ = stream.shutdown().await;
+            return Ok(());
+        }
+    }
+
+    let trimmed = resp_bytes
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace());
+    let content_type = if matches!(trimmed, Some(b'{') | Some(b'[')) {
+        "application/json; charset=utf-8"
+    } else if resp_bytes.starts_with(b"<!DOCTYPE")
+        || resp_bytes.starts_with(b"<!doctype")
+        || resp_bytes.starts_with(b"<html")
+    {
+        "text/html; charset=utf-8"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        content_type,
+        resp_bytes.len()
+    );
+    stream
+        .write_all(header.as_bytes())
+        .await
+        .map_err(|e| format!("write header failed: {}", e))?;
+    if !is_head {
+        stream
+            .write_all(&resp_bytes)
+            .await
+            .map_err(|e| format!("write body failed: {}", e))?;
+    }
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("flush failed: {}", e))?;
+    let _ = stream.shutdown().await;
+    Ok(())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_http_serve(
+    host: BmStr,
+    port: u16,
+    handler: Option<unsafe extern "C" fn(BmStr, BmStr, BmStr, *mut c_void) -> BmStr>,
+    user_ctx: *mut c_void,
+    out_err: *mut BmStr,
+) -> bool {
+    let Some(handler_fn) = handler else {
+        unsafe { write_err(out_err, "bm_http_serve called with null handler") };
+        return false;
+    };
+    let raw_host = host.to_owned_string();
+    let bind_host = if raw_host.trim().is_empty() {
+        "0.0.0.0".to_string()
+    } else {
+        raw_host.trim().to_string()
+    };
+    let ctx_ptr = SendMutPtr(user_ctx);
+
+    let res: Result<(), String> = block_on(async move {
+        let listener = TcpListener::bind((bind_host.as_str(), port))
+            .await
+            .map_err(|e| format!("bind {}:{} failed: {}", bind_host, port, e))?;
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(async move {
+                        let _ = handle_http_conn(stream, handler_fn, ctx_ptr).await;
+                    });
+                }
+                Err(e) => {
+                    eprintln!("http accept warning: {}", e);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+    });
+
+    match res {
+        Ok(()) => true,
+        Err(msg) => {
+            unsafe { write_err(out_err, &msg) };
+            false
+        }
+    }
+}
+
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }

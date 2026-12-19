@@ -21,7 +21,7 @@ fn ec_emit_where_validators(sb: StrBuf, tab: SymTab) {
             sb.push("static bool __bm_validate_" + cn + "(const " + cn + "* _self, BmStr* _err) {\n");
             sb.push("    (void)_self; (void)_err;\n");
             let mut ce = CEmit {
-                sb: sb, tab: tab, tmp_id: 0,
+                sb: sb, hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 0,
                 var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
                 cur_ret: BmType::TyNamed("Bool"), cur_file: "", in_test: false,
             };
@@ -57,10 +57,10 @@ fn ec_emit_fn_proto(sb: StrBuf, fd: BmFnDecl) {
 }
 
 @intent("Emit a single function definition body")
-fn ec_emit_fn_def(sb: StrBuf, tab: SymTab, fd: BmFnDecl, fn_idx: Int) {
+fn ec_emit_fn_def(sb: StrBuf, hoist_sb: StrBuf, tab: SymTab, fd: BmFnDecl, fn_idx: Int) {
     sb.push("static " + ec_c_type(fd.ret_ty) + " __bm_fn_" + ec_mangle(fd.name) + "(");
     let mut ce = CEmit {
-        sb: sb, tab: tab, tmp_id: 0,
+        sb: sb, hoist_sb: hoist_sb, tab: tab, tmp_id: 0, fn_id: fn_idx,
         var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
         cur_ret: fd.ret_ty, cur_file: fd.module_name, in_test: false,
     };
@@ -102,25 +102,29 @@ pub fn emit_program_c(mods: List<BmModule>, uses_ai: Bool, is_test: Bool) -> Str
     }
     sb.push("\n");
     ec_emit_where_validators(sb, tab);
+    let hoist_sb = StrBuf.new();
+    let body_sb = StrBuf.new();
     fi = 1;
     while fi < tab.fns.len() {
-        ec_emit_fn_def(sb, tab, tab.fns[fi], fi);
+        ec_emit_fn_def(body_sb, hoist_sb, tab, tab.fns[fi], fi);
         fi = fi + 1;
     }
     if is_test {
         let mut ti = 1;
         while ti < tab.tests.len() {
             let td = tab.tests[ti];
-            sb.push("static void __bm_test_" + Str.from_int(ti) + "(void) {\n");
+            body_sb.push("static void __bm_test_" + Str.from_int(ti) + "(void) {\n");
             let tce = CEmit {
-                sb: sb, tab: tab, tmp_id: 0,
+                sb: body_sb, hoist_sb: hoist_sb, tab: tab, tmp_id: 0, fn_id: tab.fns.len() + ti,
                 var_names: [""], var_cnames: [""], var_types: [BmType::TyUnit],
                 cur_ret: BmType::TyUnit, cur_file: td.module_name, in_test: true,
             };
             let _ = ec_emit_block(tce, td.body, false);
-            sb.push("}\n\n");
+            body_sb.push("}\n\n");
             ti = ti + 1;
         }
+        sb.push(hoist_sb.finish());
+        sb.push(body_sb.finish());
         sb.push("int main(void) {\n    int64_t passed = 0, failed = 0;\n");
         ti = 1;
         while ti < tab.tests.len() {
@@ -132,6 +136,8 @@ pub fn emit_program_c(mods: List<BmModule>, uses_ai: Bool, is_test: Bool) -> Str
         sb.push("    printf(\"{\\\"passed\\\":%\" PRId64 \",\\\"failed\\\":%\" PRId64 \"}\\n\", passed, failed);\n");
         sb.push("    return failed > 0 ? 1 : 0;\n}\n");
     } else {
+        sb.push(hoist_sb.finish());
+        sb.push(body_sb.finish());
         let mut main_ret = BmType::TyUnit;
         let mut has_main = false;
         fi = 1;
@@ -173,4 +179,18 @@ test "emit_program_c produces deterministic C11 with where validators and checke
     assert(c1.contains("bm_checked_add_i64"), "checked arithmetic emitted");
     assert(c1.contains("atomic_fetch_add_explicit"), "liveness counter emitted");
     assert(!c1.contains("bitmunk_ai.h"), "no AI header for pure module");
+}
+
+test "emit_program_c emits hoisted trampoline for http.serve" {
+    let src = "module srv uses { net }\nfn handle_req(m: Str, p: Str, b: Str) -> Str { \"ok\" }\npub fn main() -> Int { let _ = http.serve(\"127.0.0.1\", 8080, handle_req); 0 }";
+    let pr = parse_source(src, "srv.bm");
+    assert(pr.ok, "server sample parses");
+    let mut mods: List<BmModule> = [ast_empty_module("", "")];
+    mods.push(pr.mod_val);
+    let c1 = emit_program_c(mods, false, false);
+    let c2 = emit_program_c(mods, false, false);
+    assert_eq(c1, c2);
+    assert(c1.contains("__bm_http_srv_"), "hoisted trampoline emitted");
+    assert(c1.contains("bm_http_serve("), "bm_http_serve runtime call emitted");
+    assert(c1.contains("__bm_fn_handle_req(_m, _p, _b)"), "trampoline calls handler");
 }

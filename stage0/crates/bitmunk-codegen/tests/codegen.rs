@@ -511,6 +511,49 @@ pub fn main() -> Int {
 }
 
 #[test]
+fn http_serve_and_str_conversions_emit_valid_c11() {
+    let src = r#"
+module demo.srv uses { net }
+
+pub fn handle_req(method: Str, path: Str, body: Str) -> Str {
+    return method + " " + path + " " + body;
+}
+
+pub fn format_meta(amount: Decimal, id: Uuid) -> Str {
+    return Str.from_decimal(amount) + ":" + Str.from_uuid(id);
+}
+
+pub fn main() -> Int {
+    let _meta = format_meta(19.99d, Uuid.v4());
+    let res = http.serve("0.0.0.0", 8080, handle_req);
+    return match res {
+        Ok(_) => 0,
+        Err(_e) => 1,
+    };
+}
+"#;
+    let checked = parse_and_check(src);
+    let c = emit_c(
+        &checked,
+        &CodegenOptions {
+            mode: EmitMode::AppBinary {
+                ai_profile: None,
+                emit_liveness: false,
+                liveness_path: ".bitmunk/liveness.json".to_string(),
+            },
+            emit_line_directives: false,
+        },
+    )
+    .expect("emit_c http.serve");
+
+    assert!(c.contains("bm_http_serve("));
+    assert!(c.contains("__bm_http_srv_"));
+    assert!(c.contains("bm_dec_to_str("));
+    assert!(c.contains("bm_uuid_to_str("));
+    check_c11_syntax(&c, "http_serve_and_conv");
+}
+
+#[test]
 fn liveness_cov_sites_follow_exact_label_convention() {
     let src = r#"
 module cov.mod uses { io }

@@ -409,9 +409,19 @@ bool bm_http_request(
     BmStr* out_err
 );
 
+typedef BmStr (*BmHttpHandlerFn)(BmStr method, BmStr path, BmStr body, void* user_ctx);
+
 bool bm_http_serve_once(
     uint16_t port,
-    BmStr (*handler)(BmStr method, BmStr path, BmStr body, void* user_ctx),
+    BmHttpHandlerFn handler,
+    void* user_ctx,
+    BmStr* out_err
+);
+
+bool bm_http_serve(
+    BmStr host,
+    uint16_t port,
+    BmHttpHandlerFn handler,
     void* user_ctx,
     BmStr* out_err
 );

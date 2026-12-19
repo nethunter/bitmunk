@@ -1601,6 +1601,12 @@ impl TypeChecker {
                         name: name.clone(),
                         args: Vec::new(),
                     })
+                } else if let Some(func) = self.functions.get(name).cloned() {
+                    self.record_call(name);
+                    ExprInfo::pure(CheckedType::Fn {
+                        params: func.params.into_iter().map(|p| p.ty).collect(),
+                        ret: Box::new(func.ret_type),
+                    })
                 } else {
                     ExprInfo::unknown()
                 }
@@ -3081,6 +3087,9 @@ fn static_method_return_type(
         ("http", "get") | ("http", "post_json") | ("http", "request") => {
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
         }
+        ("http", "serve") => {
+            CheckedType::Result(Box::new(CheckedType::Unit), Box::new(CheckedType::Str))
+        }
         ("crypto", "sha256_hex") | ("crypto", "hmac_sha256_hex") => CheckedType::Str,
         ("crypto", "argon2_hash") => {
             CheckedType::Result(Box::new(CheckedType::Str), Box::new(CheckedType::Str))
@@ -3089,7 +3098,11 @@ fn static_method_return_type(
         ("bytes", "from_str") | ("bytes", "gzip") | ("bytes", "concat") => CheckedType::Bytes,
         ("bytebuf", "new") => CheckedType::ByteBuf,
         ("strbuf", "new") => CheckedType::StrBuf,
-        ("str", "from_int") | ("str", "from_float") | ("str", "from_bool") => CheckedType::Str,
+        ("str", "from_int")
+        | ("str", "from_float")
+        | ("str", "from_bool")
+        | ("str", "from_decimal")
+        | ("str", "from_uuid") => CheckedType::Str,
         ("json", "parse") => {
             CheckedType::Result(Box::new(CheckedType::Json), Box::new(CheckedType::Str))
         }

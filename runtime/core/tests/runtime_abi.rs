@@ -514,6 +514,87 @@ fn http_serve_once_get_and_post() {
 }
 
 #[test]
+fn http_serve_concurrent_get_post_and_custom_response() {
+    unsafe extern "C" fn router_handler(
+        method: BmStr,
+        path: BmStr,
+        body: BmStr,
+        _ctx: *mut c_void,
+    ) -> BmStr {
+        let m = method.to_owned_string();
+        let p = path.to_owned_string();
+        let b = body.to_owned_string();
+        let resp = if p.starts_with("/custom") {
+            format!(
+                "HTTP/1.1 201 Created\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<h1>{} {}</h1>",
+                m, p
+            )
+        } else {
+            format!("{{\"method\":\"{}\",\"path\":\"{}\",\"body\":\"{}\"}}", m, p, b)
+        };
+        BmStr::from_rust_str(&resp)
+    }
+
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let _srv = std::thread::spawn(move || unsafe {
+        let host = cstr_bm("127.0.0.1");
+        let mut err = BmStr::empty();
+        let _ = bm_http_serve(host, port, Some(router_handler), std::ptr::null_mut(), &mut err);
+    });
+    std::thread::sleep(Duration::from_millis(80));
+
+    let t1 = std::thread::spawn(move || unsafe {
+        let mut status = 0i32;
+        let mut body = BmStr::empty();
+        let mut err = BmStr::empty();
+        let url = cstr_bm(&format!("http://127.0.0.1:{}/items?q=bitmunk", port));
+        assert!(bm_http_get(url, &mut status, &mut body, &mut err));
+        assert_eq!(status, 200);
+        let text = str_to_rust(body);
+        assert!(text.contains("/items?q=bitmunk"));
+        bm_str_release(url);
+        bm_str_release(body);
+    });
+
+    let t2 = std::thread::spawn(move || unsafe {
+        let mut status = 0i32;
+        let mut body = BmStr::empty();
+        let mut err = BmStr::empty();
+        let url = cstr_bm(&format!("http://127.0.0.1:{}/custom", port));
+        assert!(bm_http_get(url, &mut status, &mut body, &mut err));
+        assert_eq!(status, 201);
+        assert_eq!(str_to_rust(body), "<h1>GET /custom</h1>");
+        bm_str_release(url);
+        bm_str_release(body);
+    });
+
+    let t3 = std::thread::spawn(move || unsafe {
+        let headers = bm_map_new(std::mem::size_of::<BmStr>());
+        let mut status = 0i32;
+        let mut body = BmStr::empty();
+        let mut err = BmStr::empty();
+        let url = cstr_bm(&format!("http://127.0.0.1:{}/submit", port));
+        let payload = cstr_bm("hello");
+        assert!(bm_http_post_json(url, payload, headers, &mut status, &mut body, &mut err));
+        assert_eq!(status, 200);
+        let text = str_to_rust(body);
+        assert!(text.contains("\"method\":\"POST\""));
+        assert!(text.contains("\"body\":\"hello\""));
+        bm_str_release(url);
+        bm_str_release(payload);
+        bm_str_release(body);
+        bm_map_release(headers);
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+    t3.join().unwrap();
+}
+
+#[test]
 fn liveness_delta_merge_and_sigusr1() {
     let dir = format!("/tmp/bm_live_test_{}", std::process::id());
     let path = format!("{}/.bitmunk/liveness.json", dir);
