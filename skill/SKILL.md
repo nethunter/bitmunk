@@ -1,11 +1,11 @@
 ---
 name: bitmunk-lang
-description: Write, check, build, package, and maintain Bitmunk (.bm) programs with its LL(1) grammar, 10 anti-pitfall compiler rules, 7-pillar data types and where refinements, first-party AI primitives (decide<T>, answer<T>), colorless M:N structured concurrency (par, par_map, race), Acorn package manager, LLM JSON maintenance commands, and generic web primitives.
+description: Write, check, build, package, deploy, and maintain Bitmunk (.bm) programs with its LL(1) grammar, 10 anti-pitfall compiler rules, 7-pillar data types and where refinements, first-party AI primitives (decide<T>, answer<T>), colorless M:N structured concurrency (par, par_map, race), Acorn package manager, bmdock FROM scratch OCI container packaging, LLM JSON maintenance commands, and generic web primitives.
 ---
 
 # Bitmunk (`.bm`) Language & Tooling
 
-Bitmunk is a statically typed, compiled, native-ELF language designed to be written and maintained safely by both humans and LLMs. It compiles `.bm` source to strict C11 (linked against `libbitmunk_rt.a` and, only when `uses_ai == true`, `libbitmunk_ai.a`).
+Bitmunk is a statically typed, compiled, native-ELF language designed to be written and maintained safely by both humans and LLMs. It compiles `.bm` source to strict C11 (linked against slim `libbitmunk_core.a` by default, `libbitmunk_rt.a` when `net`/concurrency/AI are used, and `libbitmunk_ai.a` only when `uses_ai == true`).
 
 ## 1. Canonical LL(1) Syntax & 10 Anti-Pitfall Compiler Rules
 
@@ -156,12 +156,12 @@ Package {
         max_clone_stmts: 8,
     },
     deps: [
-        Dep { name: "bm_web_kit", path: "../bm_web_kit", allow_uses: ["crypto"] },
+        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto"] },
     ],
 }
 ```
 
-Commands (standalone `acorn` binary built from `acorn/`):
+Commands (standalone `acorn` binary built from `core/acorn/`):
 - `acorn templates [--json]` — list quick-start & binding templates (`cli`, `lib`, `web`, `ai-agent`, `macos-ui`, `android-app`, `ffi-binding`)
 - `acorn new <name> [-t/--template <id>] [--lib]` — scaffold a package with `acorn.bm`, `acorn.lock.json`, and starter sources
 - `acorn add <name> --path <dir> [--store] [--version <v>] --allow-uses <caps>` — add a dependency (optionally imported into `~/.acorn/store/v1/<sha256>`)

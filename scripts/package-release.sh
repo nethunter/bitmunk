@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Package a standalone Bitmunk release tarball containing:
 #   bin/bitmunk (offline self-hosted compiler), bin/acorn (standalone package manager)
-#   optional bin/bmdock (+ bin/acorn-dock symlink), optional bin/bitmunk-stage0
+#   optional bin/bmdock, optional bin/bitmunk-stage0
 #   lib/libbitmunk_core.a, lib/libbitmunk_rt.a, lib/libbitmunk_ai.a (+ optional lib/musl/*)
 #   include/bitmunk_{core,os,crypto,net,ai}.h
 #   README.md
@@ -69,7 +69,6 @@ fi
 if [[ -f "${BIN_DIR}/bmdock" ]]; then
   cp "${BIN_DIR}/bmdock" "${PKG_DIR}/bin/bmdock"
   chmod 0755 "${PKG_DIR}/bin/bmdock"
-  ln -sf bmdock "${PKG_DIR}/bin/acorn-dock"
   BINS_TO_STRIP+=("${PKG_DIR}/bin/bmdock")
 fi
 

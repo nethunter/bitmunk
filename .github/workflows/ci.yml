@@ -50,14 +50,14 @@ jobs:
       - name: Rebuild self-hosted Bitmunk & Acorn without Cargo
         run: make selfhost
 
-      - name: Verify self-hosted compiler, standalone Acorn CLI, and plugin dispatch
+      - name: Verify self-hosted compiler, standalone Acorn CLI, and bmdock
         run: |
           ./bin/bitmunk --version | grep -q "self-hosted"
           test ! -L ./bin/acorn
           ./bin/acorn --version | grep -q "^acorn "
           ./bin/acorn templates --json >/dev/null
           make tools
-          ./bin/acorn dock --help >/dev/null
+          ./bin/bmdock --help >/dev/null
           make test-selfhost
           make test-acorn
 

@@ -173,13 +173,11 @@ fn db_extract_root_merkle(smap: Str) -> Str {
     return "";
 }
 
-@intent("Locate prebuilt acorn-dock/bmdock binary or build it from <home>/tools/bmdock")
+@intent("Locate prebuilt bmdock binary or build it from <home>/tools/bmdock")
 fn db_locate_or_build_bmdock(home: Str, exe_path: Str) -> Str {
     var env_b = "";
     match env.get("BMDOCK_BIN") { .Some(v) => { env_b = v; }, .None => { env_b = ""; }, }
     if env_b != "" && fs.exists(env_b) { return env_b; }
-    let b0 = home + "/bin/acorn-dock";
-    if fs.exists(b0) { return b0; }
     let b1 = home + "/bin/bmdock";
     if fs.exists(b1) { return b1; }
     let bmdock_dir = home + "/tools/bmdock";
@@ -192,8 +190,6 @@ fn db_locate_or_build_bmdock(home: Str, exe_path: Str) -> Str {
         let bo = drv_parse_args(bo_args);
         if drv_build(bo, true) == 0 && fs.exists(b2) { return b2; }
     }
-    let sib0 = drv_dirname(exe_path) + "/acorn-dock";
-    if fs.exists(sib0) { return sib0; }
     let sib = drv_dirname(exe_path) + "/bmdock";
     if fs.exists(sib) { return sib; }
     return "bmdock";

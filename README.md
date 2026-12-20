@@ -122,7 +122,7 @@ Each release archive is self-contained:
 - `bin/bitmunk` — Offline self-hosted Bitmunk compiler
 - `bin/acorn` — Standalone Acorn package manager & plugin host (`acorn <cmd>` dispatches to `acorn-<cmd>`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (when packaged)
-- `bin/bmdock` & `bin/acorn-dock` — Optional `FROM scratch` OCI container builder plugin
+- `bin/bmdock` — Optional standalone `FROM scratch` OCI container builder
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto runtime (ARC, collections, JSON, Decimal, Uuid, gzip, fs/env/proc, liveness, SHA-256/HMAC/Argon2 — zero tokio/reqwest/HTTP/AI)
 - `lib/libbitmunk_rt.a` — Full native runtime (adds M:N scheduler + HTTP client/server)
 - `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
@@ -160,7 +160,7 @@ Once bootstrapped, artifacts live in `bin/` and `lib/`:
 - `bin/bitmunk` — **Offline self-hosted Bitmunk compiler** (built from `core/compiler/`, zero `net` capability)
 - `bin/acorn` — **Standalone Acorn package manager & plugin host** (built from `core/acorn/` by `bin/bitmunk`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (from `core/stage0/`, used only to compile `core/compiler/` into Stage 1)
-- `bin/bmdock` & `bin/acorn-dock` — `FROM scratch` OCI container builder plugin (built with `make tools`)
+- `bin/bmdock` — Standalone `FROM scratch` OCI container builder (built with `make tools`)
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto native runtime (zero tokio/reqwest/HTTP/AI)
 - `lib/libbitmunk_rt.a` — Full native runtime (adds `bm-net`: M:N scheduler + HTTP client/server)
 - `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
@@ -201,9 +201,9 @@ acorn deadcode hello_bm --json
 acorn map hello_bm --json
 acorn store status
 acorn search macos
-# Compile directly to a single-binary FROM scratch Docker/OCI image (powered by bmdock / acorn dock)
+# Compile directly to a single-binary FROM scratch Docker/OCI image (powered by bmdock)
 make runtime-musl tools
-acorn dock build examples/web_primitives_poc -t bitmunk/web_primitives_poc:v1 --load
+bitmunk build examples/web_primitives_poc --docker -t bitmunk/web_primitives_poc:v1 --load
 docker run --rm --read-only bitmunk/web_primitives_poc:v1
 
 # Daemonless push directly to an OCI registry (no Docker daemon required)
@@ -243,14 +243,14 @@ bitmunk/
 │   └── stage0/                 # Frozen minimal Stage-0 bootstrap-only seed compiler (Rust)
 ├── packages/                   # Reusable ecosystem .bm libraries
 │   └── bm_web_kit/             # SQL/HTML safe interpolation, Secret<T>, crypto helpers
-├── tools/                      # Decoupled Acorn CLI plugins (acorn-<cmd>)
-│   └── bmdock/                 # Scratch Docker/OCI container builder (acorn dock / bin/bmdock)
+├── tools/                      # Standalone Bitmunk tools
+│   └── bmdock/                 # Standalone FROM scratch Docker/OCI container builder (bin/bmdock)
 ├── apps/                       # First-party applications built with Bitmunk
 │   ├── website/                # Native Bitmunk HTTP server powering bitmunk.ai
 │   └── registry/               # Native Bitmunk Acorn package registry (Firestore + Firebase CDN)
 ├── examples/                   # ai_triage_engine, web_primitives_poc
 ├── scripts/                    # bootstrap.sh, package-release.sh, install.sh
-├── Makefile                    # Entrypoints: make, selfhost, runtime-musl, tools, apps, test
+├── Makefile                    # Entrypoints: make, selfhost, runtime-musl, tools, test
 ├── skill/SKILL.md              # Agent skill for writing and maintaining Bitmunk code
 └── docs/                       # Full language, AI, Acorn, diagnostic, and compiler documentation
 ```

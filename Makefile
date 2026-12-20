@@ -1,4 +1,4 @@
-.PHONY: all core bootstrap selfhost runtime runtime-musl stage0 acorn tools apps test test-core test-selfhost test-acorn test-packages test-tools test-apps test-examples test-runtime test-stage0 clean
+.PHONY: all core bootstrap selfhost runtime runtime-musl stage0 acorn tools test test-core test-selfhost test-acorn test-packages test-tools test-apps test-examples test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
@@ -18,7 +18,7 @@ selfhost:
 	@mkdir -p $(BOOTSTRAP_DIR) $(ROOT)/bin
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test "$(COMPILER_DIR)"
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(COMPILER_DIR)" -o $(BOOTSTRAP_DIR)/bitmunk-next --emit-c $(BOOTSTRAP_DIR)/next.c
-	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(COMPILER_DIR)" -o $(BOOTSTRAP_DIR)/bitmunk-verify --emit-c $(BOOTSTRAP_DIR)/verify.c
+	BITMUNK_HOME="$(ROOT)" $(BOOTSTRAP_DIR)/bitmunk-next build "$(COMPILER_DIR)" -o $(BOOTSTRAP_DIR)/bitmunk-verify --emit-c $(BOOTSTRAP_DIR)/verify.c
 	diff -u $(BOOTSTRAP_DIR)/next.c $(BOOTSTRAP_DIR)/verify.c
 	cp $(BOOTSTRAP_DIR)/bitmunk-next $(ROOT)/bin/bitmunk
 	rm -f $(ROOT)/bin/acorn
@@ -51,13 +51,7 @@ acorn:
 
 tools:
 	@mkdir -p $(ROOT)/bin
-	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build tools/bmdock --release -o $(ROOT)/bin/bmdock
-	ln -sf bmdock $(ROOT)/bin/acorn-dock
-
-apps:
-	@mkdir -p $(ROOT)/bin
-	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build apps/website --release -o $(ROOT)/bin/bitmunk-site
-	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn build apps/registry --release -o $(ROOT)/bin/acorn-registry
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build tools/bmdock --release -o $(ROOT)/bin/bmdock
 
 test: test-core test-packages test-tools test-apps test-examples
 
@@ -75,7 +69,7 @@ test-packages:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_web_kit --json
 
 test-tools:
-	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test tools/bmdock --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test tools/bmdock --json
 
 test-apps:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify apps/website --json
