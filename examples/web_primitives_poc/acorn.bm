@@ -9,6 +9,6 @@ Package {
         max_clone_stmts: 8,
     },
     deps: [
-        Dep { name: "bm_web_kit", path: "../bm_web_kit", allow_uses: ["crypto"] },
+        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto"] },
     ],
 }

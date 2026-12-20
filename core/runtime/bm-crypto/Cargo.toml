@@ -1,0 +1,15 @@
+[package]
+name = "bm-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "bm_crypto"
+crate-type = ["rlib"]
+
+[dependencies]
+bm-core = { path = "../bm-core" }
+sha2.workspace = true
+hmac.workspace = true
+argon2.workspace = true

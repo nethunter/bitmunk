@@ -9,7 +9,7 @@ Bitmunk splits AI execution into two distinct typed language operators correspon
 
 ### Zero-Overhead Stripping When Unused
 
-If a Bitmunk program does not use `decide` or `answer` (`uses_ai == false`), the compiler omits `#include "bitmunk_ai.h"`, skips startup AI configuration checks, and does **not** link `libbitmunk_ai.a`. Pure systems binaries (such as the root compiler in `src/` and `web_primitives_poc`) contain **zero** `bm_ai_*` symbols.
+If a Bitmunk program does not use `decide` or `answer` (`uses_ai == false`), the compiler omits `#include "bitmunk_ai.h"`, skips startup AI configuration checks, and does **not** link `libbitmunk_ai.a`. Pure systems binaries (such as the compiler in `core/compiler/src/` and `web_primitives_poc`) contain **zero** `bm_ai_*` symbols.
 
 ---
 

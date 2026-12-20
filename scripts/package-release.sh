@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Package a standalone Bitmunk release tarball containing:
 #   bin/bitmunk (offline self-hosted compiler), bin/acorn (standalone package manager)
-#   optional bin/bmdock, optional bin/bitmunk-stage0
-#   lib/libbitmunk_rt.a, lib/libbitmunk_ai.a (+ optional lib/musl/*)
-#   include/bitmunk_rt.h, include/bitmunk_ai.h
+#   optional bin/bmdock (+ bin/acorn-dock symlink), optional bin/bitmunk-stage0
+#   lib/libbitmunk_core.a, lib/libbitmunk_rt.a, lib/libbitmunk_ai.a (+ optional lib/musl/*)
+#   include/bitmunk_{core,os,crypto,net,ai}.h
 #   README.md
 #
 # Usage:
@@ -20,16 +20,30 @@ LIB_DIR="${5:-lib}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+INC_DIR="core/include"
+HEADERS=(
+  "bitmunk_core.h"
+  "bitmunk_os.h"
+  "bitmunk_crypto.h"
+  "bitmunk_net.h"
+  "bitmunk_ai.h"
+)
+
 for required in \
   "${BIN_DIR}/bitmunk" \
   "${BIN_DIR}/acorn" \
+  "${LIB_DIR}/libbitmunk_core.a" \
   "${LIB_DIR}/libbitmunk_rt.a" \
-  "${LIB_DIR}/libbitmunk_ai.a" \
-  "include/bitmunk_rt.h" \
-  "include/bitmunk_ai.h"
+  "${LIB_DIR}/libbitmunk_ai.a"
 do
   if [[ ! -f "$required" ]]; then
     echo "error: missing required build artifact: $required" >&2
+    exit 1
+  fi
+done
+for hdr in "${HEADERS[@]}"; do
+  if [[ ! -f "${INC_DIR}/${hdr}" ]]; then
+    echo "error: missing required header: ${INC_DIR}/${hdr}" >&2
     exit 1
   fi
 done
@@ -55,6 +69,7 @@ fi
 if [[ -f "${BIN_DIR}/bmdock" ]]; then
   cp "${BIN_DIR}/bmdock" "${PKG_DIR}/bin/bmdock"
   chmod 0755 "${PKG_DIR}/bin/bmdock"
+  ln -sf bmdock "${PKG_DIR}/bin/acorn-dock"
   BINS_TO_STRIP+=("${PKG_DIR}/bin/bmdock")
 fi
 
@@ -75,17 +90,20 @@ if command -v strip >/dev/null 2>&1; then
   esac
 fi
 
+cp "${LIB_DIR}/libbitmunk_core.a" "${PKG_DIR}/lib/libbitmunk_core.a"
 cp "${LIB_DIR}/libbitmunk_rt.a" "${PKG_DIR}/lib/libbitmunk_rt.a"
 cp "${LIB_DIR}/libbitmunk_ai.a" "${PKG_DIR}/lib/libbitmunk_ai.a"
-if [[ -f "${LIB_DIR}/musl/libbitmunk_rt.a" ]]; then
+if [[ -d "${LIB_DIR}/musl" ]]; then
   mkdir -p "${PKG_DIR}/lib/musl"
-  cp "${LIB_DIR}/musl/libbitmunk_rt.a" "${PKG_DIR}/lib/musl/libbitmunk_rt.a"
-  if [[ -f "${LIB_DIR}/musl/libbitmunk_ai.a" ]]; then
-    cp "${LIB_DIR}/musl/libbitmunk_ai.a" "${PKG_DIR}/lib/musl/libbitmunk_ai.a"
-  fi
+  for mlib in libbitmunk_core.a libbitmunk_rt.a libbitmunk_ai.a; do
+    if [[ -f "${LIB_DIR}/musl/${mlib}" ]]; then
+      cp "${LIB_DIR}/musl/${mlib}" "${PKG_DIR}/lib/musl/${mlib}"
+    fi
+  done
 fi
-cp "include/bitmunk_rt.h" "${PKG_DIR}/include/bitmunk_rt.h"
-cp "include/bitmunk_ai.h" "${PKG_DIR}/include/bitmunk_ai.h"
+for hdr in "${HEADERS[@]}"; do
+  cp "${INC_DIR}/${hdr}" "${PKG_DIR}/include/${hdr}"
+done
 cp "README.md" "${PKG_DIR}/README.md"
 
 mkdir -p "$OUT_DIR"

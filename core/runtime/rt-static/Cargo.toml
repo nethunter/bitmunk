@@ -1,0 +1,19 @@
+[package]
+name = "bitmunk-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "bitmunk_rt"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+bm-core = { path = "../bm-core" }
+bm-os = { path = "../bm-os" }
+bm-crypto = { path = "../bm-crypto" }
+bm-net = { path = "../bm-net" }
+
+[dev-dependencies]
+libc.workspace = true
+serde_json.workspace = true

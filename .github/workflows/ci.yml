@@ -35,14 +35,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            runtime -> target
-            stage0 -> target
+            core/runtime -> target
+            core/stage0 -> target
 
-      - name: Test runtime workspace
-        run: cargo test --manifest-path runtime/Cargo.toml --locked
+      - name: Test modular runtime workspace
+        run: cargo test --manifest-path core/runtime/Cargo.toml
 
       - name: Test minimal Stage-0 bootstrap seed
-        run: cargo test --manifest-path stage0/Cargo.toml
+        run: cargo test --manifest-path core/stage0/Cargo.toml
 
       - name: Bootstrap self-hosted Bitmunk compiler & Acorn CLI (Stage 0 -> 1 -> 2 == 3)
         run: make
@@ -50,20 +50,25 @@ jobs:
       - name: Rebuild self-hosted Bitmunk & Acorn without Cargo
         run: make selfhost
 
-      - name: Verify self-hosted compiler & standalone Acorn CLI
+      - name: Verify self-hosted compiler, standalone Acorn CLI, and plugin dispatch
         run: |
           ./bin/bitmunk --version | grep -q "self-hosted"
           test ! -L ./bin/acorn
           ./bin/acorn --version | grep -q "^acorn "
           ./bin/acorn templates --json >/dev/null
+          make tools
+          ./bin/acorn dock --help >/dev/null
           make test-selfhost
           make test-acorn
+
+      - name: Run package tests (via standalone acorn)
+        run: make test-packages
 
       - name: Run example tests (via standalone acorn)
         run: make test-examples
 
-      - name: Run bmdock tests (via standalone acorn)
-        run: make test-bmdock
+      - name: Run tool tests (bmdock)
+        run: make test-tools
 
-      - name: Run website tests (via standalone acorn)
-        run: make test-website
+      - name: Run app tests (website & registry)
+        run: make test-apps

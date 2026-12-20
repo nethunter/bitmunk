@@ -180,7 +180,7 @@ let sig = Secret.expose(signing_key, fn(raw: Str) -> Str {
 
 ## 8. Generic Web-Framework Primitives
 
-Bitmunk intentionally keeps full web frameworks out of the core compiler while providing the **8 generic primitives** needed to build a Laravel-class framework cleanly in userland (demonstrated in [`examples/bm_web_kit`](../examples/bm_web_kit) and [`examples/web_primitives_poc`](../examples/web_primitives_poc)):
+Bitmunk intentionally keeps full web frameworks out of the core compiler while providing the **8 generic primitives** needed to build a Laravel-class framework cleanly in userland (demonstrated in [`packages/bm_web_kit`](../packages/bm_web_kit) and [`examples/web_primitives_poc`](../examples/web_primitives_poc)):
 
 1. **Zero-macro compile-time struct reflection (`BmTypeInfo`)** for JSON DTO validation and OpenAPI schema generation.
 2. **Monomorphized generics** for zero-cost `Handler`, `Middleware`, `Model`, and `Policy` abstractions.

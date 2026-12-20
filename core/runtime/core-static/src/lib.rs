@@ -1,0 +1,17 @@
+//! Slim core static library (`libbitmunk_core.a`) for Bitmunk (.bm).
+//! Includes `bm-core`, `bm-os`, and `bm-crypto` (zero tokio, reqwest, rustls, HTTP, M:N scheduler, or AI).
+
+pub use bm_core::{gzip, types_rt};
+pub use bm_core::gzip::*;
+pub use bm_core::types_rt::*;
+pub use bm_crypto::{
+    bm_crypto_argon2_hash, bm_crypto_argon2_verify, bm_crypto_hmac_sha256_hex, bm_crypto_sha256_hex,
+};
+pub use bm_os::{liveness, os_rt};
+pub use bm_os::liveness::*;
+pub use bm_os::os_rt::*;
+
+#[no_mangle]
+pub extern "C" fn bm_core_abi_version() -> u32 {
+    bm_core::abi_version() + bm_os::abi_version() + bm_crypto::abi_version()
+}

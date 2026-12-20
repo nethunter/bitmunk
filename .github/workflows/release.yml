@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0). Defaults to v<acorn.bm version>."
+        description: "Release tag (e.g. v0.1.0). Defaults to v<core/compiler/acorn.bm version>."
         required: false
         type: string
       draft:
@@ -40,7 +40,7 @@ jobs:
           elif [[ -n "${{ inputs.tag }}" ]]; then
             TAG="${{ inputs.tag }}"
           else
-            VER="$(awk -F'"' '/version:/ { print $2; exit }' acorn.bm)"
+            VER="$(awk -F'"' '/version:/ { print $2; exit }' core/compiler/acorn.bm)"
             TAG="v${VER}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -89,21 +89,21 @@ jobs:
         with:
           key: ${{ matrix.target }}
           workspaces: |
-            runtime -> target
-            stage0 -> target
+            core/runtime -> target
+            core/stage0 -> target
 
       - name: Run workspace test suites
         if: matrix.native_test
         run: |
-          cargo test --manifest-path runtime/Cargo.toml --locked
-          cargo test --manifest-path stage0/Cargo.toml
+          cargo test --manifest-path core/runtime/Cargo.toml
+          cargo test --manifest-path core/stage0/Cargo.toml
 
       - name: Build release runtime archives
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
-          cargo build --release --locked \
-            --manifest-path runtime/Cargo.toml \
+          cargo build --release \
+            --manifest-path core/runtime/Cargo.toml \
             --target "${{ matrix.target }}"
 
       - name: Build self-hosted Bitmunk compiler & Acorn CLI (native fixed-point bootstrap)
@@ -113,32 +113,33 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release \
-            --manifest-path stage0/Cargo.toml \
+            --manifest-path core/stage0/Cargo.toml \
             --target "${{ matrix.target }}"
           mkdir -p lib dist_stage/bin target/bootstrap
-          cp "runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" lib/libbitmunk_rt.a
-          cp "runtime/target/${{ matrix.target }}/release/libbitmunk_ai.a" lib/libbitmunk_ai.a
-          STAGE0="stage0/target/${{ matrix.target }}/release/bitmunk-stage0"
+          cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" lib/libbitmunk_core.a
+          cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" lib/libbitmunk_rt.a
+          cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_ai.a" lib/libbitmunk_ai.a
+          STAGE0="core/stage0/target/${{ matrix.target }}/release/bitmunk-stage0"
 
-          BITMUNK_HOME="$PWD" "$STAGE0" build "$PWD" \
+          BITMUNK_HOME="$PWD" "$STAGE0" build "$PWD/core/compiler" \
             -o target/bootstrap/bitmunk-stage1
-          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage1 build "$PWD" \
+          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage1 build "$PWD/core/compiler" \
             -o target/bootstrap/bitmunk-stage2 \
             --emit-c target/bootstrap/stage2.c
-          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 build "$PWD" \
+          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 build "$PWD/core/compiler" \
             -o target/bootstrap/bitmunk-stage3 \
             --emit-c target/bootstrap/stage3.c
 
           diff -u target/bootstrap/stage2.c target/bootstrap/stage3.c
-          AI_SYMS="$(nm target/bootstrap/bitmunk-stage2 | grep -c 'bm_ai_' || true)"
-          test "$AI_SYMS" = "0"
-          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 test "$PWD"
+          BAD_SYMS="$(nm target/bootstrap/bitmunk-stage2 | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
+          test "$BAD_SYMS" = "0"
+          BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 test "$PWD/core/compiler"
           cp target/bootstrap/bitmunk-stage2 dist_stage/bin/bitmunk
-          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk build "$PWD/acorn" --release \
+          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk build "$PWD/core/acorn" --release \
             -o dist_stage/bin/acorn \
             --emit-c target/bootstrap/acorn.c
-          ACORN_AI_SYMS="$(nm dist_stage/bin/acorn | grep -c 'bm_ai_' || true)"
-          test "$ACORN_AI_SYMS" = "0"
+          ACORN_BAD_SYMS="$(nm dist_stage/bin/acorn | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
+          test "$ACORN_BAD_SYMS" = "0"
 
       - name: Build self-hosted Bitmunk compiler & standalone Acorn CLI (cross-compile C11)
         if: "!matrix.native_test && runner.os == 'macOS'"
@@ -150,14 +151,14 @@ jobs:
           mkdir -p dist_stage/bin
           clang -std=c11 -O2 -arch x86_64 -mmacosx-version-min=11.0 \
             -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable -Wno-parentheses-equality \
-            -I include target/bootstrap/stage2.c \
-            "runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" \
+            -I core/include target/bootstrap/stage2.c \
+            "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" \
             -lpthread -ldl -lm \
             -o dist_stage/bin/bitmunk
           clang -std=c11 -O3 -arch x86_64 -mmacosx-version-min=11.0 \
             -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable -Wno-parentheses-equality \
-            -I include target/bootstrap/acorn.c \
-            "runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" \
+            -I core/include target/bootstrap/acorn.c \
+            "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" \
             -lpthread -ldl -lm \
             -o dist_stage/bin/acorn
 
@@ -168,7 +169,7 @@ jobs:
             "${{ matrix.target }}" \
             dist \
             dist_stage/bin \
-            "runtime/target/${{ matrix.target }}/release"
+            "core/runtime/target/${{ matrix.target }}/release"
 
       - name: Smoke-test extracted release bundle
         if: matrix.native_test
@@ -284,7 +285,7 @@ jobs:
           curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh
           \`\`\`
 
-          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (unified self-hosted Bitmunk compiler), \`bin/acorn\` (self-hosted multi-call Acorn CLI symlink), \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
+          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (offline self-hosted Bitmunk compiler), \`bin/acorn\` (standalone Acorn package manager & plugin host), \`lib/libbitmunk_core.a\`, \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

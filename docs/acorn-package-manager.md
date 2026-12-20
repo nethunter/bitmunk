@@ -8,7 +8,7 @@
 
 ## 1. Native Manifest (`acorn.bm`)
 
-Acorn uses a **canonical Bitmunk struct literal** (`acorn.bm`) rather than indentation-sensitive YAML or section-bleed-prone TOML. Both the self-hosted Bitmunk compiler and the Stage-0 bootstrap compiler parse `acorn.bm` with Bitmunk's own parser (`acorn.json` is also accepted as a fallback).
+Acorn uses a **canonical Bitmunk struct literal** (`acorn.bm`) rather than indentation-sensitive YAML or section-bleed-prone TOML. Both the self-hosted Bitmunk compiler and the Stage-0 bootstrap compiler parse `acorn.bm` with Bitmunk's own parser.
 
 ```bm
 Package {
@@ -85,7 +85,7 @@ Run `acorn templates` to list built-in starters, and `acorn new <dir> --template
 
 ## 4. CLI Reference
 
-`acorn` is compiled as a standalone Bitmunk package (`acorn/` -> `bin/acorn`) separate from the offline `bin/bitmunk` compiler (`src/`). Compiler subcommands delegate directly to `bin/bitmunk`.
+`acorn` is compiled as a standalone Bitmunk package (`core/acorn/` -> `bin/acorn`) separate from the offline `bin/bitmunk` compiler (`core/compiler/src/`). Compiler subcommands delegate directly to `bin/bitmunk`, and external tools dispatch via `acorn-<cmd>`.
 
 | Command | Description |
 |---|---|

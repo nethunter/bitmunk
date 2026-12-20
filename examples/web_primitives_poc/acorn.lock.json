@@ -1,6 +1,6 @@
 {
   "bm_web_kit": {
-    "path": "../bm_web_kit",
+    "path": "../../packages/bm_web_kit",
     "sha256_merkle": "eb1d7563f5f22fd332dee8ee139c657a7e1b60358cec553c2b93f3da05a0c0e5",
     "allowed_uses": ["crypto"]
   }
