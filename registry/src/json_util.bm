@@ -57,6 +57,59 @@ fn skip_ws(raw: Str, pos: Int) -> Int {
     return i;
 }
 
+@intent("Convert a single ASCII hexadecimal digit character to 0..15, or -1 if invalid")
+fn hex_nibble(ch: Str) -> Int {
+    if ch == "0" { return 0; }
+    if ch == "1" { return 1; }
+    if ch == "2" { return 2; }
+    if ch == "3" { return 3; }
+    if ch == "4" { return 4; }
+    if ch == "5" { return 5; }
+    if ch == "6" { return 6; }
+    if ch == "7" { return 7; }
+    if ch == "8" { return 8; }
+    if ch == "9" { return 9; }
+    if ch == "a" || ch == "A" { return 10; }
+    if ch == "b" || ch == "B" { return 11; }
+    if ch == "c" || ch == "C" { return 12; }
+    if ch == "d" || ch == "D" { return 13; }
+    if ch == "e" || ch == "E" { return 14; }
+    if ch == "f" || ch == "F" { return 15; }
+    return -1;
+}
+
+@intent("Parse a 4-digit hexadecimal string into a Unicode code unit, or -1 if invalid")
+fn parse_hex4(s: Str) -> Int {
+    if s.len() != 4 { return -1; }
+    let d0 = hex_nibble(s.slice(0, 1));
+    let d1 = hex_nibble(s.slice(1, 2));
+    let d2 = hex_nibble(s.slice(2, 3));
+    let d3 = hex_nibble(s.slice(3, 4));
+    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1; }
+    return d0 * 4096 + d1 * 256 + d2 * 16 + d3;
+}
+
+@intent("Encode a Unicode scalar value as a UTF-8 Str")
+fn utf8_from_codepoint(cp: Int) -> Str {
+    let buf = ByteBuf.new();
+    if cp >= 0 && cp < 128 {
+        buf.push_byte(cp);
+    } else if cp >= 128 && cp < 2048 {
+        buf.push_byte(192 + (cp / 64));
+        buf.push_byte(128 + (cp % 64));
+    } else if cp >= 2048 && cp < 65536 {
+        buf.push_byte(224 + (cp / 4096));
+        buf.push_byte(128 + ((cp / 64) % 64));
+        buf.push_byte(128 + (cp % 64));
+    } else if cp >= 65536 && cp <= 1114111 {
+        buf.push_byte(240 + (cp / 262144));
+        buf.push_byte(128 + ((cp / 4096) % 64));
+        buf.push_byte(128 + ((cp / 64) % 64));
+        buf.push_byte(128 + (cp % 64));
+    }
+    return buf.finish().to_str();
+}
+
 @intent("Read and unescape a JSON string literal starting at the opening quote")
 fn read_json_quoted(raw: Str, open_idx: Int) -> Str {
     if open_idx >= raw.len() || raw.slice(open_idx, open_idx + 1) != "\"" {
@@ -68,11 +121,33 @@ fn read_json_quoted(raw: Str, open_idx: Int) -> Str {
         let ch = raw.slice(i, i + 1);
         if ch == "\\" && i + 1 < raw.len() {
             let esc = raw.slice(i + 1, i + 2);
-            if esc == "n" { sb.push_str("\n"); }
-            else if esc == "r" { sb.push_str("\r"); }
-            else if esc == "t" { sb.push_str("\t"); }
-            else { sb.push_str(esc); }
-            i = i + 2;
+            if esc == "n" { sb.push_str("\n"); i = i + 2; }
+            else if esc == "r" { sb.push_str("\r"); i = i + 2; }
+            else if esc == "t" { sb.push_str("\t"); i = i + 2; }
+            else if esc == "b" { sb.push_str(utf8_from_codepoint(8)); i = i + 2; }
+            else if esc == "f" { sb.push_str(utf8_from_codepoint(12)); i = i + 2; }
+            else if esc == "u" && i + 6 <= raw.len() {
+                let cp = parse_hex4(raw.slice(i + 2, i + 6));
+                if cp >= 0 {
+                    if cp >= 55296 && cp <= 56319 && i + 12 <= raw.len() && raw.slice(i + 6, i + 8) == "\\u" {
+                        let low = parse_hex4(raw.slice(i + 8, i + 12));
+                        if low >= 56320 && low <= 57343 {
+                            sb.push_str(utf8_from_codepoint(65536 + (cp - 55296) * 1024 + (low - 56320)));
+                            i = i + 12;
+                        } else {
+                            sb.push_str(utf8_from_codepoint(cp));
+                            i = i + 6;
+                        }
+                    } else {
+                        sb.push_str(utf8_from_codepoint(cp));
+                        i = i + 6;
+                    }
+                } else {
+                    sb.push_str(esc);
+                    i = i + 2;
+                }
+            }
+            else { sb.push_str(esc); i = i + 2; }
         } else if ch == "\"" {
             return sb.finish();
         } else {
@@ -202,4 +277,7 @@ test "json_util escapes reads extracts firestore fields and serializes packages"
     let arr = pkgs_to_json_array([sample]);
     assert(arr.contains("\"name\":\"demo_pkg\""));
     assert(arr.contains("\"ai_free\":true"));
+    let escaped_doc = "{\"fields\":{\"manifest_text\":{\"stringValue\":\"Dep { path: \\\"store:\\u003csha256\\u003e\\\" }\"}}}";
+    assert_eq(fs_field_str(escaped_doc, "manifest_text"), "Dep { path: \"store:<sha256>\" }");
+    assert_eq(json_get_str("{\"s\":\"a\\u003cb\\u003ec\\u0026d \\u2014 \\uD83D\\uDE00\"}", "s"), "a<b>c&d — 😀");
 }
