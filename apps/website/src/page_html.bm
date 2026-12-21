@@ -34,6 +34,7 @@ pub fn render_index_html() -> Str {
         "<main>",
         hero_section_html(),
         comparison_section_html(),
+        section_trust_html(),
         section_vibe_html(),
         section_demo_html(),
         section_start_and_contribute_html(),
@@ -54,9 +55,12 @@ test "render_index_html emits Option 5 favicon, mascot, Bitmunk and Acorn marks,
     assert(html.contains("viewBox=\"0 0 40 40\""));
     assert(html.contains("viewBox=\"0 0 36 36\""));
     assert(html.contains("id=\"why\""));
+    assert(html.contains("id=\"trust\""));
     assert(html.contains("id=\"vibe\""));
     assert(html.contains("id=\"demo\""));
     assert(html.contains("id=\"start\""));
     assert(html.contains("id=\"contribute\""));
     assert(html.contains("id=\"footer-runtime\""));
+    assert(!html.contains("data-case=\"rustisms\""));
+    assert(!html.contains("data-gate=\"rustisms\""));
 }

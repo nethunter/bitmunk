@@ -14,6 +14,7 @@ pub fn topbar_html() -> Str {
         "<a class=\"brand\" href=\"#top\">" + brand_mark_svg() + "<span>Bitmunk</span></a>",
         "<nav class=\"nav-links\" aria-label=\"Primary\">",
         "<a href=\"#why\">Why Bitmunk</a>",
+        "<a href=\"#trust\">How trust works</a>",
         "<a href=\"#vibe\">For vibe coding</a>",
         "<a href=\"#demo\">Try it live</a>",
         "<a href=\"#start\">Get started</a>",
@@ -47,7 +48,6 @@ pub fn hero_section_html() -> Str {
         "<button class=\"catcher-tab active\" data-case=\"swallow\" type=\"button\" role=\"tab\" aria-selected=\"true\">Hidden error</button>",
         "<button class=\"catcher-tab\" data-case=\"injection\" type=\"button\" role=\"tab\" aria-selected=\"false\">Prompt hack</button>",
         "<button class=\"catcher-tab\" data-case=\"secret\" type=\"button\" role=\"tab\" aria-selected=\"false\">Leaked secret</button>",
-        "<button class=\"catcher-tab\" data-case=\"rustisms\" type=\"button\" role=\"tab\" aria-selected=\"false\">Rust habits</button>",
         "<button class=\"catcher-tab\" data-case=\"verified\" type=\"button\" role=\"tab\" aria-selected=\"false\">Broken proof</button>",
         "</div><div class=\"catcher-body\">",
         "<div class=\"catcher-meta\"><span id=\"catcher-file\">checkout.bm</span><span id=\"catcher-endpoint\">POST /api/demo/check</span></div>",
@@ -76,10 +76,10 @@ pub fn comparison_section_html() -> Str {
         "<td>Only caught if you remembered to write the right test case for that input.</td>",
         "<td>Tests help, while formal proofs need heavy external provers and separate specs.</td>",
         "<td>Machine-checked <code>@verified</code> contracts and pure <code>where</code> refinements verified by standalone pure-Bitmunk <code>bitmunk-core</code>, with concrete counterexamples and zero-cost check erasure.</td></tr>",
-        "<tr><td><strong>AI slips into borrow-checker fights or mixed syntax</strong></td>",
-        "<td>Silent mutable aliasing, undefined runtime values, and inconsistent styles across AI edits.</td>",
-        "<td>Borrow-checker lifetime fights (<code>'a</code>, <code>&amp;mut</code>), cryptic macros, and implicit tail-expression traps stall AI agents.</td>",
-        "<td>One canonical syntax &mdash; read-only <code>let</code> vs <code>var</code>, <code>.Variant</code>, <code>f\"...\"</code>, explicit <code>return</code>/<code>yield</code>, and <code>.Ok()</code> with zero lifetimes.</td></tr>",
+        "<tr><td><strong>Knowing the code does what it&rsquo;s supposed to</strong></td>",
+        "<td>Relies on manual spot-checks and whatever tests you remember to ask for.</td>",
+        "<td>Types help, while error shortcuts, stale comments, and weak tests still slip through.</td>",
+        "<td>Three interlocking layers &mdash; <code>@intent</code> + gates, mandatory inline TDD, and <code>@verified</code> + <code>bitmunk-core</code> proofs &mdash; so you audit small specs instead of every generated line.</td></tr>",
         "<tr><td><strong>Your project grows past a few files</strong></td>",
         "<td>Your AI copies helpers across sprawling files until fixing one screen breaks two others.</td>",
         "<td>Files grow large, boilerplate piles up, and complex rules stall beginners.</td>",
@@ -104,17 +104,19 @@ pub fn comparison_section_html() -> Str {
 test "page_hero renders Option 5 brand mark, mascot hero strip, catcher, and comparison table" {
     assert(brand_mark_svg().contains("viewBox=\"0 0 40 40\""));
     assert(brand_mark_svg().contains("#0D9488"));
+    assert(topbar_html().contains("href=\"#trust\""));
     assert(topbar_html().contains("href=\"#vibe\""));
     assert(topbar_html().contains("href=\"#contribute\""));
     assert(hero_section_html().contains("The programming language built for vibe coding."));
     assert(hero_section_html().contains("hero-mascot-strip"));
     assert(hero_section_html().contains("data:image/webp;base64,"));
-    assert(hero_section_html().contains("data-case=\"rustisms\""));
+    assert(!hero_section_html().contains("data-case=\"rustisms\""));
     assert(hero_section_html().contains("data-case=\"verified\""));
     assert(hero_section_html().contains("id=\"btn-verify-hero\""));
     assert(hero_section_html().contains("id=\"catcher-verdict\""));
     assert(comparison_section_html().contains("Why choose Bitmunk over Python, JavaScript, Go, or Rust?"));
     assert(comparison_section_html().contains("AI breaks a math invariant or edge case"));
+    assert(comparison_section_html().contains("Three interlocking layers"));
     assert(comparison_section_html().contains("bitmunk-core"));
     assert(comparison_section_html().contains("bitmunk report --no-cache --json"));
     assert(comparison_section_html().contains("compare-table"));
