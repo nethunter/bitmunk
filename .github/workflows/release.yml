@@ -115,7 +115,7 @@ jobs:
           cargo build --release \
             --manifest-path core/stage0/Cargo.toml \
             --target "${{ matrix.target }}"
-          mkdir -p lib dist_stage/bin target/bootstrap
+          mkdir -p bin lib dist_stage/bin target/bootstrap
           cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" lib/libbitmunk_core.a
           cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_rt.a" lib/libbitmunk_rt.a
           cp "core/runtime/target/${{ matrix.target }}/release/libbitmunk_ai.a" lib/libbitmunk_ai.a
@@ -134,18 +134,20 @@ jobs:
           BAD_SYMS="$(nm target/bootstrap/bitmunk-stage2 | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
           test "$BAD_SYMS" = "0"
           BITMUNK_HOME="$PWD" target/bootstrap/bitmunk-stage2 test "$PWD/core/compiler"
+          cp target/bootstrap/bitmunk-stage2 bin/bitmunk
           cp target/bootstrap/bitmunk-stage2 dist_stage/bin/bitmunk
-          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk build "$PWD/core/acorn" --release \
+          BITMUNK_HOME="$PWD" bin/bitmunk build "$PWD/core/acorn" --release \
             -o dist_stage/bin/acorn \
             --emit-c target/bootstrap/acorn.c
           ACORN_BAD_SYMS="$(nm dist_stage/bin/acorn | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
           test "$ACORN_BAD_SYMS" = "0"
-          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk build "$PWD/core/verifier" --release \
+          BITMUNK_HOME="$PWD" bin/bitmunk build "$PWD/core/verifier" --release \
             -o dist_stage/bin/bitmunk-core \
             --emit-c target/bootstrap/bitmunk-core.c
+          cp dist_stage/bin/bitmunk-core bin/bitmunk-core
           VERIFIER_BAD_SYMS="$(nm dist_stage/bin/bitmunk-core | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
           test "$VERIFIER_BAD_SYMS" = "0"
-          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk test "$PWD/core/verifier"
+          BITMUNK_HOME="$PWD" bin/bitmunk test "$PWD/core/verifier"
 
       - name: Build self-hosted Bitmunk compiler & standalone Acorn CLI (cross-compile C11)
         if: "!matrix.native_test && runner.os == 'macOS'"
