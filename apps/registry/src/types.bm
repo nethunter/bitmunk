@@ -305,6 +305,19 @@ pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
     return http_response_cached(status_line, content_type, "no-store", body);
 }
 
+@intent("Clamp a requested catalog page size into the valid 1..=max_cap range")
+@verified
+pub fn clamp_catalog_limit(requested: Int, max_cap: Int) -> Int
+    requires(bounds) requested >= 1 && requested <= 500 && max_cap >= 1 && max_cap <= 500
+    ensures(pos) result >= 1
+    ensures(bounded) result <= max_cap
+{
+    if requested > max_cap {
+        return max_cap;
+    }
+    return requested;
+}
+
 test "types helpers validate names versions hashes queries and HTTP headers" {
     assert_eq(str_find("acorns.bitmunk.ai", "bitmunk"), 7);
     assert_eq(str_find("abc", "z"), -1);
@@ -334,6 +347,8 @@ test "types helpers validate names versions hashes queries and HTTP headers" {
     assert(r.contains("Cache-Control: no-store"));
     let rc = http_response_cached("200 OK", "text/css", "public, max-age=300", "a{}");
     assert(rc.contains("Cache-Control: public, max-age=300"));
+    assert_eq(clamp_catalog_limit(250, 100), 100);
+    assert_eq(clamp_catalog_limit(40, 100), 40);
     let _u = is_digit_char("5");
     assert(_u);
 }

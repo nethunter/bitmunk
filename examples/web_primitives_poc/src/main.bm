@@ -33,6 +33,15 @@ test "exact decimal billing avoids floating point drift" {
     assert(two == 21.6000d);
 }
 
+test "verified order quantity and worker cap contracts hold" {
+    assert_eq(clamp_order_qty(1, 10), 1);
+    assert_eq(clamp_order_qty(5, 10), 5);
+    assert_eq(clamp_order_qty(25, 10), 10);
+    assert_eq(batch_worker_cap(0, 4), 0);
+    assert_eq(batch_worker_cap(2, 4), 2);
+    assert_eq(batch_worker_cap(50, 4), 4);
+}
+
 test "process_order escapes XSS, redacts secrets, and accepts DI fake signature" {
     let key: Secret<Str> = Secret.new("test-only-secret");
     assert_eq(redact_secret(key), "[REDACTED]");

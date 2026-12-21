@@ -27,6 +27,44 @@ pub fn min_float(a: Float, b: Float) -> Float {
     return b;
 }
 
+@intent("Pure spec predicate identifying critical urgency scores")
+@spec
+pub fn is_critical_urgency(u: Int) -> Bool {
+    return u >= 5;
+}
+
+@intent("Map a validated urgency score (1..5) to its exact SLA response window in minutes")
+@verified
+pub fn urgency_sla_minutes(urgency: Int) -> Int
+    requires(valid_urg) urgency >= 1 && urgency <= 5
+    ensures(min_sla) result >= 15
+    ensures(max_sla) result <= 1440
+{
+    if urgency == 5 {
+        return 15;
+    } else if urgency == 4 {
+        return 60;
+    } else if urgency == 3 {
+        return 240;
+    } else if urgency == 2 {
+        return 720;
+    }
+    return 1440;
+}
+
+@intent("Clamp retry attempts within the configured non-negative retry budget")
+@verified
+pub fn clamp_retry_budget(attempts: Int, max_attempts: Int) -> Int
+    requires(bounds) attempts >= 0 && attempts <= 100 && max_attempts >= 1 && max_attempts <= 100
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= max_attempts
+{
+    if attempts > max_attempts {
+        return max_attempts;
+    }
+    return attempts;
+}
+
 @intent("Format human-review audit line exercised on high-risk or low-confidence escalations")
 pub fn format_escalation_audit(ticket: Ticket, q: Queue, urgency: Int, reason: Str) -> Str {
     let sb = StrBuf.new();

@@ -11,6 +11,9 @@ pub fn section_vibe_html() -> Str {
         "<p>Vibe coding feels great until an AI edit quietly breaks something that used to work. Bitmunk acts like a calm safety net that catches bugs early and tells your AI exactly how to fix them.</p>",
         "</div>",
         "<div class=\"vibe-list\">",
+        "<div class=\"vibe-item\"><h3>Machine-checked @verified contracts &amp; pure-Bitmunk proof kernel</h3>",
+        "<p>Write <code>@verified</code>, <code>@spec</code>, labeled <code>requires</code>/<code>ensures</code>, and pure <code>where</code> refinements right beside your code. Bitmunk checks them with its standalone pure-Bitmunk <code>bitmunk-core</code> proof kernel, reports concrete counterexamples on failure, and erases proven runtime checks at zero cost.</p>",
+        "<code class=\"vibe-snippet\">@verified &middot; requires/ensures &middot; bitmunk-core &middot; bitmunk report --no-cache --json</code></div>",
         "<div class=\"vibe-item\"><h3>One clear syntax, zero borrow-checker fights</h3>",
         "<p>AI agents stop tripping over lifetimes, macros, and implicit tail returns. Bitmunk uses strictly read-only let vs mutable var, Swift/Zig .Variant syntax, f\"...\" strings, explicit return and block yield, and .Ok() for Unit results &mdash; catching Rust habits instantly with exact fix hints.</p>",
         "<code class=\"vibe-snippet\">let vs var &middot; .Variant &middot; f\"{x}\" &middot; yield val; &middot; .Ok()</code></div>",
@@ -54,6 +57,7 @@ pub fn section_demo_html() -> Str {
         "<button class=\"chip-btn\" data-gate=\"taint\" type=\"button\">Leaked API key</button>",
         "<button class=\"chip-btn\" data-gate=\"coercion\" type=\"button\">Mixed number types</button>",
         "<button class=\"chip-btn\" data-gate=\"rustisms\" type=\"button\">Rust habits</button>",
+        "<button class=\"chip-btn\" data-gate=\"verified\" type=\"button\">Broken @verified</button>",
         "<button class=\"chip-btn\" data-gate=\"clean\" type=\"button\">Clean code</button></div>",
         "<textarea id=\"gate-editor\" class=\"code-editor\" spellcheck=\"false\" aria-label=\"Bitmunk code editor\"></textarea>",
         "<div style=\"margin-top:12px;\"><button id=\"btn-run-check\" class=\"btn btn-primary\" type=\"button\">Check code</button></div></div>",
@@ -110,7 +114,7 @@ pub fn section_start_and_contribute_html() -> Str {
         "<div class=\"code-block\"><pre>curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh</pre></div></div>",
         "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Give your AI the starter prompt</h3>",
         "<p>Paste this note into Cursor, Claude, or your favorite AI coding tool so it builds with Bitmunk guardrails right away.</p>",
-        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Build my next app in Bitmunk (.bm). Use read-only let vs mutable var, .Variant dot syntax, f\"...\" strings, explicit return in functions, explicit yield in multi-statement value blocks, small files, and inline tests. Run bitmunk check --json after every edit until it returns [].</code>",
+        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Build my next app in Bitmunk (.bm). Use read-only let vs mutable var, .Variant dot syntax, f\"...\" strings, explicit return in functions, explicit yield in multi-statement value blocks, @verified functions with labeled requires/ensures contracts, small files, and inline tests. Run bitmunk check --json and bitmunk report --no-cache --json after every edit until clean.</code>",
         "<button class=\"copy-btn\" data-copy=\"#starter-prompt\" type=\"button\">Copy</button></div></div>",
         "<div class=\"step-card\"><span class=\"step-num\">3</span><h3>" + acorn_mark + "Compile to machine code or an OS-less container</h3>",
         "<p>Compile straight to fast native machine code &mdash; or let Acorn pack it into a tiny Docker container with no OS inside, so it starts faster and leaves attackers nothing to exploit.</p>",
@@ -123,6 +127,7 @@ pub fn section_start_and_contribute_html() -> Str {
         "<div class=\"contribute-links\">",
         "<a href=\"https://github.com/nethunter/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
         "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Language &amp; Architecture Docs</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Threat Model &amp; TCB</a>",
         "<a href=\"https://github.com/nethunter/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
         "</div></div></div></section>",
     ];
@@ -131,10 +136,13 @@ pub fn section_start_and_contribute_html() -> Str {
 
 test "page_sections renders vibe features, Acorn logos in demo and quickstart, and contribute lockup" {
     assert(section_vibe_html().contains("Built to keep your AI on the rails."));
+    assert(section_vibe_html().contains("Machine-checked @verified contracts"));
+    assert(section_vibe_html().contains("bitmunk-core"));
     assert(section_vibe_html().contains("yield val;"));
     assert(section_vibe_html().contains("bitmunk check --json"));
     assert(section_demo_html().contains("Try Bitmunk live on this server."));
     assert(section_demo_html().contains("data-gate=\"rustisms\""));
+    assert(section_demo_html().contains("data-gate=\"verified\""));
     assert(section_demo_html().contains("explorer-head"));
     assert(section_demo_html().contains("viewBox=\"0 0 36 36\""));
     assert(section_demo_html().contains("id=\"btn-run-check\""));
@@ -143,6 +151,8 @@ test "page_sections renders vibe features, Acorn logos in demo and quickstart, a
     assert(section_start_and_contribute_html().contains("Start your next project in three steps."));
     assert(section_start_and_contribute_html().contains("id=\"starter-prompt\""));
     assert(section_start_and_contribute_html().contains("yield in multi-statement value blocks"));
+    assert(section_start_and_contribute_html().contains("bitmunk report --no-cache --json"));
+    assert(section_start_and_contribute_html().contains("docs/THREAT_MODEL.md"));
     assert(section_start_and_contribute_html().contains("contribute-brand"));
     assert(section_start_and_contribute_html().contains("Contribute to Bitmunk"));
 }

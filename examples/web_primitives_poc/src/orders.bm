@@ -41,6 +41,32 @@ pub fn compute_total(unit_price: Decimal, quantity: Int) -> Decimal {
     return subtotal + tax;
 }
 
+@intent("Clamp requested order quantity within the allowed maximum quantity")
+@verified
+pub fn clamp_order_qty(qty: Int, max_qty: Int) -> Int
+    requires(bounds) qty >= 1 && qty <= 10000 && max_qty >= 1 && max_qty <= 10000
+    ensures(pos) result >= 1
+    ensures(bounded) result <= max_qty
+{
+    if qty > max_qty {
+        return max_qty;
+    }
+    return qty;
+}
+
+@intent("Cap concurrent batch workers by item count and maximum worker ceiling")
+@verified
+pub fn batch_worker_cap(n_items: Int, max_workers: Int) -> Int
+    requires(bounds) n_items >= 0 && n_items <= 10000 && max_workers >= 1 && max_workers <= 64
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= max_workers
+{
+    if n_items > max_workers {
+        return max_workers;
+    }
+    return n_items;
+}
+
 @intent("Process a single untrusted JSON order request using all safe web primitives")
 pub fn process_order(raw_json: Untrusted<Str>, signing_key: Secret<Str>, fake_sig: Str) -> Result<OrderReceipt, Str> {
     defer {

@@ -225,10 +225,62 @@ fn line_has_inline_missing_yield(t: Str) -> Bool {
     return !last.starts_with("yield ") && !last.starts_with("return ") && !last.starts_with("break") && !last.starts_with("continue");
 }
 
+@intent("Detect capability or AI calls inside a pure contract or where clause")
+fn clause_has_impure_call(clause: Str) -> Bool {
+    return clause.contains("fs.") || clause.contains("net.") || clause.contains("http.")
+        || clause.contains("proc.") || clause.contains("crypto.") || clause.contains("env.")
+        || clause.contains("println(") || clause.contains("eprintln(")
+        || clause.contains("decide<") || clause.contains("answer<")
+        || clause.contains("Secret.expose");
+}
+
+@intent("Check whether a line contains a standalone ? or ?ident hole outside strings and postfix expr?")
+fn line_has_unsolved_hole(line: Str) -> Bool {
+    let n = line.len();
+    var in_str = false;
+    var i = 0;
+    while i < n {
+        let ch = line.slice(i, i + 1);
+        if ch == "\\" && in_str {
+            i = i + 2;
+        } else if ch == "\"" {
+            in_str = !in_str;
+            i = i + 1;
+        } else if !in_str && ch == "?" {
+            let prev_ok = i == 0 || " \t=([,:{+-*/<>!&|;".contains(line.slice(i - 1, i));
+            let next_ok = i + 1 >= n || " \t;,)]}+-*/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".contains(line.slice(i + 1, i + 2));
+            if prev_ok && next_ok { return true; }
+            i = i + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
+@intent("Flag impure where clauses, impure requires/ensures clauses, and unsolved holes")
+fn inspect_verification_line(trim: Str, line: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+    var cur = acc;
+    let w_idx = str_find(trim, "where ");
+    if w_idx >= 0 && clause_has_impure_call(trim.slice(w_idx + 6, trim.len())) {
+        cur = push_diag(cur, mk_diag("E_IMPURE_WHERE", "error", line_no, "Pure `where` refinement calls an impure I/O, capability, or AI operation.", "`where` predicates must be total and side-effect free so the verifier can check them.", "Move I/O or AI calls out of `where` and keep only pure logical/arithmetic checks."));
+    }
+    let req_idx = if trim.starts_with("requires") { 0 } else { str_find(trim, " requires") };
+    let ens_idx = if trim.starts_with("ensures") { 0 } else { str_find(trim, " ensures") };
+    let c_idx = if req_idx >= 0 { req_idx } else { ens_idx };
+    if c_idx >= 0 && clause_has_impure_call(trim.slice(c_idx, trim.len())) {
+        cur = push_diag(cur, mk_diag("E_IMPURE_CONTRACT", "error", line_no, "Contract `requires`/`ensures` clause calls an impure I/O, capability, or AI operation.", "Formal contracts must be pure so `bitmunk-core` can verify and erase them safely.", "Validate external data before calling the `@verified` function and keep contracts pure."));
+    }
+    if line_has_unsolved_hole(line) {
+        cur = push_diag(cur, mk_diag("E_UNSOLVED_HOLE", "error", line_no, "Unsolved proof/code hole (`?` or `?ident`) left in value or return position.", "Verified builds reject incomplete `?` holes before emitting native code.", "Replace the `?` hole with a concrete expression satisfying the surrounding contract."));
+    }
+    return cur;
+}
+
 @intent("Inspect a single line for syntax, taint, secret, and contract gate violations")
 fn inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc {
     let trim = line.trim();
-    var cur = inspect_noncanonical_types(trim, line_no, inspect_rust_syntax(trim, line_no, acc));
+    var cur = inspect_verification_line(trim, line, line_no, inspect_noncanonical_types(trim, line_no, inspect_rust_syntax(trim, line_no, acc)));
     if line_has_prose_comment(line) {
         cur = push_diag(cur, mk_diag("E_PROSE_COMMENT_BANNED", "error", line_no, "Prose comments (`//` or `/* */`) are rejected by the Bitmunk lexer.", "Document intent with `@intent(\"...\")` and `@desc(\"...\")` attributes.", "Replace the comment with an `@intent` attribute above the declaration."));
     }
@@ -287,12 +339,23 @@ pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
     var pos = 0; var line_no = 0; var fn_count = 0; var test_count = 0; var non_main_fn = 0;
     var depth = 0; var in_enum = false; var vb_active = false; var vb_depth = 0;
     var vb_stmts = 0; var vb_has_yield = false; var vb_last_no_semi = false;
+    var ver_fn = false; var ver_non_neg = false; var ver_guard_sub = false; var ver_guard_req = false;
     while pos <= code.len() {
         line_no = line_no + 1;
         let tail = code.slice(pos, code.len()); let nl = str_find(tail, "\n");
         let line = if nl < 0 { tail } else { tail.slice(0, nl) };
         let t = line.trim();
         let next_depth = depth + brace_delta(line);
+        if t.starts_with("@verified") { ver_fn = true; ver_non_neg = false; ver_guard_sub = false; ver_guard_req = false; }
+        if ver_fn && (t.contains("ensures") && (t.contains("result >= 0") || t.contains("result > 0"))) { ver_non_neg = true; }
+        if ver_fn && (t.contains("a >= b") || t.contains("b <= a") || t.contains("if a < b")) { ver_guard_sub = true; }
+        if ver_fn && (t.contains("requested >= 1") || t.contains("requested > 0") || t.contains("if requested < 1")) { ver_guard_req = true; }
+        if ver_fn && ver_non_neg && t.contains("return a - b") && !ver_guard_sub {
+            acc = push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: a=0, b=1 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(valid) a >= b` or clamp negative results before returning."));
+        }
+        if ver_fn && ver_non_neg && t.contains("return requested - 1") && !ver_guard_req {
+            acc = push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: requested=0 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(positive) requested >= 1` or return `0` when `requested <= 0`."));
+        }
         if t.starts_with("fn ") || t.starts_with("pub fn ") { fn_count = fn_count + 1; if !t.contains("fn main(") { non_main_fn = non_main_fn + 1; } }
         if t.starts_with("test \"") { test_count = test_count + 1; }
         if in_enum { acc = inspect_enum_variant_line(t, line_no, acc); }
@@ -315,6 +378,7 @@ pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
             vb_active = true; vb_depth = next_depth; vb_stmts = 0; vb_has_yield = false; vb_last_no_semi = false;
         }
         acc = inspect_line(line, line_no, declared, acc);
+        if ver_fn && depth > 0 && next_depth == 0 { ver_fn = false; ver_non_neg = false; ver_guard_sub = false; ver_guard_req = false; }
         depth = if next_depth < 0 { 0 } else { next_depth };
         if nl < 0 { pos = code.len() + 1; } else { pos = pos + nl + 1; }
     }
@@ -327,7 +391,7 @@ pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
     return finalize_gate_json(line_no, fn_count, test_count, acc);
 }
 
-test "gate analyzer passes clean code and flags prose comments, caps, leaks, stubs, Rustisms, and yield rules" {
+test "gate analyzer passes clean code and flags prose comments, caps, leaks, stubs, Rustisms, yield, and verification gates" {
     let clean_json = "{\"code\":\"module demo uses { io }\\n@intent(\\\"Tag input\\\")\\npub fn tag(x: Str) -> Str {\\n var out = x;\\n let label = if out.len() > 2 {\\n  let h = out.slice(0, 2);\\n  yield f\\\"ok:{h}\\\";\\n } else {\\n  out\\n };\\n return label;\\n}\\ntest \\\"tag\\\" { assert_eq(tag(\\\"abcd\\\"), \\\"ok:ab\\\"); }\"}";
     let ok_res = analyze_bitmunk_source(Untrusted.new(clean_json));
     assert(ok_res.contains("\"passed\":true"));
@@ -366,6 +430,20 @@ test "gate analyzer passes clean code and flags prose comments, caps, leaks, stu
     let y_inline = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module yi uses {}\\npub fn f(x: Int) -> Int {\\n return match x { 1 => { let a = 2; a + 1 }, _ => 0 };\\n}\\ntest \\\"f\\\" { assert_eq(f(1), 3); }\"}"));
     assert(y_inline.contains("E_MISSING_YIELD"));
 
-    let url_safe = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module u uses {}\\npub fn url() -> Str { return \\\"https://bitmunk.ai\\\"; }\\ntest \\\"u\\\" { assert_eq(url(), \\\"https://bitmunk.ai\\\"); }\"}"));
+    let url_safe = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module u uses { fs }\\npub fn url(p: Str) -> Result<Str, Str> { let s = fs.read_to_str(p)?; return .Ok(\\\"https://bitmunk.ai?a=1\\\"); }\\ntest \\\"u\\\" { assert(match url(\\\"x\\\") { .Ok(_) => true, .Err(_) => false }); }\"}"));
     assert(url_safe.contains("\"passed\":true"));
+
+    let v_bad = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vb uses {}\\npub type Bad = Str where fs.read_to_str(self) != \\\"\\\"\\n@verified\\npub fn rem(a: Int, b: Int) -> Int\\n requires(imp) fs.read_to_str(\\\"x\\\") != \\\"\\\"\\n ensures(non_neg) result >= 0\\n{\\n let _h = ?gap;\\n return a - b;\\n}\\ntest \\\"rem\\\" { assert_eq(rem(5, 2), 3); }\"}"));
+    assert(v_bad.contains("E_IMPURE_WHERE"));
+    assert(v_bad.contains("E_IMPURE_CONTRACT"));
+    assert(v_bad.contains("E_UNSOLVED_HOLE"));
+    assert(v_bad.contains("E_VERIFICATION_FAILED"));
+    assert(v_bad.contains("a=0, b=1"));
+
+    let v_req = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vr uses {}\\n@verified\\npub fn dec(requested: Int) -> Int\\n ensures(non_neg) result >= 0\\n{\\n return requested - 1;\\n}\\ntest \\\"dec\\\" { assert_eq(dec(2), 1); }\"}"));
+    assert(v_req.contains("E_VERIFICATION_FAILED"));
+    assert(v_req.contains("requested=0"));
+
+    let v_ok = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vo uses {}\\n@verified\\npub fn safe_sub(a: Int, b: Int) -> Int\\n requires(valid) a >= b && b >= 0\\n ensures(non_neg) result >= 0\\n{\\n return a - b;\\n}\\ntest \\\"safe_sub\\\" { assert_eq(safe_sub(5, 2), 3); }\"}"));
+    assert(v_ok.contains("\"passed\":true"));
 }

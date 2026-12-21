@@ -78,7 +78,7 @@ fn core_packages() -> List<AcornPkg> {
     let p1 = mk_pkg(
         "bitmunk",
         "0.1.0",
-        "Self-hosted modular Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
+        "Self-hosted modular Bitmunk compiler with @verified contracts, proof-producing solver, bitmunk report, and strict UB-free C11 output.",
         "core",
         "io,fs,env,proc",
         "",
@@ -86,7 +86,7 @@ fn core_packages() -> List<AcornPkg> {
         "pub fn main() -> Int {\n    let opts = drv_parse_args(env.args());\n    return drv_execute(opts);\n}",
         mk_dep_manifest("bitmunk", "io,fs,env,proc"),
         94,
-        37,
+        54,
         2410,
     );
     let p2 = mk_pkg(
@@ -146,6 +146,39 @@ fn core_packages() -> List<AcornPkg> {
         290,
     );
     return [p1, p2, p3, p4, p5];
+}
+
+@intent("Return formal verification core and example packages")
+fn verification_packages() -> List<AcornPkg> {
+    let p_core = mk_pkg(
+        "bitmunk-core",
+        "0.1.0",
+        "Standalone pure-Bitmunk .bmcert v1 proof certificate checker (core/verifier) with zero AI, net, or tokio deps.",
+        "core",
+        "io,fs,env",
+        "",
+        "none",
+        "bitmunk-core check proof.bmcert --json\nbitmunk-core show proof.bmcert --symbol clamp_budget",
+        mk_dep_manifest("bitmunk-core", "io,fs,env"),
+        116,
+        9,
+        2865,
+    );
+    let p_ver = mk_pkg(
+        "verified_triage_core",
+        "0.1.0",
+        "Bundled example placing a @verified pure decision core behind a decide<Score<1, 5>> World boundary.",
+        "ai",
+        "io,ai.decide",
+        "",
+        "cascade",
+        "@verified\npub fn clamp_budget(requested: Int, ceiling: Int) -> Int\n    requires(bounds) requested >= 0 && ceiling >= 0\n    ensures(non_neg) result >= 0\n{ if requested > ceiling { return ceiling; } return requested; }",
+        mk_dep_manifest("verified_triage_core", "io,ai.decide"),
+        7,
+        2,
+        107,
+    );
+    return [p_core, p_ver];
 }
 
 @intent("Return curated Acorn ecosystem packages")
@@ -237,9 +270,15 @@ fn ecosystem_packages() -> List<AcornPkg> {
     return [p6, p7, p8, p9, p10, p11];
 }
 
-@intent("Return the combined Acorn package catalog covering core and ecosystem packages")
+@intent("Return the combined Acorn package catalog covering core, verification, and ecosystem packages")
 pub fn catalog_packages() -> List<AcornPkg> {
     var out = core_packages();
+    let ver = verification_packages();
+    var j = 0;
+    while j < ver.len() {
+        out.push(ver[j]);
+        j = j + 1;
+    }
     let eco = ecosystem_packages();
     var i = 0;
     while i < eco.len() {
@@ -404,13 +443,16 @@ pub fn verify_policy_json(raw: Untrusted<Str>) -> Str {
 
 test "acorn catalog searches, filters, computes merkle, and verifies policy ceilings" {
     let all = search_packages_json("", "all", false);
-    assert(all.contains("\"matched\":11"));
+    assert(all.contains("\"matched\":13"));
     assert(all.contains("bmdock"));
+    assert(all.contains("bitmunk-core"));
+    assert(all.contains("verified_triage_core"));
     let crypto_only = search_packages_json("", "crypto", true);
     assert(crypto_only.contains("bm_web_kit"));
     assert(!crypto_only.contains("ai_triage_engine"));
     let ai_only = search_packages_json("triage", "ai.decide", false);
     assert(ai_only.contains("ai_triage_engine"));
+    assert(ai_only.contains("verified_triage_core"));
 
     match package_detail_json("bm_web_kit") {
         .Ok(detail) => {

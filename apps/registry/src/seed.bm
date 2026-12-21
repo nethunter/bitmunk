@@ -98,22 +98,22 @@ pub fn seed_packages() -> List<RegPkg> {
     );
     let p4 = mk_seed_pkg(
         "bitmunk", "0.1.0",
-        "Self-hosted offline Bitmunk compiler targeting strict UB-free C11 and native ELF binaries.",
+        "Self-hosted offline Bitmunk compiler targeting strict UB-free C11 and native ELF binaries, with formal @verified verification, proof-producing solver, and bitmunk report.",
         "core", "io,fs,env,crypto,proc", "", "none",
         "8c4d898aca5c952d2fcf88c256775f58fe35c9f8bddd9723b94f763549313ad0",
         "pub fn main() -> Int {\n    return drv_execute(drv_parse_args(env.args()));\n}",
-        455, 37, 8950, "verified",
+        455, 54, 16605, "verified",
     );
     let p5 = mk_seed_pkg(
         "web_primitives_poc", "0.1.0",
-        "End-to-end web showcase combining Decimal billing, defer cleanup, and bounded par_map.",
+        "End-to-end web showcase combining Decimal billing, defer cleanup, bounded par_map, and @verified pure contracts.",
         "web", "io,crypto", "bm_web_kit", "none", "",
         "let out = par_map(orders, limit: 4, timeout: 2s, fn(item: Str) -> Str {\n    return process_order(item);\n});",
         8, 3, 172, "bundled",
     );
     let p6 = mk_seed_pkg(
         "ai_triage_engine", "0.1.0",
-        "Concurrent support triage engine powered by decide<T>, Score<1, 5>, and answer<DraftReply>.",
+        "Concurrent support triage engine powered by decide<T>, Score<1, 5>, and answer<DraftReply> with @verified contracts.",
         "ai", "io,ai.decide,ai.answer", "", "cascade", "",
         "let batch = par {\n    route: decide<Queue>(ctx, \"Which queue?\"),\n    urg: decide<Score<1, 5>>(ctx, \"Urgency?\"),\n} timeout(10s);",
         14, 5, 290, "bundled",
@@ -139,7 +139,22 @@ pub fn seed_packages() -> List<RegPkg> {
         "let route = android.intent_route(intent_uri);",
         14, 4, 310, "planned-binding",
     );
-    return [p1, p2, p3, p4, p5, p6, p7, p8, p9];
+    let p10 = mk_seed_pkg(
+        "bitmunk-core", "0.1.0",
+        "Standalone zero-dependency pure-Bitmunk .bmcert v1 proof certificate checker with base-10^9 BigInt, dual-built by Stage-0 and self-hosted Bitmunk.",
+        "core", "io,fs,env", "", "none",
+        "a480be5f9fd6903c721fcf0272bf83e24c11882a2005d75324a77f873046c155",
+        "match check_cert_block(b) {\n    .Ok(steps) => println(f\"VERIFIED ({steps} steps)\"),\n    .Err(e) => eprintln(e.reason),\n}",
+        78, 9, 2865, "verified",
+    );
+    let p11 = mk_seed_pkg(
+        "verified_triage_core", "0.1.0",
+        "Bundled example showing a @verified pure core behind a decide<Score<1, 5>> World boundary and TicketDecision invariants.",
+        "ai", "io,ai.decide", "", "cascade", "",
+        "@verified\npub fn clamp_budget(requested: Int, ceiling: Int) -> Int\n    requires(bounds) requested >= 0 && ceiling >= 0\n    ensures(bounded) result <= ceiling",
+        8, 2, 107, "bundled",
+    );
+    return [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11];
 }
 
 @intent("Look up a package by exact name in a list")
@@ -154,7 +169,7 @@ pub fn find_pkg_by_name(pkgs: List<RegPkg>, target: Str) -> Option<RegPkg> {
 
 test "seed catalog provides verified hashes manifests and lookups" {
     let all = seed_packages();
-    assert_eq(all.len(), 9);
+    assert_eq(all.len(), 11);
     var i = 0;
     while i < all.len() {
         assert(is_valid_pkg_name(all[i].name));
@@ -164,6 +179,22 @@ test "seed catalog provides verified hashes manifests and lookups" {
     }
     match find_pkg_by_name(all, "bm_web_kit") {
         .Some(p) => assert_eq(p.merkle_sha256, "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5"),
+        .None => assert(false),
+    }
+    match find_pkg_by_name(all, "bitmunk-core") {
+        .Some(p) => {
+            assert_eq(p.status, "verified");
+            assert_eq(p.test_count, 9);
+            assert_eq(p.capabilities, "io,fs,env");
+        },
+        .None => assert(false),
+    }
+    match find_pkg_by_name(all, "verified_triage_core") {
+        .Some(p) => {
+            assert_eq(p.status, "bundled");
+            assert_eq(p.category, "ai");
+            assert_eq(p.capabilities, "io,ai.decide");
+        },
         .None => assert(false),
     }
     var found_missing = false;

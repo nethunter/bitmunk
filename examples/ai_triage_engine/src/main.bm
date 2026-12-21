@@ -60,6 +60,20 @@ test "queue labels and min_float work" {
     assert(min_float(0.92, 0.71) == 0.71);
 }
 
+test "verified urgency SLA and retry budget contracts hold" {
+    assert(is_critical_urgency(5));
+    assert(is_critical_urgency(6));
+    assert(!is_critical_urgency(4));
+    assert_eq(urgency_sla_minutes(5), 15);
+    assert_eq(urgency_sla_minutes(4), 60);
+    assert_eq(urgency_sla_minutes(3), 240);
+    assert_eq(urgency_sla_minutes(2), 720);
+    assert_eq(urgency_sla_minutes(1), 1440);
+    assert_eq(clamp_retry_budget(0, 5), 0);
+    assert_eq(clamp_retry_budget(3, 5), 3);
+    assert_eq(clamp_retry_budget(12, 5), 5);
+}
+
 test "ticket parsing and context builder validate input" {
     let sample: Untrusted<Str> = Untrusted.new(default_ticket_json());
     let parsed = parse_ticket(sample);

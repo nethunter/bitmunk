@@ -268,6 +268,22 @@ pub fn parse_port(raw: Str, fallback: Int) -> Int {
     return acc;
 }
 
+@intent("Clamp an integer port value into the valid TCP range 1..65535")
+@verified
+pub fn clamp_http_port(port: Int) -> Int
+    requires(in_range) port >= 0 && port <= 70000
+    ensures(lo) result >= 1
+    ensures(hi) result <= 65535
+{
+    if port < 1 {
+        return 1;
+    }
+    if port > 65535 {
+        return 65535;
+    }
+    return port;
+}
+
 @intent("Build a complete HTTP/1.1 response with explicit Cache-Control, security headers, and CORS support")
 pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: Str, body: Str) -> Str {
     let sb = StrBuf.new();
@@ -404,6 +420,9 @@ test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing
     assert_eq(parse_port("bad", 3000), 3000);
     assert_eq(parse_port("99999", 3000), 3000);
     assert_eq(parse_port("", 3000), 3000);
+    assert_eq(clamp_http_port(0), 1);
+    assert_eq(clamp_http_port(8080), 8080);
+    assert_eq(clamp_http_port(70000), 65535);
     assert_eq(to_lower("BitMunk AI"), "bitmunk ai");
     assert(csv_contains("io, crypto, net", "crypto"));
     assert(!csv_contains("io, crypto", "proc"));

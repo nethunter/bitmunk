@@ -33,7 +33,7 @@ pub fn hero_section_html() -> Str {
         "<h1>The programming language built for vibe coding.</h1>",
         "<div class=\"hero-mascot-strip\">",
         "<img class=\"mascot-img\" src=\"" + mascot_data_uri() + "\" alt=\"Bitmunk the chipmunk mascot holding a golden acorn\" width=\"152\" height=\"153\">",
-        "<p class=\"hero-sub\">Build apps with AI without chasing mysterious bugs. Bitmunk catches AI mistakes before your app runs, hands your editor exact fix hints, and compiles straight to native machine code &mdash; even into a tiny Docker container with no OS inside.</p>",
+        "<p class=\"hero-sub\">Build apps with AI without chasing mysterious bugs. Bitmunk catches AI mistakes before your app runs, proves <code>@verified</code> contracts with a standalone pure-Bitmunk proof kernel (erasing redundant checks at zero runtime cost), hands your editor exact fix hints and counterexamples, and compiles straight to native machine code &mdash; even into a tiny Docker container with no OS inside.</p>",
         "</div>",
         "<div class=\"cta-row\">",
         "<a class=\"btn btn-primary\" href=\"#demo\">Try it live</a>",
@@ -48,6 +48,7 @@ pub fn hero_section_html() -> Str {
         "<button class=\"catcher-tab\" data-case=\"injection\" type=\"button\" role=\"tab\" aria-selected=\"false\">Prompt hack</button>",
         "<button class=\"catcher-tab\" data-case=\"secret\" type=\"button\" role=\"tab\" aria-selected=\"false\">Leaked secret</button>",
         "<button class=\"catcher-tab\" data-case=\"rustisms\" type=\"button\" role=\"tab\" aria-selected=\"false\">Rust habits</button>",
+        "<button class=\"catcher-tab\" data-case=\"verified\" type=\"button\" role=\"tab\" aria-selected=\"false\">Broken proof</button>",
         "</div><div class=\"catcher-body\">",
         "<div class=\"catcher-meta\"><span id=\"catcher-file\">checkout.bm</span><span id=\"catcher-endpoint\">POST /api/demo/check</span></div>",
         "<pre class=\"code-surface\" id=\"catcher-code\"></pre>",
@@ -70,7 +71,11 @@ pub fn comparison_section_html() -> Str {
         "<tr><td><strong>AI writes a hidden crash or half-finished function</strong></td>",
         "<td>Runs fine until a real user clicks that button and hits a broken screen.</td>",
         "<td>Catches type mistakes, but still allows empty error handlers and leftover stubs.</td>",
-        "<td>Stops before your app runs, refuses hidden errors and stubs, and hands your AI the exact fix.</td></tr>",
+        "<td>Stops before your app runs, refuses hidden errors, stubs, and unsolved <code>?</code> holes, and hands your AI exact fix hints.</td></tr>",
+        "<tr><td><strong>AI breaks a math invariant or edge case</strong></td>",
+        "<td>Only caught if you remembered to write the right test case for that input.</td>",
+        "<td>Tests help, while formal proofs need heavy external provers and separate specs.</td>",
+        "<td>Machine-checked <code>@verified</code> contracts and pure <code>where</code> refinements verified by standalone pure-Bitmunk <code>bitmunk-core</code>, with concrete counterexamples and zero-cost check erasure.</td></tr>",
         "<tr><td><strong>AI slips into borrow-checker fights or mixed syntax</strong></td>",
         "<td>Silent mutable aliasing, undefined runtime values, and inconsistent styles across AI edits.</td>",
         "<td>Borrow-checker lifetime fights (<code>'a</code>, <code>&amp;mut</code>), cryptic macros, and implicit tail-expression traps stall AI agents.</td>",
@@ -78,7 +83,7 @@ pub fn comparison_section_html() -> Str {
         "<tr><td><strong>Your project grows past a few files</strong></td>",
         "<td>Your AI copies helpers across sprawling files until fixing one screen breaks two others.</td>",
         "<td>Files grow large, boilerplate piles up, and complex rules stall beginners.</td>",
-        "<td>Keeps every file small, blocks copy-paste bloat, and keeps imports clean automatically.</td></tr>",
+        "<td>Keeps every file small, blocks copy-paste bloat, keeps imports clean, and audits proofs via <code>bitmunk report --no-cache --json</code>.</td></tr>",
         "<tr><td><strong>Adding AI decisions or replies to your app</strong></td>",
         "<td>You install extra SDKs, parse fragile text, and hope the AI returns the right shape.</td>",
         "<td>Verbose HTTP clients, manual JSON schemas, and extra glue code for every AI call.</td>",
@@ -105,9 +110,12 @@ test "page_hero renders Option 5 brand mark, mascot hero strip, catcher, and com
     assert(hero_section_html().contains("hero-mascot-strip"));
     assert(hero_section_html().contains("data:image/webp;base64,"));
     assert(hero_section_html().contains("data-case=\"rustisms\""));
+    assert(hero_section_html().contains("data-case=\"verified\""));
     assert(hero_section_html().contains("id=\"btn-verify-hero\""));
     assert(hero_section_html().contains("id=\"catcher-verdict\""));
     assert(comparison_section_html().contains("Why choose Bitmunk over Python, JavaScript, Go, or Rust?"));
-    assert(comparison_section_html().contains("AI slips into borrow-checker fights or mixed syntax"));
+    assert(comparison_section_html().contains("AI breaks a math invariant or edge case"));
+    assert(comparison_section_html().contains("bitmunk-core"));
+    assert(comparison_section_html().contains("bitmunk report --no-cache --json"));
     assert(comparison_section_html().contains("compare-table"));
 }
