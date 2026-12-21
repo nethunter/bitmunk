@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0). Defaults to v<core/compiler/acorn.bm version>."
+        description: "Release tag (e.g. v0.2.0). Defaults to v<core/compiler/acorn.bm version>."
         required: false
         type: string
       draft:
@@ -140,6 +140,12 @@ jobs:
             --emit-c target/bootstrap/acorn.c
           ACORN_BAD_SYMS="$(nm dist_stage/bin/acorn | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
           test "$ACORN_BAD_SYMS" = "0"
+          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk build "$PWD/core/verifier" --release \
+            -o dist_stage/bin/bitmunk-core \
+            --emit-c target/bootstrap/bitmunk-core.c
+          VERIFIER_BAD_SYMS="$(nm dist_stage/bin/bitmunk-core | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
+          test "$VERIFIER_BAD_SYMS" = "0"
+          BITMUNK_HOME="$PWD" dist_stage/bin/bitmunk test "$PWD/core/verifier"
 
       - name: Build self-hosted Bitmunk compiler & standalone Acorn CLI (cross-compile C11)
         if: "!matrix.native_test && runner.os == 'macOS'"
@@ -161,6 +167,12 @@ jobs:
             "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" \
             -lpthread -ldl -lm \
             -o dist_stage/bin/acorn
+          clang -std=c11 -O3 -arch x86_64 -mmacosx-version-min=11.0 \
+            -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable -Wno-parentheses-equality \
+            -I core/include target/bootstrap/bitmunk-core.c \
+            "core/runtime/target/${{ matrix.target }}/release/libbitmunk_core.a" \
+            -lpthread -ldl -lm \
+            -o dist_stage/bin/bitmunk-core
 
       - name: Package release tarball
         run: |
@@ -186,17 +198,19 @@ jobs:
           "${BUNDLE}/bin/bitmunk" --version | grep -q "self-hosted"
           test ! -L "${BUNDLE}/bin/acorn"
           "${BUNDLE}/bin/acorn" --version | grep -q "^acorn "
+          "${BUNDLE}/bin/bitmunk-core" --version | grep -q "^bitmunk-core "
 
           mkdir -p "${SMOKE_DIR}/usrbin"
           ln -s "${BUNDLE}/bin/bitmunk" "${SMOKE_DIR}/usrbin/bitmunk"
           ln -s "${BUNDLE}/bin/acorn" "${SMOKE_DIR}/usrbin/acorn"
+          ln -s "${BUNDLE}/bin/bitmunk-core" "${SMOKE_DIR}/usrbin/bitmunk-core"
 
           cat > "${SMOKE_DIR}/self_smoke.bm" <<'EOF'
           module smoke uses { io }
 
           pub fn main() -> Int {
               println("42");
-              0
+              return 0;
           }
 
           test "smoke math" {
@@ -205,6 +219,7 @@ jobs:
           EOF
 
           cp -R examples/ai_triage_engine "${SMOKE_DIR}/ai_triage_engine"
+          cp -R examples/verified_triage_core "${SMOKE_DIR}/verified_triage_core"
           (
             cd "${SMOKE_DIR}"
             "${SMOKE_DIR}/usrbin/bitmunk" check "${SMOKE_DIR}/self_smoke.bm" --json
@@ -224,6 +239,7 @@ jobs:
             test "${OUT}" = "42"
 
             "${SMOKE_DIR}/usrbin/acorn" test "${SMOKE_DIR}/ai_triage_engine" --json
+            "${SMOKE_DIR}/usrbin/bitmunk" report "${SMOKE_DIR}/verified_triage_core" --no-cache --json | grep -q '"clean":true'
           )
 
       - name: Verify cross-compiled Mach-O binaries
@@ -234,6 +250,8 @@ jobs:
           file dist_stage/bin/acorn
           lipo -info dist_stage/bin/acorn
           test ! -L dist_stage/bin/acorn
+          file dist_stage/bin/bitmunk-core
+          lipo -info dist_stage/bin/bitmunk-core
 
       - name: Upload release archive artifact
         uses: actions/upload-artifact@v4
@@ -275,7 +293,7 @@ jobs:
           set -euo pipefail
           NOTES_FILE="$(mktemp)"
           cat > "$NOTES_FILE" <<EOF
-          ## Prebuilt Bitmunk Compiler & Acorn Toolchain (${TAG})
+          ## Prebuilt Bitmunk Compiler, Acorn & Verifier Toolchain (${TAG})
 
           Download a prebuilt archive below—**no Rust toolchain required** (only \`clang\` is needed to link compiled Bitmunk programs).
 
@@ -285,8 +303,19 @@ jobs:
           curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh
           \`\`\`
 
-          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (offline self-hosted Bitmunk compiler), \`bin/acorn\` (standalone Acorn package manager & plugin host), \`lib/libbitmunk_core.a\`, \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
+          Or extract any platform tarball and add its \`bin/\` directory to your \`PATH\`. Each archive includes \`bin/bitmunk\` (offline self-hosted Bitmunk compiler), \`bin/acorn\` (standalone Acorn package manager & plugin host), \`bin/bitmunk-core\` (standalone pure-Bitmunk proof certificate checker), \`lib/libbitmunk_core.a\`, \`lib/libbitmunk_rt.a\`, \`lib/libbitmunk_ai.a\`, and \`include/bitmunk_*.h\`.
           EOF
+          VER="${TAG#v}"
+          if [[ -f CHANGELOG.md ]]; then
+            SECTION="$(awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; print; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md)"
+            if [[ -n "$SECTION" ]]; then
+              printf "\n---\n\n%s\n" "$SECTION" >> "$NOTES_FILE"
+            fi
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber

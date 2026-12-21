@@ -1,6 +1,6 @@
 Package {
     name: "verified_triage_core",
-    version: "0.1.0",
+    version: "0.2.0",
     ai_profile: "none",
     arch: Arch {
         max_file_lines: 500,

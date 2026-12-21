@@ -105,7 +105,7 @@ export PATH="$HOME/.bitmunk/bin:$PATH"
 To pin a specific release or custom directory:
 
 ```bash
-BITMUNK_VERSION=v0.1.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" \
+BITMUNK_VERSION=v0.2.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" \
   curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
 ```
 
@@ -114,13 +114,14 @@ BITMUNK_VERSION=v0.1.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" \
 Download the tarball for your platform from [Releases](https://github.com/nethunter/bitmunk/releases), verify against `SHA256SUMS.txt`, extract, and add its `bin/` directory to `PATH`:
 
 ```bash
-tar -xzf bitmunk-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/bitmunk-v0.1.0-x86_64-unknown-linux-gnu/bin:$PATH"
+tar -xzf bitmunk-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/bitmunk-v0.2.0-x86_64-unknown-linux-gnu/bin:$PATH"
 ```
 
 Each release archive is self-contained:
 - `bin/bitmunk` — Offline self-hosted Bitmunk compiler
 - `bin/acorn` — Standalone Acorn package manager & plugin host (`acorn <cmd>` dispatches to `acorn-<cmd>`)
+- `bin/bitmunk-core` — Standalone pure-Bitmunk proof certificate checker (`core/verifier/`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (when packaged)
 - `bin/bmdock` — Optional standalone `FROM scratch` OCI container builder
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto runtime (ARC, collections, JSON, Decimal, Uuid, gzip, fs/env/proc, liveness, SHA-256/HMAC/Argon2 — zero tokio/reqwest/HTTP/AI)
@@ -136,18 +137,18 @@ The offline Bitmunk compiler lives in [`core/compiler/`](core/compiler/) and the
 
 ```bash
 # Full bootstrap: builds core/runtime/ + minimal core/stage0/, proves Stage 0 -> 1 -> 2 == 3,
-# verifies zero AI/http/par/reqwest/tokio symbols in bin/bitmunk and bin/acorn,
-# runs Stage-2 inline tests, and builds standalone bin/acorn
+# verifies zero AI/http/par/reqwest/tokio symbols in bin/bitmunk, bin/acorn, and bin/bitmunk-core,
+# runs Stage-2 inline tests, and builds standalone bin/acorn and bin/bitmunk-core
 make
 
-# After the initial bootstrap, rebuild both bin/bitmunk and bin/acorn using Bitmunk itself (zero Rust/Cargo!)
+# After the initial bootstrap, rebuild bin/bitmunk, bin/acorn, and bin/bitmunk-core using Bitmunk itself (zero Rust/Cargo!)
 make selfhost
 ```
 
 `make` runs [`scripts/bootstrap.sh`](scripts/bootstrap.sh), which verifies:
 1. `stage2.c` and `stage3.c` are **byte-identical** (`diff -u` exits `0`).
-2. `bitmunk-stage2` and `bin/acorn` contain **zero** `bm_ai_`, `bm_http_`, `bm_par_run`, `bm_race_run`, `reqwest`, or `tokio` symbols (linked against slim `libbitmunk_core.a`).
-3. All inline self-hosted tests pass (`bin/bitmunk test core/compiler`).
+2. `bitmunk-stage2`, `bin/acorn`, and `bin/bitmunk-core` contain **zero** `bm_ai_`, `bm_http_`, `bm_par_run`, `bm_race_run`, `reqwest`, or `tokio` symbols (linked against slim `libbitmunk_core.a`).
+3. All inline self-hosted tests pass (`bin/bitmunk test core/compiler` and `bin/bitmunk test core/verifier`).
 
 ---
 
@@ -159,6 +160,7 @@ make selfhost
 Once bootstrapped, artifacts live in `bin/` and `lib/`:
 - `bin/bitmunk` — **Offline self-hosted Bitmunk compiler** (built from `core/compiler/`, zero `net` capability)
 - `bin/acorn` — **Standalone Acorn package manager & plugin host** (built from `core/acorn/` by `bin/bitmunk`)
+- `bin/bitmunk-core` — **Standalone pure-Bitmunk proof certificate checker** (built from `core/verifier/`, dual-built by `stage0` and `bin/bitmunk`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (from `core/stage0/`, used only to compile `core/compiler/` into Stage 1)
 - `bin/bmdock` — Standalone `FROM scratch` OCI container builder (built with `make tools`)
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto native runtime (zero tokio/reqwest/HTTP/AI)
@@ -170,8 +172,8 @@ Once bootstrapped, artifacts live in `bin/` and `lib/`:
 Push a version tag matching `v*` (or run the **Release** workflow manually via GitHub Actions):
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ---

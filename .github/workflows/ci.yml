@@ -55,11 +55,13 @@ jobs:
           ./bin/bitmunk --version | grep -q "self-hosted"
           test ! -L ./bin/acorn
           ./bin/acorn --version | grep -q "^acorn "
+          ./bin/bitmunk-core --version | grep -q "^bitmunk-core "
           ./bin/acorn templates --json >/dev/null
           make tools
           ./bin/bmdock --help >/dev/null
           make test-selfhost
           make test-acorn
+          make test-verifier
 
       - name: Run package tests (via standalone acorn)
         run: make test-packages

@@ -8,7 +8,7 @@ set -eu
 #   curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
 #
 # Options (via environment variables or flags):
-#   BITMUNK_VERSION     Release tag to install (default: latest, e.g. v0.1.0)
+#   BITMUNK_VERSION     Release tag to install (default: latest, e.g. v0.2.0)
 #   BITMUNK_INSTALL_DIR Installation root (default: $HOME/.bitmunk)
 #   BITMUNK_REPO        GitHub repository (default: nethunter/bitmunk)
 
@@ -39,7 +39,7 @@ Usage:
   curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
 
 Options (via environment variables or flags):
-  BITMUNK_VERSION / --version <tag>   Release tag to install (default: latest, e.g. v0.1.0)
+  BITMUNK_VERSION / --version <tag>   Release tag to install (default: latest, e.g. v0.2.0)
   BITMUNK_INSTALL_DIR / --dir <path>  Installation root (default: $HOME/.bitmunk)
   BITMUNK_REPO / --repo <owner/repo>  GitHub repository (default: nethunter/bitmunk)
 EOF
@@ -97,7 +97,7 @@ if [ "$VERSION" = "latest" ]; then
     LATEST_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
     VERSION="${LATEST_URL##*/}"
     if [ -z "$VERSION" ] || [ "$VERSION" = "releases" ] || [ "$VERSION" = "latest" ]; then
-        echo "error: could not resolve latest release tag for ${REPO}; specify BITMUNK_VERSION (e.g. v0.1.0)" >&2
+        echo "error: could not resolve latest release tag for ${REPO}; specify BITMUNK_VERSION (e.g. v0.2.0)" >&2
         exit 1
     fi
 fi
@@ -153,6 +153,9 @@ chmod 0755 "${INSTALL_DIR}/bin/bitmunk"
 if [ -f "${INSTALL_DIR}/bin/acorn" ] && [ ! -L "${INSTALL_DIR}/bin/acorn" ]; then
     chmod 0755 "${INSTALL_DIR}/bin/acorn"
 fi
+if [ -f "${INSTALL_DIR}/bin/bitmunk-core" ]; then
+    chmod 0755 "${INSTALL_DIR}/bin/bitmunk-core"
+fi
 if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
     chmod 0755 "${INSTALL_DIR}/bin/bitmunk-stage0"
 fi
@@ -162,13 +165,16 @@ fi
 
 echo ""
 echo "Installed Bitmunk ${VERSION} to ${INSTALL_DIR}"
-echo "  bitmunk: ${INSTALL_DIR}/bin/bitmunk (offline self-hosted)"
-echo "  acorn:   ${INSTALL_DIR}/bin/acorn (standalone package manager)"
+echo "  bitmunk:  ${INSTALL_DIR}/bin/bitmunk (offline self-hosted)"
+echo "  acorn:    ${INSTALL_DIR}/bin/acorn (standalone package manager)"
+if [ -f "${INSTALL_DIR}/bin/bitmunk-core" ]; then
+    echo "  verifier: ${INSTALL_DIR}/bin/bitmunk-core (pure-Bitmunk proof checker)"
+fi
 if [ -f "${INSTALL_DIR}/bin/bmdock" ]; then
-    echo "  bmdock:  ${INSTALL_DIR}/bin/bmdock"
+    echo "  bmdock:   ${INSTALL_DIR}/bin/bmdock"
 fi
 if [ -f "${INSTALL_DIR}/bin/bitmunk-stage0" ]; then
-    echo "  stage0:  ${INSTALL_DIR}/bin/bitmunk-stage0"
+    echo "  stage0:   ${INSTALL_DIR}/bin/bitmunk-stage0"
 fi
 
 case ":${PATH}:" in

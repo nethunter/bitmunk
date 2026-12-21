@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Package a standalone Bitmunk release tarball containing:
 #   bin/bitmunk (offline self-hosted compiler), bin/acorn (standalone package manager)
-#   optional bin/bmdock, optional bin/bitmunk-stage0
+#   optional bin/bitmunk-core (pure-Bitmunk proof checker), bin/bmdock, bin/bitmunk-stage0
 #   lib/libbitmunk_core.a, lib/libbitmunk_rt.a, lib/libbitmunk_ai.a (+ optional lib/musl/*)
 #   include/bitmunk_{core,os,crypto,net,ai}.h
-#   README.md
+#   README.md, CHANGELOG.md
 #
 # Usage:
 #   scripts/package-release.sh <version-tag> <target-triple> [out-dir] [bin-dir] [lib-dir]
@@ -61,6 +61,11 @@ cp "${BIN_DIR}/acorn" "${PKG_DIR}/bin/acorn"
 chmod 0755 "${PKG_DIR}/bin/acorn"
 
 BINS_TO_STRIP=("${PKG_DIR}/bin/bitmunk" "${PKG_DIR}/bin/acorn")
+if [[ -f "${BIN_DIR}/bitmunk-core" ]]; then
+  cp "${BIN_DIR}/bitmunk-core" "${PKG_DIR}/bin/bitmunk-core"
+  chmod 0755 "${PKG_DIR}/bin/bitmunk-core"
+  BINS_TO_STRIP+=("${PKG_DIR}/bin/bitmunk-core")
+fi
 if [[ -f "${BIN_DIR}/bitmunk-stage0" ]]; then
   cp "${BIN_DIR}/bitmunk-stage0" "${PKG_DIR}/bin/bitmunk-stage0"
   chmod 0755 "${PKG_DIR}/bin/bitmunk-stage0"
@@ -104,6 +109,9 @@ for hdr in "${HEADERS[@]}"; do
   cp "${INC_DIR}/${hdr}" "${PKG_DIR}/include/${hdr}"
 done
 cp "README.md" "${PKG_DIR}/README.md"
+if [[ -f "CHANGELOG.md" ]]; then
+  cp "CHANGELOG.md" "${PKG_DIR}/CHANGELOG.md"
+fi
 
 mkdir -p "$OUT_DIR"
 ARCHIVE_PATH="${OUT_DIR}/${ARCHIVE_BASE}.tar.gz"

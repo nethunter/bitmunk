@@ -291,7 +291,7 @@ pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: 
     sb.push_str(cache_control);
     sb.push_str("\r\nX-Content-Type-Options: nosniff");
     sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
-    sb.push_str("\r\nX-Powered-By: Bitmunk/0.1.0");
+    sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.0");
     sb.push_str("\r\nAccess-Control-Allow-Origin: *");
     sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
     sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type, Authorization");

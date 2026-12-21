@@ -32,7 +32,7 @@ fn json_str(s: Str) -> Str {
 
 @intent("Print usage summary for bitmunk-core")
 fn usage() -> Int {
-    println("bitmunk-core 0.1.0 (pure-Bitmunk proof certificate checker)");
+    println("bitmunk-core 0.2.0 (pure-Bitmunk proof certificate checker)");
     println("usage:");
     println("  bitmunk-core check <cert-file> [--json]");
     println("  bitmunk-core show <cert-file> [--symbol <name>] [--json]");
@@ -204,7 +204,7 @@ pub fn core_main(args: List<Str>) -> Int {
     }
     let cmd = args[1];
     if cmd == "--version" || cmd == "-V" || cmd == "version" {
-        println("bitmunk-core 0.1.0");
+        println("bitmunk-core 0.2.0");
         return 0;
     }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
