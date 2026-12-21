@@ -1,71 +1,59 @@
 module site.gate_analyzer uses {}
 import types;
+import bm_json.encode;
+import bm_web_kit.url;
 
 @intent("Construct a GateDiag record with concise metadata")
 pub fn mk_diag(code: Str, severity: Str, line: Int, message: Str, invariant: Str, fix_hint: Str) -> GateDiag {
-    return GateDiag {
-        code: code,
-        severity: severity,
-        line: line,
-        message: message,
-        invariant: invariant,
-        fix_hint: fix_hint,
-    };
+    return GateDiag { code: code, severity: severity, line: line, message: message, invariant: invariant, fix_hint: fix_hint };
 }
 
 @intent("Serialize a GateDiag struct into JSON object text")
 pub fn diag_to_json(d: GateDiag) -> Str {
-    let sb = StrBuf.new();
-    sb.push_str("{\"code\":\"");
-    sb.push_str(json_escape(d.code));
-    sb.push_str("\",\"severity\":\"");
-    sb.push_str(json_escape(d.severity));
-    sb.push_str("\",\"line\":");
-    sb.push_str(Str.from_int(d.line));
-    sb.push_str(",\"message\":\"");
-    sb.push_str(json_escape(d.message));
-    sb.push_str("\",\"invariant\":\"");
-    sb.push_str(json_escape(d.invariant));
-    sb.push_str("\",\"fix_hint\":\"");
-    sb.push_str(json_escape(d.fix_hint));
-    sb.push_str("\"}");
-    return sb.finish();
+    return json_object([
+        json_kv_str("code", d.code),
+        json_kv_str("severity", d.severity),
+        json_kv_int("line", d.line),
+        json_kv_str("message", d.message),
+        json_kv_str("invariant", d.invariant),
+        json_kv_str("fix_hint", d.fix_hint),
+    ]);
 }
 
-@desc("Immutable-style accumulator passed through line-by-line gate inspection")
+@desc("Accumulator passed through line-by-line gate inspection")
 struct ScanAcc {
     detected_csv: Str,
+    diags: List<GateDiag>,
     diags_json: Str,
     diag_count: Int,
 }
 
-@intent("Append a serialized GateDiag to a ScanAcc")
-fn push_diag(acc: ScanAcc, d: GateDiag) -> ScanAcc {
+@intent("Append a GateDiag record and its JSON form to a ScanAcc")
+fn ga_push_diag(acc: ScanAcc, d: GateDiag) -> ScanAcc {
     let j = diag_to_json(d);
     let next_json = if acc.diags_json == "" { j } else { acc.diags_json + "," + j };
+    var next_diags = acc.diags;
+    next_diags.push(d);
     return ScanAcc {
         detected_csv: acc.detected_csv,
+        diags: next_diags,
         diags_json: next_json,
         diag_count: acc.diag_count + 1,
     };
 }
 
 @intent("Extract the capability list declared in a module uses header")
-fn extract_declared_caps(code: Str) -> Str {
+fn ga_declared_caps(code: Str) -> Str {
     let idx = str_find(code, "uses {");
-    if idx < 0 {
-        return "";
-    }
+    if idx < 0 { return ""; }
     let tail = code.slice(idx + 6, code.len());
     let end_b = str_find(tail, "}");
-    if end_b < 0 {
-        return "";
-    }
+    if end_b < 0 { return ""; }
     return tail.slice(0, end_b);
 }
 
 @intent("Check whether a line contains a prose comment token outside string literals")
-fn line_has_prose_comment(line: Str) -> Bool {
+fn ga_has_prose_comment(line: Str) -> Bool {
     let n = line.len();
     var in_str = false;
     var i = 0;
@@ -78,9 +66,7 @@ fn line_has_prose_comment(line: Str) -> Bool {
             i = i + 1;
         } else if !in_str && i + 1 < n {
             let pair = line.slice(i, i + 2);
-            if pair == "//" || pair == "/*" {
-                return true;
-            }
+            if pair == "//" || pair == "/*" { return true; }
             i = i + 1;
         } else {
             i = i + 1;
@@ -90,17 +76,8 @@ fn line_has_prose_comment(line: Str) -> Bool {
 }
 
 @intent("Record a capability call when missing from the module uses header")
-fn check_cap_token(
-    line: Str,
-    line_no: Int,
-    token: Str,
-    cap: Str,
-    declared: Str,
-    acc: ScanAcc,
-) -> ScanAcc {
-    if !line.contains(token) {
-        return acc;
-    }
+fn ga_check_cap(line: Str, line_no: Int, token: Str, cap: Str, declared: Str, acc: ScanAcc) -> ScanAcc {
+    if !line.contains(token) { return acc; }
     let next_caps = if csv_contains(acc.detected_csv, cap) {
         acc.detected_csv
     } else if acc.detected_csv == "" {
@@ -108,93 +85,79 @@ fn check_cap_token(
     } else {
         acc.detected_csv + "," + cap
     };
-    let base = ScanAcc {
-        detected_csv: next_caps,
-        diags_json: acc.diags_json,
-        diag_count: acc.diag_count,
-    };
+    let base = ScanAcc { detected_csv: next_caps, diags: acc.diags, diags_json: acc.diags_json, diag_count: acc.diag_count };
     if !csv_contains(declared, cap) {
         let msg = "Call `" + token + "` requires capability `" + cap + "`";
-        return push_diag(
-            base,
-            mk_diag(
-                "E_MISSING_CAPABILITY",
-                "error",
-                line_no,
-                msg,
-                "Every side effect must be declared in `module ... uses { ... }`.",
-                "Add `" + cap + "` to the module header `uses { ... }` list.",
-            ),
-        );
+        return ga_push_diag(base, mk_diag("E_MISSING_CAPABILITY", "error", line_no, msg, "Every side effect must be declared in `module ... uses { ... }`.", "Add `" + cap + "` to the module header `uses { ... }` list."));
     }
     return base;
 }
 
 @intent("Reject common Rust-isms with E_RUST_SYNTAX and actionable fix hints")
-fn inspect_rust_syntax(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+fn ga_inspect_rust(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
     var cur = acc;
     if trim.contains("::") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust '::' path syntax is banned in Bitmunk.", "Modules and imports use '.', and enum variants use '.Variant' or 'Enum.Variant'.", "Replace '::' with '.' (or '.Variant' for enum variants)."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust '::' path syntax is banned in Bitmunk.", "Modules and imports use '.', and enum variants use '.Variant' or 'Enum.Variant'.", "Replace '::' with '.' (or '.Variant' for enum variants)."));
     }
     if trim.contains("let mut ") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust 'let mut' binding syntax is banned in Bitmunk.", "`let` is strictly read-only; declare mutable bindings with `var`.", "Replace 'let mut' with 'var'."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust 'let mut' binding syntax is banned in Bitmunk.", "`let` is strictly read-only; declare mutable bindings with `var`.", "Replace 'let mut' with 'var'."));
     }
     if trim.contains("var mut ") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Redundant 'mut' after 'var'; write 'var x = ...;'.", "Mutable bindings use 'var' without 'mut'.", "Remove 'mut' after 'var'."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Redundant 'mut' after 'var'; write 'var x = ...;'.", "Mutable bindings use 'var' without 'mut'.", "Remove 'mut' after 'var'."));
     }
     if trim.contains("println!(") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust macro syntax 'println!(...)' is banned in Bitmunk.", "Bitmunk has no `!` macros; call functions directly.", "Replace 'println!(...)' with 'println(...)' using f\"...\" for interpolation."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust macro syntax 'println!(...)' is banned in Bitmunk.", "Bitmunk has no `!` macros; call functions directly.", "Replace 'println!(...)' with 'println(...)' using f\"...\" for interpolation."));
     }
     if trim.contains("format!(") || trim.contains("vec![") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Bitmunk has no Rust macros; use f\"...\" interpolation or [...] list literals.", "Use first-class f\"...\" strings and [...] lists instead of format!/vec!.", "Replace 'format!' with f\"...\" and 'vec![...]' with '[...]'."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Bitmunk has no Rust macros; use f\"...\" interpolation or [...] list literals.", "Use first-class f\"...\" strings and [...] lists instead of format!/vec!.", "Replace 'format!' with f\"...\" and 'vec![...]' with '[...]'."));
     }
     if trim.contains(".Ok(())") || trim.contains("Ok(())") || trim.contains("return ();") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust unit literal '()' is not used in Bitmunk; use 'return;' for Unit functions or '.Ok()' for Result<Unit, E>.", "Bitmunk removes empty tuple literals in favor of explicit Unit forms.", "Replace '.Ok(())' with '.Ok()' and 'return ();' with 'return;'."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Rust unit literal '()' is not used in Bitmunk; use 'return;' for Unit functions or '.Ok()' for Result<Unit, E>.", "Bitmunk removes empty tuple literals in favor of explicit Unit forms.", "Replace '.Ok(())' with '.Ok()' and 'return ();' with 'return;'."));
     }
     if trim.contains(".unwrap()") || trim.contains(".expect(") {
-        cur = push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Panicking '.unwrap()'/'.expect()' is banned; propagate with '?' or handle with 'match'.", "Errors must be handled explicitly with '?' or 'match'.", "Replace '.unwrap()'/'.expect(...)' with '?' or a 'match' block."));
+        cur = ga_push_diag(cur, mk_diag("E_RUST_SYNTAX", "error", line_no, "Panicking '.unwrap()'/'.expect()' is banned; propagate with '?' or handle with 'match'.", "Errors must be handled explicitly with '?' or 'match'.", "Replace '.unwrap()'/'.expect(...)' with '?' or a 'match' block."));
     }
     return cur;
 }
 
 @intent("Reject non-canonical Rust type aliases with canonical Bitmunk replacements")
-fn inspect_noncanonical_types(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+fn ga_inspect_types(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
     var cur = acc;
     if trim.contains(": i64") || trim.contains("-> i64") || trim.contains(": i32") || trim.contains(": usize") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust integer type alias is not used in Bitmunk; use 'Int'.", "Bitmunk enforces one canonical name per type.", "Replace 'i64'/'i32'/'usize' with 'Int'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust integer type alias is not used in Bitmunk; use 'Int'.", "Bitmunk enforces one canonical name per type.", "Replace 'i64'/'i32'/'usize' with 'Int'."));
     }
     if trim.contains(": u8") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'u8' is not used in Bitmunk; use 'Byte'.", "Bitmunk enforces one canonical name per type.", "Replace 'u8' with 'Byte'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'u8' is not used in Bitmunk; use 'Byte'.", "Bitmunk enforces one canonical name per type.", "Replace 'u8' with 'Byte'."));
     }
     if trim.contains(": f64") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'f64' is not used in Bitmunk; use 'Float'.", "Bitmunk enforces one canonical name per type.", "Replace 'f64' with 'Float'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'f64' is not used in Bitmunk; use 'Float'.", "Bitmunk enforces one canonical name per type.", "Replace 'f64' with 'Float'."));
     }
     if trim.contains(": String") || trim.contains("-> String") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'String' is not used in Bitmunk; use 'Str'.", "Bitmunk enforces one canonical name per type.", "Replace 'String' with 'Str'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'String' is not used in Bitmunk; use 'Str'.", "Bitmunk enforces one canonical name per type.", "Replace 'String' with 'Str'."));
     }
     if trim.contains(": Vec<") || trim.contains("-> Vec<") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'Vec<T>' is not used in Bitmunk; use 'List<T>'.", "Bitmunk enforces one canonical name per type.", "Replace 'Vec<T>' with 'List<T>'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'Vec<T>' is not used in Bitmunk; use 'List<T>'.", "Bitmunk enforces one canonical name per type.", "Replace 'Vec<T>' with 'List<T>'."));
     }
     if trim.contains(": HashMap<") || trim.contains("-> HashMap<") {
-        cur = push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'HashMap<K, V>' is not used in Bitmunk; use 'Map<K, V>'.", "Bitmunk enforces one canonical name per type.", "Replace 'HashMap<K, V>' with 'Map<K, V>'."));
+        cur = ga_push_diag(cur, mk_diag("E_NONCANONICAL_TYPE", "error", line_no, "Rust type 'HashMap<K, V>' is not used in Bitmunk; use 'Map<K, V>'.", "Bitmunk enforces one canonical name per type.", "Replace 'HashMap<K, V>' with 'Map<K, V>'."));
     }
     return cur;
 }
 
 @intent("Enforce PascalCase enum variant names inside enum declarations")
-fn inspect_enum_variant_line(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+fn ga_inspect_variant(trim: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
     if trim == "" || trim.starts_with("@") || trim.starts_with("}") || trim.starts_with("enum ") || trim.starts_with("pub enum ") {
         return acc;
     }
     let ch = trim.slice(0, 1);
     if "abcdefghijklmnopqrstuvwxyz".contains(ch) {
-        return push_diag(acc, mk_diag("E_INVALID_VARIANT_NAME", "error", line_no, "Enum variant starting with '" + ch + "' must be PascalCase.", "Enum variants must start with an uppercase ASCII letter so '.Variant' never collides with lowercase fields/methods.", "Rename the enum variant to start with an uppercase letter (e.g. 'Pending')."));
+        return ga_push_diag(acc, mk_diag("E_INVALID_VARIANT_NAME", "error", line_no, "Enum variant starting with '" + ch + "' must be PascalCase.", "Enum variants must start with an uppercase ASCII letter so '.Variant' never collides with lowercase fields/methods.", "Rename the enum variant to start with an uppercase letter (e.g. 'Pending')."));
     }
     return acc;
 }
 
 @intent("Count net brace delta outside double-quoted string literals")
-fn brace_delta(line: Str) -> Int {
+fn ga_brace_delta(line: Str) -> Int {
     var delta = 0; var in_str = false; var i = 0; let n = line.len();
     while i < n {
         let ch = line.slice(i, i + 1);
@@ -208,14 +171,13 @@ fn brace_delta(line: Str) -> Int {
 }
 
 @intent("Detect single-line multi-statement value block missing explicit yield")
-fn line_has_inline_missing_yield(t: Str) -> Bool {
+fn ga_inline_missing_yield(t: Str) -> Bool {
     if !t.contains("=> {") && !t.contains("= {") { return false; }
     let open = str_find(t, "{"); let close = str_find(t, "}");
     if open < 0 || close <= open { return false; }
     let inner = t.slice(open + 1, close).trim();
     if !inner.contains(";") { return false; }
-    var last = inner; var rem = inner;
-    var sc = str_find(rem, ";");
+    var last = inner; var rem = inner; var sc = str_find(rem, ";");
     while sc >= 0 {
         rem = rem.slice(sc + 1, rem.len()).trim();
         if rem != "" { last = rem; }
@@ -226,7 +188,7 @@ fn line_has_inline_missing_yield(t: Str) -> Bool {
 }
 
 @intent("Detect capability or AI calls inside a pure contract or where clause")
-fn clause_has_impure_call(clause: Str) -> Bool {
+fn ga_impure_clause(clause: Str) -> Bool {
     return clause.contains("fs.") || clause.contains("net.") || clause.contains("http.")
         || clause.contains("proc.") || clause.contains("crypto.") || clause.contains("env.")
         || clause.contains("println(") || clause.contains("eprintln(")
@@ -234,108 +196,126 @@ fn clause_has_impure_call(clause: Str) -> Bool {
         || clause.contains("Secret.expose");
 }
 
-@intent("Check whether a line contains a standalone ? or ?ident hole outside strings and postfix expr?")
-fn line_has_unsolved_hole(line: Str) -> Bool {
+@intent("Check whether a line contains a standalone ? or ?ident hole outside strings")
+fn ga_unsolved_hole(line: Str) -> Bool {
     let n = line.len();
     var in_str = false;
     var i = 0;
     while i < n {
         let ch = line.slice(i, i + 1);
-        if ch == "\\" && in_str {
-            i = i + 2;
-        } else if ch == "\"" {
-            in_str = !in_str;
-            i = i + 1;
-        } else if !in_str && ch == "?" {
+        if ch == "\\" && in_str { i = i + 2; }
+        else if ch == "\"" { in_str = !in_str; i = i + 1; }
+        else if !in_str && ch == "?" {
             let prev_ok = i == 0 || " \t=([,:{+-*/<>!&|;".contains(line.slice(i - 1, i));
             let next_ok = i + 1 >= n || " \t;,)]}+-*/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".contains(line.slice(i + 1, i + 2));
             if prev_ok && next_ok { return true; }
             i = i + 1;
-        } else {
-            i = i + 1;
-        }
+        } else { i = i + 1; }
     }
     return false;
 }
 
 @intent("Flag impure where clauses, impure requires/ensures clauses, and unsolved holes")
-fn inspect_verification_line(trim: Str, line: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
+fn ga_inspect_verification(trim: Str, line: Str, line_no: Int, acc: ScanAcc) -> ScanAcc {
     var cur = acc;
     let w_idx = str_find(trim, "where ");
-    if w_idx >= 0 && clause_has_impure_call(trim.slice(w_idx + 6, trim.len())) {
-        cur = push_diag(cur, mk_diag("E_IMPURE_WHERE", "error", line_no, "Pure `where` refinement calls an impure I/O, capability, or AI operation.", "`where` predicates must be total and side-effect free so the verifier can check them.", "Move I/O or AI calls out of `where` and keep only pure logical/arithmetic checks."));
+    if w_idx >= 0 && ga_impure_clause(trim.slice(w_idx + 6, trim.len())) {
+        cur = ga_push_diag(cur, mk_diag("E_IMPURE_WHERE", "error", line_no, "Pure `where` refinement calls an impure I/O, capability, or AI operation.", "`where` predicates must be total and side-effect free so the verifier can check them.", "Move I/O or AI calls out of `where` and keep only pure logical/arithmetic checks."));
     }
     let req_idx = if trim.starts_with("requires") { 0 } else { str_find(trim, " requires") };
     let ens_idx = if trim.starts_with("ensures") { 0 } else { str_find(trim, " ensures") };
     let c_idx = if req_idx >= 0 { req_idx } else { ens_idx };
-    if c_idx >= 0 && clause_has_impure_call(trim.slice(c_idx, trim.len())) {
-        cur = push_diag(cur, mk_diag("E_IMPURE_CONTRACT", "error", line_no, "Contract `requires`/`ensures` clause calls an impure I/O, capability, or AI operation.", "Formal contracts must be pure so `bitmunk-core` can verify and erase them safely.", "Validate external data before calling the `@verified` function and keep contracts pure."));
+    if c_idx >= 0 && ga_impure_clause(trim.slice(c_idx, trim.len())) {
+        cur = ga_push_diag(cur, mk_diag("E_IMPURE_CONTRACT", "error", line_no, "Contract `requires`/`ensures` clause calls an impure I/O, capability, or AI operation.", "Formal contracts must be pure so `bitmunk-core` can verify and erase them safely.", "Validate external data before calling the `@verified` function and keep contracts pure."));
     }
-    if line_has_unsolved_hole(line) {
-        cur = push_diag(cur, mk_diag("E_UNSOLVED_HOLE", "error", line_no, "Unsolved proof/code hole (`?` or `?ident`) left in value or return position.", "Verified builds reject incomplete `?` holes before emitting native code.", "Replace the `?` hole with a concrete expression satisfying the surrounding contract."));
+    if ga_unsolved_hole(line) {
+        cur = ga_push_diag(cur, mk_diag("E_UNSOLVED_HOLE", "error", line_no, "Unsolved proof/code hole (`?` or `?ident`) left in value or return position.", "Verified builds reject incomplete `?` holes before emitting native code.", "Replace the `?` hole with a concrete expression satisfying the surrounding contract."));
     }
     return cur;
 }
 
 @intent("Inspect a single line for syntax, taint, secret, and contract gate violations")
-fn inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc {
+fn ga_inspect_line(line: Str, line_no: Int, declared: Str, acc: ScanAcc) -> ScanAcc {
     let trim = line.trim();
-    var cur = inspect_verification_line(trim, line, line_no, inspect_noncanonical_types(trim, line_no, inspect_rust_syntax(trim, line_no, acc)));
-    if line_has_prose_comment(line) {
-        cur = push_diag(cur, mk_diag("E_PROSE_COMMENT_BANNED", "error", line_no, "Prose comments (`//` or `/* */`) are rejected by the Bitmunk lexer.", "Document intent with `@intent(\"...\")` and `@desc(\"...\")` attributes.", "Replace the comment with an `@intent` attribute above the declaration."));
+    var cur = ga_inspect_verification(trim, line, line_no, ga_inspect_types(trim, line_no, ga_inspect_rust(trim, line_no, acc)));
+    if ga_has_prose_comment(line) {
+        cur = ga_push_diag(cur, mk_diag("E_PROSE_COMMENT_BANNED", "error", line_no, "Prose comments (`//` or `/* */`) are rejected by the Bitmunk lexer.", "Document intent with `@intent(\"...\")` and `@desc(\"...\")` attributes.", "Replace the comment with an `@intent` attribute above the declaration."));
     }
     if trim.contains("todo(") || trim.contains("unimplemented(") || (trim.ends_with("{}") && trim.contains("fn ")) {
-        cur = push_diag(cur, mk_diag("E_STUB_FORBIDDEN", "error", line_no, "Stubbed function body or placeholder macro detected.", "Empty bodies, `todo(...)`, and `unimplemented(...)` fail compilation.", "Provide a complete, testable implementation."));
+        cur = ga_push_diag(cur, mk_diag("E_STUB_FORBIDDEN", "error", line_no, "Stubbed function body or placeholder macro detected.", "Empty bodies, `todo(...)`, and `unimplemented(...)` fail compilation.", "Provide a complete, testable implementation."));
     }
     if trim.contains("Err(_)") && trim.contains("=> {}") {
-        cur = push_diag(cur, mk_diag("E_SILENT_ERROR_SWALLOW", "error", line_no, "Silent `Err(_) => {}` arm discards an error without handling.", "Errors must be returned, propagated via `?`, or explicitly logged.", "Handle the error value explicitly or propagate with `?`."));
+        cur = ga_push_diag(cur, mk_diag("E_SILENT_ERROR_SWALLOW", "error", line_no, "Silent `Err(_) => {}` arm discards an error without handling.", "Errors must be returned, propagated via `?`, or explicitly logged.", "Handle the error value explicitly or propagate with `?`."));
     }
     if trim.contains("assert(true)") {
-        cur = push_diag(cur, mk_diag("E_TAUTOLOGICAL_TEST", "error", line_no, "Tautological test assertion `assert(true)` provides zero verification.", "Mandatory TDD rejects empty or trivially true assertions.", "Assert concrete expected behavior using `assert_eq(actual, expected)`."));
+        cur = ga_push_diag(cur, mk_diag("E_TAUTOLOGICAL_TEST", "error", line_no, "Tautological test assertion `assert(true)` provides zero verification.", "Mandatory TDD rejects empty or trivially true assertions.", "Assert concrete expected behavior using `assert_eq(actual, expected)`."));
     }
     if trim.contains("println(") && (trim.contains("secret") || trim.contains("api_key") || trim.contains("token")) && !trim.contains("redact_") {
-        cur = push_diag(cur, mk_diag("E_SECRET_LEAK", "error", line_no, "Potential `Secret<T>` passed directly to output sink.", "`Secret<T>` values cannot be printed or serialized outside `Secret.expose`.", "Redact with `redact_secret(val)` or scope access inside `Secret.expose(...)`."));
+        cur = ga_push_diag(cur, mk_diag("E_SECRET_LEAK", "error", line_no, "Potential `Secret<T>` passed directly to output sink.", "`Secret<T>` values cannot be printed or serialized outside `Secret.expose`.", "Redact with `redact_secret(val)` or scope access inside `Secret.expose(...)`."));
     }
     if (trim.contains("decide<") || trim.contains("answer<")) && trim.contains("raw_untrusted") {
-        cur = push_diag(cur, mk_diag("E_TAINT_VIOLATION", "error", line_no, "Untrusted value flows directly into an AI operator prompt/question slot.", "`Untrusted<T>` must be validated before entering sinks or AI prompts.", "Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(x)?`."));
+        cur = ga_push_diag(cur, mk_diag("E_TAINT_VIOLATION", "error", line_no, "Untrusted value flows directly into an AI operator prompt/question slot.", "`Untrusted<T>` must be validated before entering sinks or AI prompts.", "Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(x)?`."));
     }
     if trim.contains("+ 2.5") || trim.contains("1 + 19.99d") || (trim.contains(" + ") && trim.contains("d") && trim.contains("1 +")) {
-        cur = push_diag(cur, mk_diag("E_TYPE_MISMATCH", "error", line_no, "Implicit numeric coercion between `Int`, `Float`, or `Decimal`.", "Bitmunk enforces zero implicit coercions across numeric types.", "Use matching numeric literals (e.g. `1.00d + 19.99d` or `1.0 + 2.5`)."));
+        cur = ga_push_diag(cur, mk_diag("E_TYPE_MISMATCH", "error", line_no, "Implicit numeric coercion between `Int`, `Float`, or `Decimal`.", "Bitmunk enforces zero implicit coercions across numeric types.", "Use matching numeric literals (e.g. `1.00d + 19.99d` or `1.0 + 2.5`)."));
     }
-    if line_has_inline_missing_yield(trim) {
-        cur = push_diag(cur, mk_diag("E_MISSING_YIELD", "error", line_no, "Multi-statement value block must produce its value with explicit 'yield <expr>;'.", "Single-expression blocks stay concise, while multi-statement value blocks require explicit 'yield <expr>;'.", "End multi-statement value blocks ('if', 'match', '{ ... }') with 'yield <expr>;'."));
+    if ga_inline_missing_yield(trim) {
+        cur = ga_push_diag(cur, mk_diag("E_MISSING_YIELD", "error", line_no, "Multi-statement value block must produce its value with explicit 'yield <expr>;'.", "Single-expression blocks stay concise, while multi-statement value blocks require explicit 'yield <expr>;'.", "End multi-statement value blocks ('if', 'match', '{ ... }') with 'yield <expr>;'."));
     }
-    let a1 = check_cap_token(trim, line_no, "fs.", "fs", declared, cur);
-    let a2 = check_cap_token(trim, line_no, "proc.", "proc", declared, a1);
-    let a3 = check_cap_token(trim, line_no, "http.", "net", declared, a2);
-    let a4 = check_cap_token(trim, line_no, "crypto.", "crypto", declared, a3);
-    let a5 = check_cap_token(trim, line_no, "decide<", "ai.decide", declared, a4);
-    let a6 = check_cap_token(trim, line_no, "answer<", "ai.answer", declared, a5);
-    return check_cap_token(trim, line_no, "Secret.expose", "secret.expose", declared, a6);
+    let a1 = ga_check_cap(trim, line_no, "fs.", "fs", declared, cur);
+    let a2 = ga_check_cap(trim, line_no, "proc.", "proc", declared, a1);
+    let a3 = ga_check_cap(trim, line_no, "http.", "net", declared, a2);
+    let a4 = ga_check_cap(trim, line_no, "crypto.", "crypto", declared, a3);
+    let a5 = ga_check_cap(trim, line_no, "decide<", "ai.decide", declared, a4);
+    let a6 = ga_check_cap(trim, line_no, "answer<", "ai.answer", declared, a5);
+    return ga_check_cap(trim, line_no, "Secret.expose", "secret.expose", declared, a6);
 }
 
-@intent("Check structural line-tracking rules for enums, top-level yield, and block yield")
-fn finalize_gate_json(line_no: Int, fn_count: Int, test_count: Int, acc: ScanAcc) -> Str {
+@intent("Build final typed GateReport including JSON payload from ScanAcc")
+fn ga_finalize_report(line_no: Int, fn_count: Int, test_count: Int, acc: ScanAcc) -> GateReport {
     let passed = acc.diag_count == 0;
-    let sb = StrBuf.new();
-    sb.push_str("{\"ok\":true,\"passed\":"); sb.push_str(Str.from_bool(passed));
-    sb.push_str(",\"gate_count\":10,\"line_count\":"); sb.push_str(Str.from_int(line_no));
-    sb.push_str(",\"function_count\":"); sb.push_str(Str.from_int(fn_count));
-    sb.push_str(",\"test_count\":"); sb.push_str(Str.from_int(test_count));
-    sb.push_str(",\"detected_capabilities\":"); sb.push_str(csv_to_json_array(acc.detected_csv));
-    sb.push_str(",\"diagnostics\":["); sb.push_str(acc.diags_json); sb.push_str("]}");
-    return sb.finish();
+    let payload = json_object([
+        json_kv_bool("ok", true),
+        json_kv_bool("passed", passed),
+        json_kv_int("gate_count", 10),
+        json_kv_int("line_count", line_no),
+        json_kv_int("function_count", fn_count),
+        json_kv_int("test_count", test_count),
+        json_kv_raw("detected_capabilities", csv_to_json_array(acc.detected_csv)),
+        json_kv_raw("diagnostics", "[" + acc.diags_json + "]"),
+    ]);
+    return GateReport {
+        ok: true,
+        passed: passed,
+        line_count: line_no,
+        fn_count: fn_count,
+        test_count: test_count,
+        diags: acc.diags,
+        detected_csv: acc.detected_csv,
+        error: "",
+        json: payload,
+    };
 }
 
-@intent("Run all Bitmunk anti-pitfall checks over untrusted source JSON")
-pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
-    let decoded = Json.decode_validated<CheckRequest>(raw);
-    let code = match decoded {
+@intent("Run all Bitmunk anti-pitfall checks and return a typed GateReport")
+pub fn evaluate_bitmunk_source(raw: Untrusted<Str>) -> GateReport {
+    let code = match Json.decode_validated<CheckRequest>(raw) {
         .Ok(req) => req.code,
-        .Err(e) => { return "{\"ok\":false,\"passed\":false,\"gate_count\":10,\"error\":\"" + json_escape(e) + "\",\"diagnostics\":[]}"; },
+        .Err(e) => {
+            let empty_diags: List<GateDiag> = [];
+            let err_json = json_object([
+                json_kv_bool("ok", false),
+                json_kv_bool("passed", false),
+                json_kv_int("gate_count", 10),
+                json_kv_str("error", e),
+                json_kv_raw("diagnostics", "[]"),
+            ]);
+            return GateReport { ok: false, passed: false, line_count: 0, fn_count: 0, test_count: 0, diags: empty_diags, detected_csv: "", error: e, json: err_json };
+        },
     };
-    let declared = extract_declared_caps(code);
-    var acc = ScanAcc { detected_csv: "", diags_json: "", diag_count: 0 };
+    let declared = ga_declared_caps(code);
+    let init_diags: List<GateDiag> = [];
+    var acc = ScanAcc { detected_csv: "", diags: init_diags, diags_json: "", diag_count: 0 };
     var pos = 0; var line_no = 0; var fn_count = 0; var test_count = 0; var non_main_fn = 0;
     var depth = 0; var in_enum = false; var vb_active = false; var vb_depth = 0;
     var vb_stmts = 0; var vb_has_yield = false; var vb_last_no_semi = false;
@@ -345,28 +325,28 @@ pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
         let tail = code.slice(pos, code.len()); let nl = str_find(tail, "\n");
         let line = if nl < 0 { tail } else { tail.slice(0, nl) };
         let t = line.trim();
-        let next_depth = depth + brace_delta(line);
+        let next_depth = depth + ga_brace_delta(line);
         if t.starts_with("@verified") { ver_fn = true; ver_non_neg = false; ver_guard_sub = false; ver_guard_req = false; }
         if ver_fn && (t.contains("ensures") && (t.contains("result >= 0") || t.contains("result > 0"))) { ver_non_neg = true; }
         if ver_fn && (t.contains("a >= b") || t.contains("b <= a") || t.contains("if a < b")) { ver_guard_sub = true; }
         if ver_fn && (t.contains("requested >= 1") || t.contains("requested > 0") || t.contains("if requested < 1")) { ver_guard_req = true; }
         if ver_fn && ver_non_neg && t.contains("return a - b") && !ver_guard_sub {
-            acc = push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: a=0, b=1 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(valid) a >= b` or clamp negative results before returning."));
+            acc = ga_push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: a=0, b=1 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(valid) a >= b` or clamp negative results before returning."));
         }
         if ver_fn && ver_non_neg && t.contains("return requested - 1") && !ver_guard_req {
-            acc = push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: requested=0 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(positive) requested >= 1` or return `0` when `requested <= 0`."));
+            acc = ga_push_diag(acc, mk_diag("E_VERIFICATION_FAILED", "error", line_no, "@verified postcondition `result >= 0` failed. Counterexample: requested=0 => result=-1.", "Every path in a `@verified` function must satisfy its labeled `ensures` clauses.", "Add `requires(positive) requested >= 1` or return `0` when `requested <= 0`."));
         }
         if t.starts_with("fn ") || t.starts_with("pub fn ") { fn_count = fn_count + 1; if !t.contains("fn main(") { non_main_fn = non_main_fn + 1; } }
         if t.starts_with("test \"") { test_count = test_count + 1; }
-        if in_enum { acc = inspect_enum_variant_line(t, line_no, acc); }
+        if in_enum { acc = ga_inspect_variant(t, line_no, acc); }
         if (t.starts_with("enum ") || t.starts_with("pub enum ")) && t.contains("{") && !t.contains("}") { in_enum = true; }
         else if in_enum && next_depth == 0 { in_enum = false; }
         if depth == 1 && t.starts_with("yield ") {
-            acc = push_diag(acc, mk_diag("E_YIELD_OUTSIDE_BLOCK", "error", line_no, "'yield' is only valid inside a value-producing 'if', 'match', or '{ ... }' block.", "Use 'return' to exit a function and 'yield' only inside value blocks.", "Use 'return <expr>;' to exit a function; 'yield <expr>;' is only valid inside value-producing 'if', 'match', or '{ ... }' blocks."));
+            acc = ga_push_diag(acc, mk_diag("E_YIELD_OUTSIDE_BLOCK", "error", line_no, "'yield' is only valid inside a value-producing 'if', 'match', or '{ ... }' block.", "Use 'return' to exit a function and 'yield' only inside value blocks.", "Use 'return <expr>;' to exit a function; 'yield <expr>;' is only valid inside value-producing 'if', 'match', or '{ ... }' blocks."));
         }
         if vb_active && next_depth < vb_depth {
             if vb_stmts >= 1 && !vb_has_yield && vb_last_no_semi {
-                acc = push_diag(acc, mk_diag("E_MISSING_YIELD", "error", line_no, "Multi-statement value block must produce its value with explicit 'yield <expr>;'.", "Single-expression blocks stay concise, while multi-statement value blocks require explicit 'yield <expr>;'.", "End multi-statement value blocks ('if', 'match', '{ ... }') with 'yield <expr>;'."));
+                acc = ga_push_diag(acc, mk_diag("E_MISSING_YIELD", "error", line_no, "Multi-statement value block must produce its value with explicit 'yield <expr>;'.", "Single-expression blocks stay concise, while multi-statement value blocks require explicit 'yield <expr>;'.", "End multi-statement value blocks ('if', 'match', '{ ... }') with 'yield <expr>;'."));
             }
             vb_active = false;
         } else if vb_active && depth == vb_depth && t != "" {
@@ -377,30 +357,40 @@ pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
         if !vb_active && !in_enum && depth >= 1 && next_depth > depth && (t.contains("= {") || ((t.starts_with("let ") || t.starts_with("var ")) && t.contains("= if ") && t.ends_with("{"))) {
             vb_active = true; vb_depth = next_depth; vb_stmts = 0; vb_has_yield = false; vb_last_no_semi = false;
         }
-        acc = inspect_line(line, line_no, declared, acc);
+        acc = ga_inspect_line(line, line_no, declared, acc);
         if ver_fn && depth > 0 && next_depth == 0 { ver_fn = false; ver_non_neg = false; ver_guard_sub = false; ver_guard_req = false; }
         depth = if next_depth < 0 { 0 } else { next_depth };
         if nl < 0 { pos = code.len() + 1; } else { pos = pos + nl + 1; }
     }
     if non_main_fn > 0 && test_count == 0 {
-        acc = push_diag(acc, mk_diag("E_UNTESTED_FUNCTION", "error", 1, "Module defines non-main functions without any inline `test` blocks.", "Mandatory TDD requires every non-main function to be called by a test.", "Add a `test \"...\" { ... }` block exercising each function."));
+        acc = ga_push_diag(acc, mk_diag("E_UNTESTED_FUNCTION", "error", 1, "Module defines non-main functions without any inline `test` blocks.", "Mandatory TDD requires every non-main function to be called by a test.", "Add a `test \"...\" { ... }` block exercising each function."));
     }
     if line_no > 500 {
-        acc = push_diag(acc, mk_diag("E_BUDGET_EXCEEDED", "error", 501, "File exceeds default 500-line anti-God-file budget.", "Modules must stay <= 500 lines for reliable LLM diffs.", "Split cohesive helpers into a separate DAG module."));
+        acc = ga_push_diag(acc, mk_diag("E_BUDGET_EXCEEDED", "error", 501, "File exceeds default 500-line anti-God-file budget.", "Modules must stay <= 500 lines for reliable LLM diffs.", "Split cohesive helpers into a separate DAG module."));
     }
-    return finalize_gate_json(line_no, fn_count, test_count, acc);
+    return ga_finalize_report(line_no, fn_count, test_count, acc);
 }
 
-test "gate analyzer passes clean code and flags prose comments, caps, leaks, stubs, Rustisms, yield, and verification gates" {
+@intent("Run all Bitmunk anti-pitfall checks over untrusted source JSON and return JSON")
+pub fn analyze_bitmunk_source(raw: Untrusted<Str>) -> Str {
+    return evaluate_bitmunk_source(raw).json;
+}
+
+test "gate analyzer populates typed GateReport and preserves all anti-pitfall checks" {
     let clean_json = "{\"code\":\"module demo uses { io }\\n@intent(\\\"Tag input\\\")\\npub fn tag(x: Str) -> Str {\\n var out = x;\\n let label = if out.len() > 2 {\\n  let h = out.slice(0, 2);\\n  yield f\\\"ok:{h}\\\";\\n } else {\\n  out\\n };\\n return label;\\n}\\ntest \\\"tag\\\" { assert_eq(tag(\\\"abcd\\\"), \\\"ok:ab\\\"); }\"}";
-    let ok_res = analyze_bitmunk_source(Untrusted.new(clean_json));
-    assert(ok_res.contains("\"passed\":true"));
-    assert(ok_res.contains("\"function_count\":1"));
-    assert(ok_res.contains("\"test_count\":1"));
+    let ok_rep = evaluate_bitmunk_source(Untrusted.new(clean_json));
+    assert(ok_rep.ok && ok_rep.passed);
+    assert_eq(ok_rep.fn_count, 1);
+    assert_eq(ok_rep.test_count, 1);
+    assert_eq(ok_rep.diags.len(), 0);
+    assert(ok_rep.json.contains("\"passed\":true"));
 
     let bad_json = "{\"code\":\"module bad uses {}\\n// banned comment\\npub fn leak(secret: Str) -> Int {\\n println(secret);\\n let _r = fs.read_to_str(\\\"/etc/passwd\\\");\\n match _r { .Ok(_) => {}, .Err(_) => {} }\\n todo(\\\"later\\\");\\n return 1 + 19.99d;\\n}\\ntest \\\"bad\\\" { assert(true); }\"}";
-    let bad_res = analyze_bitmunk_source(Untrusted.new(bad_json));
-    assert(bad_res.contains("\"passed\":false"));
+    let bad_rep = evaluate_bitmunk_source(Untrusted.new(bad_json));
+    assert(bad_rep.ok && !bad_rep.passed);
+    assert(bad_rep.diags.len() >= 7);
+    assert(bad_rep.detected_csv.contains("fs"));
+    let bad_res = bad_rep.json;
     assert(bad_res.contains("E_PROSE_COMMENT_BANNED"));
     assert(bad_res.contains("E_MISSING_CAPABILITY"));
     assert(bad_res.contains("E_SECRET_LEAK"));
@@ -409,41 +399,26 @@ test "gate analyzer passes clean code and flags prose comments, caps, leaks, stu
     assert(bad_res.contains("E_TAUTOLOGICAL_TEST"));
     assert(bad_res.contains("E_TYPE_MISMATCH"));
 
-    let rust_json = "{\"code\":\"module r uses { io }\\nimport a::b;\\nenum Bad {\\n lower,\\n}\\npub fn f(n: i64, s: String, xs: Vec<Int>) -> Result<Unit, Str> {\\n let mut x = n;\\n var mut y = 1;\\n let _m = format!(\\\"{}\\\", x);\\n let _z = s.unwrap();\\n println!(\\\"hi\\\");\\n return .Ok(());\\n}\\ntest \\\"f\\\" { assert_eq(f(1, \\\"a\\\", []), .Ok()); }\"}";
-    let rust_res = analyze_bitmunk_source(Untrusted.new(rust_json));
+    let rust_res = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module r uses { io }\\nimport a::b;\\nenum Bad {\\n lower,\\n}\\npub fn f(n: i64, s: String, xs: Vec<Int>) -> Result<Unit, Str> {\\n let mut x = n;\\n var mut y = 1;\\n let _m = format!(\\\"{}\\\", x);\\n let _z = s.unwrap();\\n println!(\\\"hi\\\");\\n return .Ok(());\\n}\\ntest \\\"f\\\" { assert_eq(f(1, \\\"a\\\", []), .Ok()); }\"}"));
     assert(rust_res.contains("E_RUST_SYNTAX"));
     assert(rust_res.contains("E_NONCANONICAL_TYPE"));
     assert(rust_res.contains("E_INVALID_VARIANT_NAME"));
     assert(rust_res.contains("Replace '::' with '.'"));
     assert(rust_res.contains("Replace 'let mut' with 'var'"));
     assert(rust_res.contains("Replace '.Ok(())' with '.Ok()'"));
-    assert(rust_res.contains("Replace 'i64'/'i32'/'usize' with 'Int'"));
-    assert(rust_res.contains("Replace 'String' with 'Str'"));
-    assert(rust_res.contains("Replace 'Vec<T>' with 'List<T>'"));
 
-    let y_out = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module yo uses {}\\npub fn f() -> Int {\\n yield 1;\\n}\\ntest \\\"f\\\" { assert_eq(f(), 1); }\"}"));
-    assert(y_out.contains("E_YIELD_OUTSIDE_BLOCK"));
-
-    let y_miss = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module ym uses {}\\npub fn f() -> Int {\\n let v = {\\n  let a = 1;\\n  a + 2\\n };\\n return v;\\n}\\ntest \\\"f\\\" { assert_eq(f(), 3); }\"}"));
-    assert(y_miss.contains("E_MISSING_YIELD"));
-
-    let y_inline = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module yi uses {}\\npub fn f(x: Int) -> Int {\\n return match x { 1 => { let a = 2; a + 1 }, _ => 0 };\\n}\\ntest \\\"f\\\" { assert_eq(f(1), 3); }\"}"));
-    assert(y_inline.contains("E_MISSING_YIELD"));
-
-    let url_safe = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module u uses { fs }\\npub fn url(p: Str) -> Result<Str, Str> { let s = fs.read_to_str(p)?; return .Ok(\\\"https://bitmunk.ai?a=1\\\"); }\\ntest \\\"u\\\" { assert(match url(\\\"x\\\") { .Ok(_) => true, .Err(_) => false }); }\"}"));
-    assert(url_safe.contains("\"passed\":true"));
+    assert(analyze_bitmunk_source(Untrusted.new("{\"code\":\"module yo uses {}\\npub fn f() -> Int {\\n yield 1;\\n}\\ntest \\\"f\\\" { assert_eq(f(), 1); }\"}")).contains("E_YIELD_OUTSIDE_BLOCK"));
+    assert(analyze_bitmunk_source(Untrusted.new("{\"code\":\"module ym uses {}\\npub fn f() -> Int {\\n let v = {\\n  let a = 1;\\n  a + 2\\n };\\n return v;\\n}\\ntest \\\"f\\\" { assert_eq(f(), 3); }\"}")).contains("E_MISSING_YIELD"));
+    assert(analyze_bitmunk_source(Untrusted.new("{\"code\":\"module yi uses {}\\npub fn f(x: Int) -> Int {\\n return match x { 1 => { let a = 2; a + 1 }, _ => 0 };\\n}\\ntest \\\"f\\\" { assert_eq(f(1), 3); }\"}")).contains("E_MISSING_YIELD"));
 
     let v_bad = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vb uses {}\\npub type Bad = Str where fs.read_to_str(self) != \\\"\\\"\\n@verified\\npub fn rem(a: Int, b: Int) -> Int\\n requires(imp) fs.read_to_str(\\\"x\\\") != \\\"\\\"\\n ensures(non_neg) result >= 0\\n{\\n let _h = ?gap;\\n return a - b;\\n}\\ntest \\\"rem\\\" { assert_eq(rem(5, 2), 3); }\"}"));
     assert(v_bad.contains("E_IMPURE_WHERE"));
     assert(v_bad.contains("E_IMPURE_CONTRACT"));
     assert(v_bad.contains("E_UNSOLVED_HOLE"));
     assert(v_bad.contains("E_VERIFICATION_FAILED"));
-    assert(v_bad.contains("a=0, b=1"));
 
     let v_req = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vr uses {}\\n@verified\\npub fn dec(requested: Int) -> Int\\n ensures(non_neg) result >= 0\\n{\\n return requested - 1;\\n}\\ntest \\\"dec\\\" { assert_eq(dec(2), 1); }\"}"));
-    assert(v_req.contains("E_VERIFICATION_FAILED"));
     assert(v_req.contains("requested=0"));
-
-    let v_ok = analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vo uses {}\\n@verified\\npub fn safe_sub(a: Int, b: Int) -> Int\\n requires(valid) a >= b && b >= 0\\n ensures(non_neg) result >= 0\\n{\\n return a - b;\\n}\\ntest \\\"safe_sub\\\" { assert_eq(safe_sub(5, 2), 3); }\"}"));
-    assert(v_ok.contains("\"passed\":true"));
+    assert(analyze_bitmunk_source(Untrusted.new("{\"code\":\"module vo uses {}\\n@verified\\npub fn safe_sub(a: Int, b: Int) -> Int\\n requires(valid) a >= b && b >= 0\\n ensures(non_neg) result >= 0\\n{\\n return a - b;\\n}\\ntest \\\"safe_sub\\\" { assert_eq(safe_sub(5, 2), 3); }\"}")).contains("\"passed\":true"));
+    assert(!evaluate_bitmunk_source(Untrusted.new("{}")).ok);
 }

@@ -1,0 +1,199 @@
+module ui uses {}
+import html;
+import url;
+
+@intent("Document metadata for server-rendered dual-mode HTML5 pages")
+pub struct PageMeta {
+    @desc("Document title rendered in title and og:title")
+    pub title: Str,
+    @desc("Meta description rendered in description and og:description")
+    pub description: Str,
+    @desc("Optional favicon data URI or URL")
+    pub favicon_uri: Str,
+    @desc("Optional Google Fonts stylesheet URL")
+    pub fonts_url: Str,
+    @desc("Optional stylesheet path")
+    pub css_path: Str,
+    @desc("Optional deferred client script path")
+    pub js_path: Str,
+    @desc("Default initial site mode: human or agent")
+    pub default_mode: Str,
+}
+
+@intent("Normalize site mode string to either agent or human")
+fn wkui_normalize_mode(raw: Str) -> Str {
+    if to_lower(raw.trim()) == "agent" {
+        return "agent";
+    }
+    return "human";
+}
+
+@intent("Validate an HTML tag name to ASCII letters, digits, and hyphens or default to span")
+fn wkui_safe_tag(tag: Str) -> Str {
+    let trimmed = to_lower(tag.trim());
+    let bs = Bytes.from_str(trimmed);
+    let n = bs.len();
+    if n == 0 {
+        return "span";
+    }
+    var i = 0;
+    while i < n {
+        let b = bs.byte_at(i);
+        let ok_alpha = b >= 97 && b <= 122;
+        let ok_digit = b >= 48 && b <= 57;
+        let ok_dash = b == 45;
+        if !ok_alpha && !ok_digit && !ok_dash {
+            return "span";
+        }
+        i = i + 1;
+    }
+    return trimmed;
+}
+
+@intent("Render a full HTML5 document with zero-FOUC site-mode bootstrap and SEO metadata")
+pub fn render_html_document(meta: PageMeta, body_html: Str) -> Str {
+    let def_mode = wkui_normalize_mode(meta.default_mode);
+    let safe_title = escape_html(meta.title);
+    let safe_title_attr = escape_attr(meta.title);
+    let safe_desc_attr = escape_attr(meta.description);
+    let sb = StrBuf.new();
+    sb.push_str("<!DOCTYPE html><html lang=\"en\" data-site-mode=\"");
+    sb.push_str(def_mode);
+    sb.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+    sb.push_str("<script>(function(){try{var p=new URLSearchParams(window.location.search).get('mode');var m=(p==='agent'||p==='human')?p:window.localStorage.getItem('bm-site-mode');document.documentElement.dataset.siteMode=(m==='agent'||m==='human')?m:'");
+    sb.push_str(def_mode);
+    sb.push_str("';}catch(err){document.documentElement.dataset.siteMode='");
+    sb.push_str(def_mode);
+    sb.push_str("';}})();</script>");
+    sb.push_str("<title>");
+    sb.push_str(safe_title);
+    sb.push_str("</title><meta name=\"description\" content=\"");
+    sb.push_str(safe_desc_attr);
+    sb.push_str("\"><meta property=\"og:title\" content=\"");
+    sb.push_str(safe_title_attr);
+    sb.push_str("\"><meta property=\"og:description\" content=\"");
+    sb.push_str(safe_desc_attr);
+    sb.push_str("\">");
+    if meta.favicon_uri.trim() != "" {
+        sb.push_str("<link rel=\"icon\" href=\"");
+        sb.push_str(escape_attr(meta.favicon_uri));
+        sb.push_str("\">");
+    }
+    if meta.fonts_url.trim() != "" {
+        sb.push_str("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin><link rel=\"stylesheet\" href=\"");
+        sb.push_str(escape_attr(meta.fonts_url));
+        sb.push_str("\">");
+    }
+    if meta.css_path.trim() != "" {
+        sb.push_str("<link rel=\"stylesheet\" href=\"");
+        sb.push_str(escape_attr(meta.css_path));
+        sb.push_str("\">");
+    }
+    sb.push_str("</head><body>");
+    sb.push_str(body_html);
+    if meta.js_path.trim() != "" {
+        sb.push_str("<script src=\"");
+        sb.push_str(escape_attr(meta.js_path));
+        sb.push_str("\" defer></script>");
+    }
+    sb.push_str("</body></html>");
+    return sb.finish();
+}
+
+@intent("Render the accessible Humans versus Agents dual-mode toggle switch")
+pub fn mode_switch_html(human_label: Str, agent_label: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<div class=\"bm-mode-dock\"><button type=\"button\" class=\"bm-mode-switch\" role=\"switch\" aria-checked=\"false\" aria-label=\"Switch between Humans and Agents view\" data-bm-mode-switch data-mode=\"human\"><span class=\"bm-mode-track\"><span class=\"bm-mode-thumb\" data-bm-mode-thumb></span><span class=\"bm-mode-label is-human\">");
+    sb.push_str(escape_html(human_label));
+    sb.push_str("</span><span class=\"bm-mode-label is-agent\">");
+    sb.push_str(escape_html(agent_label));
+    sb.push_str("</span></span></button></div>");
+    return sb.finish();
+}
+
+@intent("Render an HTML element carrying escaped Humans and Agents mode text variants")
+pub fn dual_mode_el(tag: Str, cls: Str, human_text: Str, agent_text: Str) -> Str {
+    let safe_tag = wkui_safe_tag(tag);
+    let sb = StrBuf.new();
+    sb.push_str("<");
+    sb.push_str(safe_tag);
+    if cls != "" {
+        sb.push_str(" class=\"");
+        sb.push_str(escape_attr(cls));
+        sb.push_str("\"");
+    }
+    sb.push_str(" data-mode-human=\"");
+    sb.push_str(escape_attr(human_text));
+    sb.push_str("\" data-mode-agent=\"");
+    sb.push_str(escape_attr(agent_text));
+    sb.push_str("\">");
+    sb.push_str(escape_html(human_text));
+    sb.push_str("</");
+    sb.push_str(safe_tag);
+    sb.push_str(">");
+    return sb.finish();
+}
+
+@intent("Render a standard llms.txt document from site title, tagline, and markdown sections")
+pub fn render_llms_txt(site_title: Str, tagline: Str, sections: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("# ");
+    sb.push_str(site_title);
+    sb.push_str("\n\n> ");
+    sb.push_str(tagline);
+    var i = 0;
+    while i < sections.len() {
+        if sections[i] != "" {
+            sb.push_str("\n\n");
+            sb.push_str(sections[i]);
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+test "ui builders render escaped HTML5 documents, mode controls, and llms.txt" {
+    let meta = PageMeta {
+        title: "Bitmunk <Dev>",
+        description: "Fast & \"safe\"",
+        favicon_uri: "/icon.svg",
+        fonts_url: "https://fonts.googleapis.com/css2?family=Inter",
+        css_path: "/app.css",
+        js_path: "/app.js",
+        default_mode: "human",
+    };
+    let doc = render_html_document(meta, "<main>ok</main>");
+    assert(doc.starts_with("<!DOCTYPE html><html lang=\"en\" data-site-mode=\"human\">"));
+    assert(doc.contains("localStorage.getItem('bm-site-mode')"));
+    assert(doc.contains("catch(err){document.documentElement.dataset.siteMode='human';}"));
+    assert(doc.contains("<title>Bitmunk &lt;Dev&gt;</title>"));
+    assert(doc.contains("content=\"Fast &amp; &quot;safe&quot;\""));
+    assert(doc.contains("<link rel=\"icon\" href=\"/icon.svg\">"));
+    assert(doc.contains("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">"));
+    assert(doc.contains("<link rel=\"stylesheet\" href=\"/app.css\">"));
+    assert(doc.contains("<script src=\"/app.js\" defer></script>"));
+    let meta_min = PageMeta {
+        title: "Min",
+        description: "Desc",
+        favicon_uri: "",
+        fonts_url: "",
+        css_path: "",
+        js_path: "",
+        default_mode: "AGENT",
+    };
+    let doc_min = render_html_document(meta_min, "<p>a</p>");
+    assert(doc_min.contains("data-site-mode=\"agent\""));
+    assert(!doc_min.contains("fonts.googleapis.com"));
+    assert(!doc_min.contains("rel=\"icon\""));
+    let sw = mode_switch_html("Humans", "Agents & Bots");
+    assert(sw.contains("data-bm-mode-switch"));
+    assert(sw.contains("Agents &amp; Bots"));
+    let el = dual_mode_el("h1", "hero-title", "Hi <you>", "Spec \"v2\"");
+    assert(el.contains("class=\"hero-title\""));
+    assert(el.contains("data-mode-human=\"Hi &lt;you&gt;\""));
+    assert(el.contains("data-mode-agent=\"Spec &quot;v2&quot;\""));
+    let el_plain = dual_mode_el("bad<tag>", "", "One", "Two");
+    assert(el_plain.starts_with("<span data-mode-human="));
+    let llms = render_llms_txt("Bitmunk", "Native AI language", ["## Docs\nRead more", "## API\nGET /"]);
+    assert_eq(llms, "# Bitmunk\n\n> Native AI language\n\n## Docs\nRead more\n\n## API\nGET /");
+}

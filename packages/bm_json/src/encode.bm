@@ -1,0 +1,197 @@
+module encode uses {}
+
+@intent("Convert a nibble 0..15 to its lowercase ASCII hexadecimal byte code")
+fn je_hex_byte(n: Int) -> Int {
+    if n < 10 {
+        return 48 + n;
+    }
+    return 87 + n;
+}
+
+@intent("Escape a UTF-8 string for safe embedding inside a JSON double-quoted string")
+pub fn json_escape(raw: Str) -> Str {
+    let src = Bytes.from_str(raw);
+    let out = ByteBuf.new();
+    let n = src.len();
+    var i = 0;
+    while i < n {
+        let b = src.byte_at(i);
+        if b == 34 {
+            out.push_byte(92);
+            out.push_byte(34);
+        } else if b == 92 {
+            out.push_byte(92);
+            out.push_byte(92);
+        } else if b == 10 {
+            out.push_byte(92);
+            out.push_byte(110);
+        } else if b == 13 {
+            out.push_byte(92);
+            out.push_byte(114);
+        } else if b == 9 {
+            out.push_byte(92);
+            out.push_byte(116);
+        } else if b >= 0 && b < 32 {
+            out.push_byte(92);
+            out.push_byte(117);
+            out.push_byte(48);
+            out.push_byte(48);
+            out.push_byte(je_hex_byte(b / 16));
+            out.push_byte(je_hex_byte(b % 16));
+        } else {
+            out.push_byte(b);
+        }
+        i = i + 1;
+    }
+    return out.finish().to_str();
+}
+
+@intent("Wrap a raw UTF-8 string in escaped JSON double quotes")
+pub fn json_quote(raw: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("\"");
+    sb.push_str(json_escape(raw));
+    sb.push_str("\"");
+    return sb.finish();
+}
+
+@intent("Format a comma-separated string list as a JSON string array")
+pub fn csv_to_json_array(csv: Str) -> Str {
+    let trimmed = csv.trim();
+    if trimmed == "" {
+        return "[]";
+    }
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    let n = trimmed.len();
+    var start = 0;
+    var i = 0;
+    var first = true;
+    while i <= n {
+        var is_sep = false;
+        if i == n {
+            is_sep = true;
+        } else if trimmed.slice(i, i + 1) == "," {
+            is_sep = true;
+        }
+        if is_sep {
+            let seg = trimmed.slice(start, i).trim();
+            if seg != "" {
+                if !first {
+                    sb.push_str(",");
+                }
+                sb.push_str(json_quote(seg));
+                first = false;
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+@intent("Serialize a 0-indexed list of strings as a JSON string array")
+pub fn list_to_json_array(items: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    var i = 0;
+    while i < items.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(json_quote(items[i]));
+        i = i + 1;
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+@intent("Format a JSON object key-value pair with a raw pre-encoded JSON value")
+pub fn json_kv_raw(key: Str, raw_json: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str(json_quote(key));
+    sb.push_str(":");
+    sb.push_str(raw_json);
+    return sb.finish();
+}
+
+@intent("Format a JSON object key-value pair with a string value")
+pub fn json_kv_str(key: Str, val: Str) -> Str {
+    return json_kv_raw(key, json_quote(val));
+}
+
+@intent("Format a JSON object key-value pair with an integer value")
+pub fn json_kv_int(key: Str, val: Int) -> Str {
+    return json_kv_raw(key, Str.from_int(val));
+}
+
+@intent("Format a JSON object key-value pair with a boolean value")
+pub fn json_kv_bool(key: Str, val: Bool) -> Str {
+    return json_kv_raw(key, Str.from_bool(val));
+}
+
+@intent("Join pre-formatted key-value fields into a JSON object literal")
+pub fn json_object(fields: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{");
+    var i = 0;
+    while i < fields.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(fields[i]);
+        i = i + 1;
+    }
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Format a standardized JSON error envelope with ok=false, code, and error message")
+pub fn json_error(code: Str, msg: Str) -> Str {
+    return json_object([
+        json_kv_bool("ok", false),
+        json_kv_str("code", code),
+        json_kv_str("error", msg),
+    ]);
+}
+
+test "encode escapes quotes control bytes and UTF-8 without corruption" {
+    assert_eq(json_escape("a\"b\\c\nd\re\tf"), "a\\\"b\\\\c\\nd\\re\\tf");
+    assert_eq(json_escape("café — 😀"), "café — 😀");
+    let ctrl_buf = ByteBuf.new();
+    ctrl_buf.push_byte(1);
+    ctrl_buf.push_byte(8);
+    ctrl_buf.push_byte(12);
+    ctrl_buf.push_byte(31);
+    let ctrl_str = ctrl_buf.finish().to_str();
+    assert_eq(json_escape(ctrl_str), "\\u0001\\u0008\\u000c\\u001f");
+    assert_eq(je_hex_byte(0), 48);
+    assert_eq(je_hex_byte(10), 97);
+    assert_eq(je_hex_byte(15), 102);
+    assert_eq(json_quote("hi\"there"), "\"hi\\\"there\"");
+}
+
+test "encode builds arrays key-value pairs objects and error envelopes" {
+    assert_eq(csv_to_json_array(""), "[]");
+    assert_eq(csv_to_json_array("  ,  , "), "[]");
+    assert_eq(csv_to_json_array("io, crypto , \"net\""), "[\"io\",\"crypto\",\"\\\"net\\\"\"]");
+    assert_eq(list_to_json_array([]), "[]");
+    assert_eq(list_to_json_array(["a", "b\nc"]), "[\"a\",\"b\\nc\"]");
+    assert_eq(json_kv_str("k", "v"), "\"k\":\"v\"");
+    assert_eq(json_kv_int("n", -42), "\"n\":-42");
+    assert_eq(json_kv_bool("ok", true), "\"ok\":true");
+    assert_eq(json_kv_raw("arr", "[1,2]"), "\"arr\":[1,2]");
+    assert_eq(json_object([]), "{}");
+    let obj = json_object([
+        json_kv_str("name", "bm_json"),
+        json_kv_int("count", 3),
+        json_kv_bool("pure", true),
+        json_kv_raw("caps", "[]"),
+    ]);
+    assert_eq(obj, "{\"name\":\"bm_json\",\"count\":3,\"pure\":true,\"caps\":[]}");
+    assert_eq(
+        json_error("bad_input", "missing \"id\""),
+        "{\"ok\":false,\"code\":\"bad_input\",\"error\":\"missing \\\"id\\\"\"}",
+    );
+}

@@ -82,6 +82,56 @@ pub struct GateDiag {
     pub fix_hint: Str,
 }
 
+@desc("Typed view-model report emitted by the 10-gate Bitmunk analyzer")
+pub struct GateReport {
+    pub ok: Bool,
+    pub passed: Bool,
+    pub line_count: Int,
+    pub fn_count: Int,
+    pub test_count: Int,
+    pub diags: List<GateDiag>,
+    pub detected_csv: Str,
+    pub error: Str,
+    pub json: Str,
+}
+
+@desc("Typed view-model report emitted by the interactive AI operator triage demo")
+pub struct TriageReport {
+    pub ok: Bool,
+    pub code: Str,
+    pub error: Str,
+    pub exec_mode: Str,
+    pub queue: Str,
+    pub urgency: Int,
+    pub confidence_pct: Int,
+    pub prob_billing: Int,
+    pub prob_technical: Int,
+    pub prob_security: Int,
+    pub prob_enterprise: Int,
+    pub escalated: Bool,
+    pub reason: Str,
+    pub reply_subject: Str,
+    pub reply_body: Str,
+    pub subtotal: Str,
+    pub tax_8pct: Str,
+    pub total: Str,
+    pub customer_name: Str,
+    pub subject: Str,
+    pub secret_log: Str,
+    pub hmac_sig: Str,
+    pub json: Str,
+}
+
+@desc("Typed view-model report emitted by Acorn policy and Merkle lock verification")
+pub struct PolicyVerifyReport {
+    pub ok: Bool,
+    pub verified: Bool,
+    pub code: Str,
+    pub error: Str,
+    pub missing_csv: Str,
+    pub json: Str,
+}
+
 @intent("Convert a SupportQueue variant to a lowercase JSON label")
 pub fn support_queue_label(q: SupportQueue) -> Str {
     return match q {
@@ -92,344 +142,89 @@ pub fn support_queue_label(q: SupportQueue) -> Str {
     };
 }
 
-@intent("Find first byte offset of needle in haystack or return -1")
-pub fn str_find(haystack: Str, needle: Str) -> Int {
-    let hlen = haystack.len();
-    let nlen = needle.len();
-    if nlen == 0 {
-        return 0;
-    }
-    if nlen > hlen {
-        return -1;
-    }
-    var i = 0;
-    while i + nlen <= hlen {
-        if haystack.slice(i, i + nlen) == needle {
-            return i;
-        }
-        i = i + 1;
-    }
-    return -1;
-}
-
-@intent("Escape a UTF-8 string for safe embedding inside a JSON double-quoted string")
-pub fn json_escape(raw: Str) -> Str {
-    let sb = StrBuf.new();
-    let n = raw.len();
-    var i = 0;
-    while i < n {
-        let ch = raw.slice(i, i + 1);
-        if ch == "\"" {
-            sb.push_str("\\\"");
-        } else if ch == "\\" {
-            sb.push_str("\\\\");
-        } else if ch == "\n" {
-            sb.push_str("\\n");
-        } else if ch == "\r" {
-            sb.push_str("\\r");
-        } else if ch == "\t" {
-            sb.push_str("\\t");
-        } else {
-            sb.push_str(ch);
-        }
-        i = i + 1;
-    }
-    return sb.finish();
-}
-
-@intent("Convert a single lowercase or uppercase hex digit to 0..15 or -1")
-fn hex_digit_val(ch: Str) -> Int {
-    if ch == "0" { return 0; }
-    if ch == "1" { return 1; }
-    if ch == "2" { return 2; }
-    if ch == "3" { return 3; }
-    if ch == "4" { return 4; }
-    if ch == "5" { return 5; }
-    if ch == "6" { return 6; }
-    if ch == "7" { return 7; }
-    if ch == "8" { return 8; }
-    if ch == "9" { return 9; }
-    if ch == "a" || ch == "A" { return 10; }
-    if ch == "b" || ch == "B" { return 11; }
-    if ch == "c" || ch == "C" { return 12; }
-    if ch == "d" || ch == "D" { return 13; }
-    if ch == "e" || ch == "E" { return 14; }
-    if ch == "f" || ch == "F" { return 15; }
-    return -1;
-}
-
-@intent("Decode printable ASCII characters from percent-encoded URL query values")
-fn ascii_from_hex_pair(hi: Int, lo: Int) -> Str {
-    let code = hi * 16 + lo;
-    if code == 32 { return " "; }
-    if code == 33 { return "!"; }
-    if code == 34 { return "\""; }
-    if code == 38 { return "&"; }
-    if code == 39 { return "'"; }
-    if code == 43 { return "+"; }
-    if code == 44 { return ","; }
-    if code == 45 { return "-"; }
-    if code == 46 { return "."; }
-    if code == 47 { return "/"; }
-    if code == 58 { return ":"; }
-    if code == 59 { return ";"; }
-    if code == 61 { return "="; }
-    if code == 63 { return "?"; }
-    if code == 64 { return "@"; }
-    if code == 95 { return "_"; }
-    return "";
-}
-
-@intent("Decode URL query parameter text turning plus into space and common percent escapes")
-pub fn url_decode(raw: Str) -> Str {
-    let sb = StrBuf.new();
-    let n = raw.len();
-    var i = 0;
-    while i < n {
-        let ch = raw.slice(i, i + 1);
-        if ch == "+" {
-            sb.push_str(" ");
-            i = i + 1;
-        } else if ch == "%" && i + 2 < n {
-            let hi = hex_digit_val(raw.slice(i + 1, i + 2));
-            let lo = hex_digit_val(raw.slice(i + 2, i + 3));
-            let mapped = if hi >= 0 && lo >= 0 { ascii_from_hex_pair(hi, lo) } else { "" };
-            if mapped != "" {
-                sb.push_str(mapped);
-                i = i + 3;
-            } else {
-                sb.push_str(ch);
-                i = i + 1;
-            }
-        } else {
-            sb.push_str(ch);
-            i = i + 1;
-        }
-    }
-    return sb.finish();
-}
-
-@intent("Strip the query string from an HTTP request path")
-pub fn strip_query(path: Str) -> Str {
-    let q = str_find(path, "?");
-    if q < 0 {
-        return path;
-    }
-    return path.slice(0, q);
-}
-
-@intent("Extract a named query parameter from an HTTP request target")
-pub fn query_param(path: Str, key: Str) -> Str {
-    let q = str_find(path, "?");
-    if q < 0 {
-        return "";
-    }
-    let query = path.slice(q + 1, path.len());
-    let prefix = key + "=";
-    var pos = 0;
-    while pos <= query.len() {
-        let tail = query.slice(pos, query.len());
-        let amp = str_find(tail, "&");
-        let seg = if amp < 0 { tail } else { tail.slice(0, amp) };
-        if seg.starts_with(prefix) {
-            return url_decode(seg.slice(prefix.len(), seg.len()));
-        }
-        if amp < 0 {
-            return "";
-        }
-        pos = pos + amp + 1;
-    }
-    return "";
-}
-
-@intent("Parse a non-negative integer port string or return fallback")
-pub fn parse_port(raw: Str, fallback: Int) -> Int {
-    let trimmed = raw.trim();
-    if trimmed == "" {
-        return fallback;
-    }
-    var acc = 0;
-    var i = 0;
-    while i < trimmed.len() {
-        let ch = trimmed.slice(i, i + 1);
-        let d = hex_digit_val(ch);
-        if d < 0 || d > 9 {
-            return fallback;
-        }
-        acc = acc * 10 + d;
-        if acc > 65535 {
-            return fallback;
-        }
-        i = i + 1;
-    }
-    if acc <= 0 {
-        return fallback;
-    }
-    return acc;
-}
-
-@intent("Clamp an integer port value into the valid TCP range 1..65535")
-@verified
-pub fn clamp_http_port(port: Int) -> Int
-    requires(in_range) port >= 0 && port <= 70000
-    ensures(lo) result >= 1
-    ensures(hi) result <= 65535
-{
-    if port < 1 {
-        return 1;
-    }
-    if port > 65535 {
-        return 65535;
-    }
-    return port;
-}
-
-@intent("Build a complete HTTP/1.1 response with explicit Cache-Control, security headers, and CORS support")
-pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: Str, body: Str) -> Str {
-    let sb = StrBuf.new();
-    sb.push_str("HTTP/1.1 ");
-    sb.push_str(status_line);
-    sb.push_str("\r\nContent-Type: ");
-    sb.push_str(content_type);
-    sb.push_str("\r\nCache-Control: ");
-    sb.push_str(cache_control);
-    sb.push_str("\r\nX-Content-Type-Options: nosniff");
-    sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
-    sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.1");
-    sb.push_str("\r\nAccess-Control-Allow-Origin: *");
-    sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
-    sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type");
-    sb.push_str("\r\nConnection: close\r\n\r\n");
-    sb.push_str(body);
-    return sb.finish();
-}
-
-@intent("Build a non-cacheable HTTP/1.1 response with security headers and CORS support")
-pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
-    return http_response_cached(status_line, content_type, "no-store", body);
-}
-
-@intent("Lowercase ASCII letters for case-insensitive keyword matching")
-pub fn ascii_lower_char(ch: Str) -> Str {
-    if ch == "A" { return "a"; }
-    if ch == "B" { return "b"; }
-    if ch == "C" { return "c"; }
-    if ch == "D" { return "d"; }
-    if ch == "E" { return "e"; }
-    if ch == "F" { return "f"; }
-    if ch == "G" { return "g"; }
-    if ch == "H" { return "h"; }
-    if ch == "I" { return "i"; }
-    if ch == "J" { return "j"; }
-    if ch == "K" { return "k"; }
-    if ch == "L" { return "l"; }
-    if ch == "M" { return "m"; }
-    if ch == "N" { return "n"; }
-    if ch == "O" { return "o"; }
-    if ch == "P" { return "p"; }
-    if ch == "Q" { return "q"; }
-    if ch == "R" { return "r"; }
-    if ch == "S" { return "s"; }
-    if ch == "T" { return "t"; }
-    if ch == "U" { return "u"; }
-    if ch == "V" { return "v"; }
-    if ch == "W" { return "w"; }
-    if ch == "X" { return "x"; }
-    if ch == "Y" { return "y"; }
-    if ch == "Z" { return "z"; }
-    return ch;
-}
-
-@intent("Convert a string to lowercase ASCII")
-pub fn to_lower(raw: Str) -> Str {
-    let sb = StrBuf.new();
-    let n = raw.len();
-    var i = 0;
-    while i < n {
-        sb.push_str(ascii_lower_char(raw.slice(i, i + 1)));
-        i = i + 1;
-    }
-    return sb.finish();
-}
-
-@intent("Check whether a comma-separated list contains an exact trimmed token")
-pub fn csv_contains(csv: Str, target: Str) -> Bool {
-    if csv.trim() == "" || target.trim() == "" {
-        return false;
-    }
-    var pos = 0;
-    while pos <= csv.len() {
-        let tail = csv.slice(pos, csv.len());
-        let comma = str_find(tail, ",");
-        let seg = if comma < 0 { tail } else { tail.slice(0, comma) };
-        if seg.trim() == target {
-            return true;
-        }
-        if comma < 0 {
-            return false;
-        }
-        pos = pos + comma + 1;
-    }
-    return false;
-}
-
-@intent("Format a comma-separated string list as a JSON string array")
-pub fn csv_to_json_array(csv: Str) -> Str {
-    let sb = StrBuf.new();
-    sb.push_str("[");
-    if csv.trim() != "" {
-        var pos = 0;
-        var first = true;
-        while pos <= csv.len() {
-            let tail = csv.slice(pos, csv.len());
-            let c = str_find(tail, ",");
-            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
-            if seg != "" {
-                if !first {
-                    sb.push_str(",");
-                }
-                sb.push_str("\"");
-                sb.push_str(json_escape(seg));
-                sb.push_str("\"");
-                first = false;
-            }
-            if c < 0 {
-                pos = csv.len() + 1;
-            } else {
-                pos = pos + c + 1;
-            }
-        }
-    }
-    sb.push_str("]");
-    return sb.finish();
-}
-
-test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing" {
+test "types labels and typed report view-models" {
     assert_eq(support_queue_label(.Billing), "billing");
     assert_eq(support_queue_label(.Technical), "technical");
     assert_eq(support_queue_label(.Security), "security");
     assert_eq(support_queue_label(.Enterprise), "enterprise");
-    assert_eq(str_find("bitmunk.ai", "munk"), 3);
-    assert_eq(str_find("abc", "z"), -1);
-    assert_eq(json_escape("a\"b\\c\nd\re\tf"), "a\\\"b\\\\c\\nd\\re\\tf");
-    assert_eq(url_decode("hello+world%20%3A%2F%40"), "hello world :/@");
-    assert_eq(strip_query("/api/acorn/packages?q=crypto&ai=1"), "/api/acorn/packages");
-    assert_eq(query_param("/api/acorn/packages?q=web%20kit&cap=crypto", "q"), "web kit");
-    assert_eq(query_param("/api/acorn/packages?q=web&cap=crypto", "cap"), "crypto");
-    assert_eq(parse_port("8080", 3000), 8080);
-    assert_eq(parse_port("bad", 3000), 3000);
-    assert_eq(parse_port("99999", 3000), 3000);
-    assert_eq(parse_port("", 3000), 3000);
-    assert_eq(clamp_http_port(0), 1);
-    assert_eq(clamp_http_port(8080), 8080);
-    assert_eq(clamp_http_port(70000), 65535);
-    assert_eq(to_lower("BitMunk AI"), "bitmunk ai");
-    assert(csv_contains("io, crypto, net", "crypto"));
-    assert(!csv_contains("io, crypto", "proc"));
-    let resp = http_response("200 OK", "text/plain", "ok");
-    assert(resp.starts_with("HTTP/1.1 200 OK\r\n"));
-    assert(resp.contains("Cache-Control: no-store"));
-    assert(resp.contains("X-Powered-By: Bitmunk/0.2.1"));
-    let cached = http_response_cached("200 OK", "text/css", "public, max-age=300, s-maxage=3600", "body{}");
-    assert(cached.contains("Cache-Control: public, max-age=300, s-maxage=3600"));
+    let diag = GateDiag {
+        code: "E_PROSE_COMMENT_BANNED",
+        severity: "error",
+        line: 3,
+        message: "Prose comment found.",
+        invariant: "Use @intent or @desc instead.",
+        fix_hint: "Remove the comment.",
+    };
+    let diags: List<GateDiag> = [diag];
+    let gate = GateReport {
+        ok: true,
+        passed: false,
+        line_count: 12,
+        fn_count: 2,
+        test_count: 1,
+        diags: diags,
+        detected_csv: "E_PROSE_COMMENT_BANNED",
+        error: "",
+        json: "{\"ok\":true}",
+    };
+    assert(gate.ok);
+    assert(!gate.passed);
+    assert_eq(gate.line_count, 12);
+    assert_eq(gate.fn_count, 2);
+    assert_eq(gate.test_count, 1);
+    assert_eq(gate.diags.len(), 1);
+    assert_eq(gate.diags[0].code, "E_PROSE_COMMENT_BANNED");
+    assert_eq(gate.detected_csv, "E_PROSE_COMMENT_BANNED");
+    assert_eq(gate.error, "");
+    assert_eq(gate.json, "{\"ok\":true}");
+
+    let triage = TriageReport {
+        ok: true,
+        code: "",
+        error: "",
+        exec_mode: "sandbox",
+        queue: "billing",
+        urgency: 4,
+        confidence_pct: 92,
+        prob_billing: 92,
+        prob_technical: 4,
+        prob_security: 2,
+        prob_enterprise: 2,
+        escalated: false,
+        reason: "duplicate charge",
+        reply_subject: "Re: Invoice",
+        reply_body: "Refund queued.",
+        subtotal: "100.00",
+        tax_8pct: "8.00",
+        total: "108.00",
+        customer_name: "Ada",
+        subject: "Duplicate charge",
+        secret_log: "[redacted]",
+        hmac_sig: "abc123",
+        json: "{\"queue\":\"billing\"}",
+    };
+    assert(triage.ok);
+    assert_eq(triage.exec_mode, "sandbox");
+    assert_eq(triage.queue, "billing");
+    assert_eq(triage.urgency, 4);
+    assert_eq(triage.confidence_pct, 92);
+    assert_eq(triage.prob_billing, 92);
+    assert(!triage.escalated);
+    assert_eq(triage.total, "108.00");
+    assert_eq(triage.secret_log, "[redacted]");
+    assert_eq(triage.hmac_sig, "abc123");
+
+    let verify = PolicyVerifyReport {
+        ok: true,
+        verified: false,
+        code: "E_DEP_CAPABILITY_VIOLATION",
+        error: "missing crypto",
+        missing_csv: "crypto",
+        json: "{\"verified\":false}",
+    };
+    assert(verify.ok);
+    assert(!verify.verified);
+    assert_eq(verify.code, "E_DEP_CAPABILITY_VIOLATION");
+    assert_eq(verify.missing_csv, "crypto");
+    assert_eq(verify.json, "{\"verified\":false}");
 }

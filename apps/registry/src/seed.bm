@@ -1,5 +1,6 @@
 module registry.seed uses { crypto }
 import types;
+import bm_web_kit.url;
 import bm_web_kit.security;
 
 @intent("Format a Dep manifest snippet for acorn.bm")
@@ -73,12 +74,12 @@ pub fn mk_seed_pkg(
 @intent("Return the canonical seed catalog of real Bitmunk packages and planned bindings")
 pub fn seed_packages() -> List<RegPkg> {
     let p1 = mk_seed_pkg(
-        "bm_web_kit", "0.1.0",
-        "Zero-dependency web security kit with parameterized sql, XSS-safe html, HMAC signing, and Secret redaction.",
+        "bm_web_kit", "0.2.0",
+        "Zero-dependency web kit with URL/query parsing, HTTP responses, parameterized sql, XSS-safe html, HMAC signing, Secret redaction, and UI helpers.",
         "web", "crypto", "", "none",
-        "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5",
+        "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78",
         "pub fn greeting_template(name: Str) -> Interp {\n    return html\"<h1>Hello {escape_html(name)}</h1>\";\n}",
-        12, 4, 163, "verified",
+        51, 8, 947, "verified",
     );
     let p2 = mk_seed_pkg(
         "bmdock", "0.1.0",
@@ -154,7 +155,15 @@ pub fn seed_packages() -> List<RegPkg> {
         "@verified\npub fn clamp_budget(requested: Int, ceiling: Int) -> Int\n    requires(bounds) requested >= 0 && ceiling >= 0\n    ensures(bounded) result <= ceiling",
         8, 2, 107, "bundled",
     );
-    return [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11];
+    let p12 = mk_seed_pkg(
+        "bm_json", "0.1.0",
+        "Pure zero-capability JSON encoder, escaper, and Unicode-aware field decoder.",
+        "core", "", "", "none",
+        "a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce",
+        "let out = json_object([json_kv_str(\"name\", \"bm_json\"), json_kv_bool(\"pure\", true)]);",
+        26, 6, 554, "verified",
+    );
+    return [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12];
 }
 
 @intent("Look up a package by exact name in a list")
@@ -169,7 +178,7 @@ pub fn find_pkg_by_name(pkgs: List<RegPkg>, target: Str) -> Option<RegPkg> {
 
 test "seed catalog provides verified hashes manifests and lookups" {
     let all = seed_packages();
-    assert_eq(all.len(), 11);
+    assert_eq(all.len(), 12);
     var i = 0;
     while i < all.len() {
         assert(is_valid_pkg_name(all[i].name));
@@ -178,7 +187,21 @@ test "seed catalog provides verified hashes manifests and lookups" {
         i = i + 1;
     }
     match find_pkg_by_name(all, "bm_web_kit") {
-        .Some(p) => assert_eq(p.merkle_sha256, "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5"),
+        .Some(p) => {
+            assert_eq(p.version, "0.2.0");
+            assert_eq(p.merkle_sha256, "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78");
+        },
+        .None => assert(false),
+    }
+    match find_pkg_by_name(all, "bm_json") {
+        .Some(p) => {
+            assert_eq(p.version, "0.1.0");
+            assert_eq(p.category, "core");
+            assert_eq(p.capabilities, "");
+            assert_eq(p.ai_profile, "none");
+            assert_eq(p.status, "verified");
+            assert_eq(p.merkle_sha256, "a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce");
+        },
         .None => assert(false),
     }
     match find_pkg_by_name(all, "bitmunk-core") {

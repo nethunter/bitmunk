@@ -1,5 +1,5 @@
 module registry.ui_html uses {}
-import types;
+import bm_web_kit.url;
 
 @intent("Return the inline Option 5 faceted teal-and-gold Acorn SVG mark")
 pub fn acorn_mark_svg() -> Str {

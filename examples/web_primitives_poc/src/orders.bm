@@ -1,4 +1,5 @@
 module orders uses { io, crypto }
+import bm_json.decode;
 import bm_web_kit.sql;
 import bm_web_kit.html;
 import bm_web_kit.security;

@@ -1,5 +1,5 @@
 module registry.ui_js uses {}
-import types;
+import bm_web_kit.url;
 
 @intent("Return the client-side JS powering search, package inspection, and policy verification")
 pub fn registry_js() -> Str {

@@ -1,0 +1,416 @@
+module site.page_workbench uses {}
+import bm_web_kit.url;
+import bm_web_kit.html;
+import bm_web_kit.ui;
+import types;
+import brand_art;
+
+@intent("Map internal triage escalation codes to clear user-facing labels")
+fn pw_triage_reason(code: Str) -> Str {
+    if code == "prompt_injection_or_xss_signal" {
+        return "Prompt hack or script tag caught";
+    }
+    if code == "critical_outage_detected" {
+        return "Critical outage needs a human";
+    }
+    if code == "high_value_decimal_threshold" {
+        return "High-value order over $5,000";
+    }
+    if code == "confidence_or_risk_escalation" {
+        return "Flagged for human review";
+    }
+    if code != "" {
+        return code;
+    }
+    return "safety policy";
+}
+
+@intent("Render a single probability bar row with auto-escaped label and clamped percent")
+fn pw_prob_row(label: Str, pct: Int) -> Str {
+    var clamped = pct;
+    if clamped < 0 {
+        clamped = 0;
+    }
+    if clamped > 100 {
+        clamped = 100;
+    }
+    return html"<div class=\"prob-item\"><span>{label}</span><div class=\"prob-track\"><div class=\"prob-fill\" style=\"width:{clamped}%\"></div></div><span>{clamped}%</span></div>".render();
+}
+
+@intent("Render AI profile and up to four capability badges from a comma-separated list")
+fn pw_pkg_badges(caps: Str, ai_profile: Str) -> Str {
+    let ai_free = ai_profile == "none" || ai_profile == "";
+    let ai_badge = if ai_free {
+        "<span class=\"badge badge-ok\">ai-free</span>"
+    } else {
+        html"<span class=\"badge badge-ai\">{ai_profile}</span>".render()
+    };
+    let sb = StrBuf.new();
+    sb.push_str(ai_badge);
+    let trimmed = caps.trim();
+    if trimmed == "" {
+        return sb.finish();
+    }
+    var pos = 0;
+    var count = 0;
+    let total_len = trimmed.len();
+    while pos <= total_len && count < 4 {
+        let tail = trimmed.slice(pos, total_len);
+        let comma = str_find(tail, ",");
+        let seg = (if comma < 0 { tail } else { tail.slice(0, comma) }).trim();
+        if seg != "" {
+            sb.push_str(html"<span class=\"badge\">{seg}</span>".render());
+            count = count + 1;
+        }
+        if comma < 0 {
+            return sb.finish();
+        }
+        pos = pos + comma + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render the nine Acorn capability policy checkboxes with current grants pre-checked")
+fn pw_cap_checkboxes(granted_csv: Str) -> Str {
+    let all_caps: List<Str> = [
+        "io",
+        "fs",
+        "env",
+        "net",
+        "crypto",
+        "proc",
+        "ai.decide",
+        "ai.answer",
+        "secret.expose",
+    ];
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < all_caps.len() {
+        let cap = all_caps[i];
+        if csv_contains(granted_csv, cap) {
+            sb.push_str(html"<label class=\"cap-check\"><input type=\"checkbox\" class=\"allow-cap\" value=\"{cap}\" checked> {cap}</label>".render());
+        } else {
+            sb.push_str(html"<label class=\"cap-check\"><input type=\"checkbox\" class=\"allow-cap\" value=\"{cap}\"> {cap}</label>".render());
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render the three-tab live Bitmunk server workbench preserving all interactive DOM IDs")
+pub fn workbench_section_html() -> Str {
+    let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "This website is written and served in Bitmunk. Test how it catches AI bugs, runs built-in AI operators, or audits packages right now.",
+        "Exercise live server endpoints backed by static gates, decide<T>/answer<T> contracts, and Acorn lock verification.",
+    );
+    let parts: List<Str> = [
+        "<section id=\"demo\" class=\"section-alt\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Try Bitmunk live on this server</h2>",
+        lead,
+        "</div>",
+        "<div class=\"demo-shell\">",
+        "<div class=\"tab-bar\" role=\"tablist\">",
+        "<button class=\"tab-btn active\" data-bm-tab=\"tab-gates\" type=\"button\" role=\"tab\" aria-selected=\"true\">Check AI code</button>",
+        "<button class=\"tab-btn\" data-bm-tab=\"tab-ai\" type=\"button\" role=\"tab\" aria-selected=\"false\">Built-in AI</button>",
+        "<button class=\"tab-btn\" data-bm-tab=\"tab-packages\" type=\"button\" role=\"tab\" aria-selected=\"false\">" + acorn_mark + "Acorn packages</button></div>",
+        "<div id=\"tab-gates\" class=\"tab-pane active\"><div class=\"workbench\">",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Bitmunk code</span><span class=\"mono\">POST /api/demo/check</span></div>",
+        "<div class=\"preset-row\" id=\"gate-presets\">",
+        "<button class=\"chip-btn active\" data-gate=\"comments\" type=\"button\">Stale comment</button>",
+        "<button class=\"chip-btn\" data-gate=\"caps\" type=\"button\">Hidden error &amp; stub</button>",
+        "<button class=\"chip-btn\" data-gate=\"taint\" type=\"button\">Leaked API key</button>",
+        "<button class=\"chip-btn\" data-gate=\"coercion\" type=\"button\">Mixed number types</button>",
+        "<button class=\"chip-btn\" data-gate=\"verified\" type=\"button\">Broken @verified</button>",
+        "<button class=\"chip-btn\" data-gate=\"clean\" type=\"button\">Clean code</button></div>",
+        "<textarea id=\"gate-editor\" class=\"code-editor\" spellcheck=\"false\" aria-label=\"Bitmunk code editor\"></textarea>",
+        "<div style=\"margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;\"><button id=\"btn-run-check\" class=\"btn btn-primary\" type=\"button\">Check code</button><span id=\"gate-latency\" class=\"latency-note\"></span></div></div>",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>What Bitmunk caught</span><button id=\"btn-toggle-gate-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
+        "<div id=\"gate-result\"></div><pre id=\"gate-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
+        "<div id=\"tab-ai\" class=\"tab-pane\"><div class=\"workbench\">",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Customer message</span><span class=\"mono\">POST /api/demo/triage</span></div>",
+        "<div class=\"preset-row\" id=\"triage-presets\">",
+        "<button class=\"chip-btn active\" data-preset=\"billing\" type=\"button\">Billing question</button>",
+        "<button class=\"chip-btn\" data-preset=\"outage\" type=\"button\">Site down</button>",
+        "<button class=\"chip-btn\" data-preset=\"injection\" type=\"button\">Prompt hack</button>",
+        "<button class=\"chip-btn\" data-preset=\"enterprise\" type=\"button\">Big order $6,500</button>",
+        "<button class=\"chip-btn\" data-preset=\"invalid\" type=\"button\">Bad email</button></div>",
+        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-name\">Customer name</label><input id=\"t-name\" type=\"text\" value=\"Maya Lin\"></div>",
+        "<div class=\"field\"><label for=\"t-email\">Email (must include @)</label><input id=\"t-email\" type=\"text\" value=\"maya@acme.dev\"></div></div>",
+        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-amount\">Order amount (USD)</label><input id=\"t-amount\" type=\"text\" value=\"199.99\"></div>",
+        "<div class=\"field\"><label for=\"t-mode\">AI mode</label><select id=\"t-mode\"><option value=\"sandbox\">Instant sandbox</option><option value=\"live\">Live Gemini (if key set)</option></select></div></div>",
+        "<div class=\"field\"><label for=\"t-subject\">Subject</label><input id=\"t-subject\" type=\"text\" value=\"Duplicate invoice charge\"></div>",
+        "<div class=\"field\"><label for=\"t-message\">Message (Untrusted&lt;Str&gt;)</label><textarea id=\"t-message\" rows=\"3\">Hi team, invoice #4821 was billed twice this morning. Can you review and refund the extra charge?</textarea></div>",
+        "<div style=\"display:flex;align-items:center;gap:12px;flex-wrap:wrap;\"><button id=\"btn-run-triage\" class=\"btn btn-primary\" type=\"button\">Run AI operators</button><span id=\"triage-latency\" class=\"latency-note\"></span></div></div>",
+        "<div class=\"panel\"><div class=\"panel-head\"><span>Typed result</span><button id=\"btn-toggle-triage-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
+        "<div id=\"triage-result\"><p style=\"color:var(--ink-2);font-size:14px;\">Pick an example or edit the message to see typed routing, drafted replies, escaped HTML, and hidden API secrets.</p></div>",
+        "<pre id=\"triage-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
+        "<div id=\"tab-packages\" class=\"tab-pane\">",
+        "<div class=\"explorer-head\">" + acorn_mark + "<span>Acorn package manager &mdash; inspect permissions and lock hashes before installing</span></div>",
+        "<div class=\"explorer-toolbar\"><input id=\"pkg-search\" class=\"search-input\" type=\"search\" placeholder=\"Search packages or permissions...\" aria-label=\"Search Acorn packages\">",
+        "<label class=\"toggle-label\"><input id=\"pkg-ai-free\" type=\"checkbox\"> AI-free only</label></div>",
+        "<div class=\"filter-group\" id=\"cap-filters\">",
+        "<button class=\"chip-btn active\" data-cap=\"all\" type=\"button\">All</button>",
+        "<button class=\"chip-btn\" data-cap=\"crypto\" type=\"button\">crypto</button>",
+        "<button class=\"chip-btn\" data-cap=\"net\" type=\"button\">net</button>",
+        "<button class=\"chip-btn\" data-cap=\"io\" type=\"button\">io</button>",
+        "<button class=\"chip-btn\" data-cap=\"fs\" type=\"button\">fs</button>",
+        "<button class=\"chip-btn\" data-cap=\"ai.decide\" type=\"button\">ai.decide</button>",
+        "<button class=\"chip-btn\" data-cap=\"ai.answer\" type=\"button\">ai.answer</button>",
+        "<button class=\"chip-btn\" data-cap=\"secret.expose\" type=\"button\">secret.expose</button></div>",
+        "<div class=\"explorer-grid\"><div id=\"pkg-list\" class=\"pkg-list\" aria-label=\"Acorn packages\"></div>",
+        "<div id=\"pkg-detail\" class=\"panel\"><p class=\"pkg-sum\">Select a package to inspect its permissions, lock hash, and source code.</p></div></div>",
+        "</div></div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render a server-side auto-escaped HTML fragment for a GateReport")
+pub fn render_gate_report_html(rep: GateReport) -> Str {
+    if !rep.ok {
+        let err_msg = if rep.error != "" { rep.error } else { "Provide non-empty Bitmunk code to inspect." };
+        return html"<div class=\"result-banner err\"><span>Could not check code</span><span>invalid input</span></div><div class=\"diag-card\"><div class=\"diag-msg\">{err_msg}</div></div>".render();
+    }
+    let sb = StrBuf.new();
+    let count = rep.diags.len();
+    if rep.passed {
+        sb.push_str(html"<div class=\"result-banner ok\"><span>Clean &mdash; passed all 10 checks</span><span class=\"mono\">{rep.line_count} lines &middot; {rep.fn_count} fn &middot; {rep.test_count} tests</span></div>".render());
+        sb.push_str("<div class=\"kv-box\">Zero issues across stale comments, placeholder stubs, hidden errors, untrusted input, leaked secrets, undeclared permissions, missing yields, implicit type conversions, impure contracts, unsolved holes, failing @verified proofs, missing tests, and file budgets.</div>");
+    } else {
+        let plural = if count == 1 { "" } else { "s" };
+        sb.push_str(html"<div class=\"result-banner err\"><span>Stopped {count} AI mistake{plural} before compile</span><span class=\"mono\">{rep.line_count} lines &middot; {rep.test_count} tests</span></div>".render());
+        var i = 0;
+        while i < count {
+            let d = rep.diags[i];
+            sb.push_str(html"<div class=\"diag-card\"><div class=\"diag-head\"><span>{d.code}</span><span>Line {d.line}</span></div><div class=\"diag-msg\">{d.message}</div>".render());
+            if d.invariant != "" {
+                sb.push_str(html"<div class=\"diag-msg\">{d.invariant}</div>".render());
+            }
+            sb.push_str(html"<div class=\"diag-hint\">How your AI fixes it: {d.fix_hint}</div></div>".render());
+            i = i + 1;
+        }
+    }
+    if rep.detected_csv != "" {
+        sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Permissions used in this file</div><span class=\"mono\">{rep.detected_csv}</span></div>".render());
+    }
+    return sb.finish();
+}
+
+@intent("Render a server-side auto-escaped HTML fragment for a TriageReport")
+pub fn render_triage_report_html(rep: TriageReport) -> Str {
+    if !rep.ok {
+        let err_code = if rep.code != "" { rep.code } else { "ERROR" };
+        return html"<div class=\"result-banner err\"><span>Blocked invalid input ({err_code})</span><span>stopped early</span></div><div class=\"diag-card\"><div class=\"diag-msg\">{rep.error}</div><div class=\"diag-hint\">Bitmunk checked the data rules before your AI or app code ran.</div></div>".render();
+    }
+    let why = pw_triage_reason(rep.reason);
+    let sb = StrBuf.new();
+    if rep.escalated {
+        sb.push_str(html"<div class=\"result-banner err\"><span>Escalated to human ({why})</span><span class=\"mono\">{rep.exec_mode}</span></div>".render());
+    } else {
+        sb.push_str(html"<div class=\"result-banner ok\"><span>Handled safely &mdash; reply drafted</span><span class=\"mono\">{rep.exec_mode}</span></div>".render());
+    }
+    sb.push_str(html"<div class=\"metric-row\"><div class=\"metric\"><div class=\"metric-k\">Route</div><div class=\"metric-v\">{rep.queue}</div></div><div class=\"metric\"><div class=\"metric-k\">Urgency</div><div class=\"metric-v\">{rep.urgency} / 5</div></div><div class=\"metric\"><div class=\"metric-k\">Confidence</div><div class=\"metric-v\">{rep.confidence_pct}%</div></div></div>".render());
+    sb.push_str("<div class=\"prob-list\">");
+    sb.push_str(pw_prob_row("billing", rep.prob_billing));
+    sb.push_str(pw_prob_row("technical", rep.prob_technical));
+    sb.push_str(pw_prob_row("security", rep.prob_security));
+    sb.push_str(pw_prob_row("enterprise", rep.prob_enterprise));
+    sb.push_str("</div>");
+    if rep.reply_body != "" {
+        sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Drafted reply (answer&lt;DraftReply&gt;)</div><div><strong>{rep.reply_subject}</strong></div><div>{rep.reply_body}</div></div>".render());
+    }
+    sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Order total (Decimal)</div><span class=\"mono\">${rep.subtotal} + 8% tax ${rep.tax_8pct} = ${rep.total}</span></div>".render());
+    sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">XSS-escaped preview (safe html&quot;...&quot;)</div><div class=\"preview-ticket\"><strong>{rep.customer_name}</strong> &middot; <span>{rep.subject}</span><div class=\"mono\">queue={rep.queue} &middot; total=${rep.total}</div></div></div>".render());
+    let sig_len = rep.hmac_sig.len();
+    let sig_short = if sig_len > 24 { rep.hmac_sig.slice(0, 24) } else { rep.hmac_sig };
+    sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Redacted Secret&lt;Str&gt; and HMAC signature</div><span class=\"mono\">secret: {rep.secret_log} &middot; hmac: {sig_short}...</span></div>".render());
+    return sb.finish();
+}
+
+@intent("Render a server-side auto-escaped HTML fragment for the Acorn package list")
+pub fn render_pkg_list_html(pkgs: List<AcornPkg>, selected: Str) -> Str {
+    if pkgs.len() == 0 {
+        return "<div class=\"panel\"><p class=\"pkg-sum\">No packages match that search and permission filter. Clear the filter to browse all packages.</p></div>";
+    }
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < pkgs.len() {
+        let p = pkgs[i];
+        let btn_cls = if p.name == selected { "pkg-item active" } else { "pkg-item" };
+        let badges = pw_pkg_badges(p.capabilities, p.ai_profile);
+        sb.push_str(html"<button class=\"{btn_cls}\" data-pkg=\"{p.name}\" type=\"button\"><div class=\"pkg-item-head\"><span class=\"pkg-name\">{p.name}</span><span class=\"pkg-ver\">v{p.version}</span></div><p class=\"pkg-sum\">{p.summary}</p><div class=\"badge-row\">".render());
+        sb.push_str(badges);
+        sb.push_str("</div></button>");
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render a server-side auto-escaped HTML fragment for the Acorn package detail panel")
+pub fn render_pkg_detail_html(pkg: AcornPkg, merkle_hex: Str) -> Str {
+    let ai_free = pkg.ai_profile == "none" || pkg.ai_profile == "";
+    let ai_badge = if ai_free {
+        "<span class=\"badge badge-ok\">zero AI symbols</span>"
+    } else {
+        html"<span class=\"badge badge-ai\">ai_profile: {pkg.ai_profile}</span>".render()
+    };
+    let deps_text = if pkg.deps.trim() != "" { pkg.deps } else { "none (zero external deps)" };
+    let sb = StrBuf.new();
+    sb.push_str(html"<div class=\"pkg-item-head\"><div><span class=\"pkg-name\" style=\"font-size:20px\">{pkg.name}</span> <span class=\"pkg-ver\">v{pkg.version} ({pkg.category})</span></div>".render());
+    sb.push_str(ai_badge);
+    sb.push_str(html"</div><p class=\"pkg-sum\" style=\"font-size:14px;margin:8px 0 14px\">{pkg.summary}</p>".render());
+    sb.push_str(html"<div class=\"metric-row\"><div class=\"metric\"><div class=\"metric-k\">Symbols</div><div class=\"metric-v\">{pkg.symbol_count}</div></div><div class=\"metric\"><div class=\"metric-k\">Inline tests</div><div class=\"metric-v\">{pkg.test_count}</div></div><div class=\"metric\"><div class=\"metric-k\">Source lines</div><div class=\"metric-v\">{pkg.line_count}</div></div></div>".render());
+    sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Dependencies</div><span class=\"mono\">{deps_text}</span></div>".render());
+    sb.push_str("<div class=\"kv-box\"><div class=\"kv-head\"><span>acorn.bm dependency snippet</span><button id=\"btn-copy-manifest\" class=\"btn btn-secondary btn-sm\" data-bm-copy=\"#pkg-manifest-pre\" type=\"button\">Copy</button></div><div class=\"code-block\"><pre id=\"pkg-manifest-pre\">");
+    sb.push_str(escape_html(pkg.manifest_text));
+    sb.push_str("</pre></div></div>");
+    sb.push_str(html"<div class=\"kv-box\"><div class=\"kv-head\">Source preview</div><div class=\"code-block\"><pre>{pkg.source_snippet}</pre></div></div>".render());
+    sb.push_str("<div class=\"kv-box\"><div class=\"kv-head\">Permission and lock-hash verifier</div><div class=\"cap-checks\">");
+    sb.push_str(pw_cap_checkboxes(pkg.capabilities));
+    sb.push_str(html"</div><div class=\"field\"><label for=\"verify-hash\">acorn.lock.json sha256_merkle</label><input id=\"verify-hash\" class=\"mono\" type=\"text\" value=\"{merkle_hex}\"></div>".render());
+    sb.push_str("<div style=\"display:flex;gap:8px;flex-wrap:wrap;\"><button id=\"btn-verify-pkg\" class=\"btn btn-primary btn-sm\" type=\"button\">Verify Policy</button><button id=\"btn-tamper-hash\" class=\"btn btn-secondary btn-sm\" type=\"button\">Simulate Hash Tamper</button></div><div id=\"verify-output\" style=\"margin-top:10px\"></div></div>");
+    return sb.finish();
+}
+
+@intent("Render a server-side auto-escaped HTML fragment for a PolicyVerifyReport")
+pub fn render_policy_verify_html(rep: PolicyVerifyReport) -> Str {
+    if rep.verified {
+        return "<div class=\"result-banner ok\"><span>Verified &mdash; permissions and lock hash match</span><span class=\"mono\">OK</span></div>";
+    }
+    let code = if rep.code != "" { rep.code } else { "E_POLICY_DENIED" };
+    let reason = if code == "E_LOCKFILE_MISMATCH" {
+        "Lock hash does not match the real SHA-256 Merkle root. Restore the original hash to pass verification."
+    } else if rep.missing_csv != "" {
+        "This package asks for permissions outside your allowed list. Missing allow_uses: " + rep.missing_csv
+    } else if rep.error != "" {
+        rep.error
+    } else {
+        "This package violates the requested capability or lock policy."
+    };
+    return html"<div class=\"result-banner err\"><span>{code}</span><span>blocked</span></div><div class=\"diag-hint\">{reason}</div>".render();
+}
+
+test "page_workbench renders shell DOM IDs and auto-escapes all five server fragments" {
+    let shell = workbench_section_html();
+    assert(shell.contains("data-bm-tab=\"tab-gates\""));
+    assert(shell.contains("data-bm-tab=\"tab-ai\""));
+    assert(shell.contains("data-bm-tab=\"tab-packages\""));
+    assert(shell.contains("id=\"gate-editor\""));
+    assert(shell.contains("id=\"gate-latency\""));
+    assert(shell.contains("id=\"triage-latency\""));
+    assert(shell.contains("id=\"pkg-search\""));
+    assert(shell.contains("id=\"pkg-detail\""));
+    assert(shell.contains("viewBox=\"0 0 36 36\""));
+
+    let diag = GateDiag {
+        code: "E_XSS",
+        severity: "error",
+        line: 2,
+        message: "<script>alert(1)</script>",
+        invariant: "no raw tags",
+        fix_hint: "Escape <input>",
+    };
+    let gate_err = GateReport {
+        ok: true,
+        passed: false,
+        line_count: 5,
+        fn_count: 1,
+        test_count: 0,
+        diags: [diag],
+        detected_csv: "io,crypto",
+        error: "",
+        json: "{}",
+    };
+    let ghtml = render_gate_report_html(gate_err);
+    assert(ghtml.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert(!ghtml.contains("<script>"));
+    assert(ghtml.contains("io,crypto"));
+
+    let triage = TriageReport {
+        ok: true,
+        code: "",
+        error: "",
+        exec_mode: "sandbox",
+        queue: "security",
+        urgency: 5,
+        confidence_pct: 97,
+        prob_billing: 1,
+        prob_technical: 1,
+        prob_security: 97,
+        prob_enterprise: 1,
+        escalated: true,
+        reason: "prompt_injection_or_xss_signal",
+        reply_subject: "Re: <img src=x>",
+        reply_body: "Blocked <script>bad()</script>",
+        subtotal: "19.99",
+        tax_8pct: "1.60",
+        total: "21.59",
+        customer_name: "<script>alert(2)</script>",
+        subject: "<b>Probe</b>",
+        secret_log: "[redacted]",
+        hmac_sig: "0123456789abcdef0123456789abcdef",
+        json: "{}",
+    };
+    let thtml = render_triage_report_html(triage);
+    assert(!thtml.contains("<script>"));
+    assert(thtml.contains("&lt;script&gt;alert(2)&lt;/script&gt;"));
+    assert(thtml.contains("Prompt hack or script tag caught"));
+    assert(thtml.contains("0123456789abcdef01234567..."));
+    assert(thtml.contains("preview-ticket"));
+
+    let pkg = AcornPkg {
+        name: "bm_web_kit",
+        version: "0.2.0",
+        summary: "Kit <safe>",
+        category: "web",
+        capabilities: "crypto,net,io,fs,env",
+        deps: "",
+        ai_profile: "none",
+        source_snippet: "pub fn hi() -> Str { return \"<b>ok</b>\"; }",
+        manifest_text: "Dep { name: \"bm_web_kit\", allow_uses: [\"crypto\"] }",
+        symbol_count: 50,
+        test_count: 8,
+        line_count: 900,
+        merkle_seed: "seed",
+    };
+    let lhtml = render_pkg_list_html([pkg], "bm_web_kit");
+    assert(lhtml.contains("data-pkg=\"bm_web_kit\""));
+    assert(lhtml.contains("pkg-item active"));
+    assert(lhtml.contains("Kit &lt;safe&gt;"));
+    assert(render_pkg_list_html([], "x").contains("No packages match"));
+
+    let dhtml = render_pkg_detail_html(pkg, "deadbeef1234");
+    assert(dhtml.contains("id=\"pkg-manifest-pre\""));
+    assert(dhtml.contains("data-bm-copy=\"#pkg-manifest-pre\""));
+    assert(dhtml.contains("id=\"verify-hash\""));
+    assert(dhtml.contains("value=\"deadbeef1234\""));
+    assert(dhtml.contains("id=\"btn-verify-pkg\""));
+    assert(dhtml.contains("id=\"btn-tamper-hash\""));
+    assert(dhtml.contains("&lt;b&gt;ok&lt;/b&gt;"));
+    assert(dhtml.contains("value=\"crypto\" checked"));
+    assert(!dhtml.contains("value=\"proc\" checked"));
+
+    let ok_pol = PolicyVerifyReport {
+        ok: true,
+        verified: true,
+        code: "",
+        error: "",
+        missing_csv: "",
+        json: "{}",
+    };
+    assert(render_policy_verify_html(ok_pol).contains("result-banner ok"));
+    let bad_pol = PolicyVerifyReport {
+        ok: true,
+        verified: false,
+        code: "E_DEP_CAPABILITY_VIOLATION",
+        error: "",
+        missing_csv: "<script>crypto</script>",
+        json: "{}",
+    };
+    let phtml = render_policy_verify_html(bad_pol);
+    assert(phtml.contains("E_DEP_CAPABILITY_VIOLATION"));
+    assert(!phtml.contains("<script>"));
+    assert(phtml.contains("&lt;script&gt;crypto&lt;/script&gt;"));
+}

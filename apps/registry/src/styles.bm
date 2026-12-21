@@ -1,5 +1,5 @@
 module registry.styles uses {}
-import types;
+import bm_web_kit.url;
 
 @intent("Return the cohesive Option 5 CSS stylesheet for acorns.bitmunk.ai")
 pub fn registry_css() -> Str {

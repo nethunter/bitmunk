@@ -1,202 +1,296 @@
 module site.page_sections uses {}
-import styles_base;
+import bm_web_kit.url;
+import bm_web_kit.ui;
 import brand_art;
 
-@intent("Render the editorial section highlighting features that keep AI coding reliable for beginners")
-pub fn section_vibe_html() -> Str {
+@intent("Render a single pillar feature card with an inline stroke SVG icon")
+fn ps_pillar_card(icon_svg: Str, title: Str, body: Str, snippet: Str) -> Str {
+    return "<div class=\"pillar-card\"><div class=\"pillar-icon\">" + icon_svg + "</div><h3>" + title + "</h3><p>" + body + "</p><code class=\"pillar-snippet\">" + snippet + "</code></div>";
+}
+
+@intent("Render one API or CLI table row with method badge styling")
+fn ps_api_row(badge_cls: Str, kind: Str, target: Str, desc: Str) -> Str {
+    return "<tr><td><span class=\"method-badge " + badge_cls + "\">" + kind + "</span></td><td><code>" + target + "</code></td><td>" + desc + "</td></tr>";
+}
+
+@intent("Render one layer summary card inside the security trust callout")
+fn ps_trust_layer(num: Str, title: Str, body: Str) -> Str {
+    return "<div class=\"step-card\"><span class=\"step-num\">" + num + "</span><h3>" + title + "</h3><p>" + body + "</p></div>";
+}
+
+@intent("Render the six core language pillar cards with custom SVG icons")
+pub fn pillars_section_html() -> Str {
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "Six integrated guardrails that replace fragile glue code, guesswork tests, and bloated runtimes.",
+        "Zero external provers, zero separate schema generators, and strict compile-time enforcement across every module.",
+    );
     let parts: List<Str> = [
-        "<section id=\"vibe\" class=\"section\"><div class=\"wrap\"><div class=\"vibe-grid\">",
-        "<div class=\"vibe-sticky\">",
-        "<h2>Built to keep your AI on the rails.</h2>",
-        "<p>Vibe coding feels great until an AI edit quietly breaks something that used to work. Bitmunk acts like a calm safety net that catches bugs early and tells your AI exactly how to fix them.</p>",
+        "<section id=\"features\" class=\"section\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Built to keep AI coding reliable</h2>",
+        lead,
         "</div>",
-        "<div class=\"vibe-list\">",
-        "<div class=\"vibe-item\"><h3>Machine-checked @verified contracts &amp; pure-Bitmunk proof kernel</h3>",
-        "<p>Write <code>@verified</code>, <code>@spec</code>, labeled <code>requires</code>/<code>ensures</code>, and pure <code>where</code> refinements right beside your code. Bitmunk checks them with its standalone pure-Bitmunk <code>bitmunk-core</code> proof kernel, reports concrete counterexamples on failure, and erases proven runtime checks at zero cost.</p>",
-        "<code class=\"vibe-snippet\">@verified &middot; requires/ensures &middot; bitmunk-core &middot; bitmunk report --no-cache --json</code></div>",
-        "<div class=\"vibe-item\"><h3>One clean, unambiguous syntax for AI and humans</h3>",
-        "<p>Consistent rules mean less guesswork across edits. Bitmunk uses strictly read-only <code>let</code> vs mutable <code>var</code>, concise <code>.Variant</code> syntax, <code>f\"...\"</code> strings, explicit <code>return</code> and block <code>yield</code>, and <code>.Ok()</code> for <code>Unit</code> results &mdash; keeping generated code uniform and readable with zero lifetime annotations.</p>",
-        "<code class=\"vibe-snippet\">let vs var &middot; .Variant &middot; f\"{x}\" &middot; yield val; &middot; .Ok()</code></div>",
-        "<div class=\"vibe-item\"><h3>Fix hints your AI can actually follow</h3>",
-        "<p>Instead of wall-of-text crashes that send your AI guessing in circles, Bitmunk prints structured fix hints pointing to the exact line and rule. Your editor reads the JSON, makes the edit, and moves forward on the first try.</p>",
-        "<code class=\"vibe-snippet\">bitmunk check --json</code></div>",
-        "<div class=\"vibe-item\"><h3>Zero silent failures, placeholder stubs, or stale comments</h3>",
-        "<p>When your AI silently hides an error, leaves a half-finished placeholder, or writes a comment that drifts out of date, Bitmunk blocks the build right away. Clear intent tags replace messy prose comments so your code stays honest.</p>",
-        "<code class=\"vibe-snippet\">E_SILENT_ERROR_SWALLOW &middot; @intent(\"Process refund\")</code></div>",
-        "<div class=\"vibe-item\"><h3>AI features are built into the language</h3>",
-        "<p>You do not have to bolt on brittle prompt wrappers just to sort customer tickets or write structured replies. Ask for a typed decision or structured answer right inside your code and Bitmunk checks every field before your app sees it.</p>",
-        "<code class=\"vibe-snippet\">decide&lt;Queue&gt;(ctx, \"Route ticket\") &middot; answer&lt;Reply&gt;(ctx, \"Draft reply\")</code></div>",
-        "<div class=\"vibe-item\"><h3>Security guardrails come built in</h3>",
-        "<p>User input stays marked untrusted until checked, and API keys can never accidentally print to logs. Beginners get real-world security built in without memorizing checklists.</p>",
-        "<code class=\"vibe-snippet\">Untrusted&lt;Str&gt; &middot; Secret&lt;Str&gt; &middot; uses { net }</code></div>",
-        "<div class=\"vibe-item\"><h3>Native machine code &amp; OS-less Docker containers</h3>",
-        "<p>Bitmunk compiles directly to machine code &mdash; no slow interpreter or extra runtime &mdash; while keeping files small and inline-tested for AI editors. One command can even package your app into a tiny Docker container with no operating system inside, making it smaller, faster to start, and much more secure.</p>",
-        "<code class=\"vibe-snippet\">native machine code &middot; FROM scratch Docker (no OS) &middot; ~3.5 MB</code></div>",
-        "</div></div></div></section>",
-    ];
-    return join_css_chunks(parts);
-}
-
-@intent("Render the 3-layer trust architecture explaining @intent, inline TDD, and @verified proofs")
-pub fn section_trust_html() -> Str {
-    let parts: List<Str> = [
-        "<section id=\"trust\" class=\"section-tint\"><div class=\"wrap\">",
-        "<div class=\"sec-head\"><h2>Three interlocking layers for fewer bugs.</h2>",
-        "<p>Each layer catches a whole class of AI bugs the other two miss &mdash; enforcing safety, behavior, and math automatically inside your AI&rsquo;s edit loop so you never have to review generated code.</p></div>",
-        "<div class=\"steps-grid\">",
-        "<div class=\"step-card\"><span class=\"step-num\">1</span><h3><code>@intent</code> + Static Gates</h3>",
-        "<p><strong>Stop shortcuts before running.</strong> Structured <code>@intent</code> and <code>@desc</code> tags replace stale prose comments (and compile into JSON schemas for AI calls). Static gates block silent error swallows, stubs, ignored <code>Result</code>/<code>Decision</code> values, missing <code>match</code> arms, undeclared <code>uses { ... }</code> capabilities, taint/secret leaks, and impure contracts.</p>",
-        "<div class=\"code-block\"><pre>@intent(\"Refund duplicate invoice\")\nuses { crypto } &middot; E_IMPURE_CONTRACT</pre></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Mandatory Inline TDD + Liveness</h3>",
-        "<p><strong>Prove real-world behavior.</strong> Every non-<code>main</code> function must be exercised by an inline <code>test \"...\"</code> block (<code>E_UNTESTED_FUNCTION</code>), and fake <code>assert(true)</code> tests are refused (<code>E_TAUTOLOGICAL_TEST</code>). AI calls run deterministically <code>with mock { ... }</code>, and <code>bitmunk deadcode</code> prunes unexecuted paths.</p>",
-        "<div class=\"code-block\"><pre>test \"triage routes urgent\" with mock {\n  decide&lt;Queue&gt; =&gt; .Security\n} { assert(...); }</pre></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">3</span><h3><code>@verified</code> + <code>bitmunk-core</code> Proofs</h3>",
-        "<p><strong>Prove invariants for ALL inputs.</strong> Bitmunk lowers contracts to typed MIR with <code>MWorld</code> isolation around AI/IO, extracts opacity-by-default VCs, gives concrete counterexamples on failure, checks <code>.bmcert</code> certificates in standalone pure-Bitmunk <code>bitmunk-core</code>, and erases proven runtime checks at zero cost.</p>",
-        "<div class=\"code-block\"><pre>@verified requires(valid) a &gt;= b\nensures(non_neg) result &gt;= 0</pre></div></div>",
-        "</div>",
-        "<div class=\"compare-scroll\" style=\"margin-top:28px;\"><table class=\"compare-table\"><thead><tr>",
-        "<th>Bug class</th><th><code>@intent</code> + Gates</th><th>Inline TDD</th><th><code>@verified</code> + <code>bitmunk-core</code></th>",
-        "</tr></thead><tbody>",
-        "<tr><td><strong>Hidden errors, stubs, leaks, undeclared IO</strong></td><td>Blocked statically</td><td>&mdash;</td><td>Enforces pure contracts &amp; <code>World</code> boundary</td></tr>",
-        "<tr><td><strong>Spec doesn&rsquo;t match business intent</strong></td><td><code>@intent</code> + typed schemas keep AI aligned</td><td>Caught by concrete assertions</td><td>Enforces every invariant once encoded</td></tr>",
-        "<tr><td><strong>Rare boundary / overflow / <code>INT64_MIN / -1</code></strong></td><td>Checked <code>Int</code> traps at runtime</td><td>Only if you wrote that case</td><td>Proved impossible across all inputs &amp; erased</td></tr>",
-        "<tr><td><strong>Weakened <code>where</code> or contract</strong></td><td>Banned (<code>E_UNSUPPORTED_CONTRACT_EXPR</code>)</td><td>Runtime trap tests</td><td>Checked independently by <code>bitmunk-core</code></td></tr>",
-        "<tr><td><strong>AI cheats by weakening tests or contracts</strong></td><td><code>E_TAUTOLOGICAL_TEST</code></td><td>Fails on regression tests</td><td>Blocked automatically by <code>bitmunk-core</code>, <code>bitmunk report</code> &amp; mutation checks</td></tr>",
-        "</tbody></table></div>",
-        "<div class=\"kv-box\" style=\"margin-top:20px;\"><div class=\"kv-head\">Zero-Review Shipping</div>",
-        "<p style=\"margin:0;color:var(--ink-2);font-size:14px;\">You shouldn&rsquo;t have to read a single line of AI-generated code or specs. Describe what your app should do &mdash; Bitmunk&rsquo;s static gates, mandatory mocked inline tests, capability sandboxes (<code>uses { ... }</code>), standalone pure-Bitmunk <code>bitmunk-core</code> proof checker, and <code>bitmunk report --no-cache --json</code> verify every edit automatically before it can ship. <a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Read the Threat Model &amp; TCB &rarr;</a></p></div>",
-        "</div></section>",
-    ];
-    return join_css_chunks(parts);
-}
-
-@intent("Render the calm minimal three-tab live playground backed by this Bitmunk server")
-pub fn section_demo_html() -> Str {
-    let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
-    let parts: List<Str> = [
-        "<section id=\"demo\" class=\"section-tint\"><div class=\"wrap\">",
-        "<div class=\"sec-head\"><h2>Try Bitmunk live on this server.</h2>",
-        "<p>This website itself is written and served in Bitmunk. Test how it catches AI bugs, runs built-in AI operators, or audits packages right now.</p></div>",
-        "<div class=\"demo-shell\">",
-        "<div class=\"tab-bar\" role=\"tablist\">",
-        "<button class=\"tab-btn active\" data-tab=\"tab-gates\" type=\"button\" role=\"tab\" aria-selected=\"true\">Check AI code</button>",
-        "<button class=\"tab-btn\" data-tab=\"tab-ai\" type=\"button\" role=\"tab\" aria-selected=\"false\">Built-in AI</button>",
-        "<button class=\"tab-btn\" data-tab=\"tab-packages\" type=\"button\" role=\"tab\" aria-selected=\"false\">" + acorn_mark + "Acorn packages</button></div>",
-        "<div id=\"tab-gates\" class=\"tab-pane active\"><div class=\"workbench\">",
-        "<div class=\"panel\"><div class=\"panel-head\"><span>Bitmunk code</span><span class=\"mono\">POST /api/demo/check</span></div>",
-        "<div class=\"preset-row\" id=\"gate-presets\">",
-        "<button class=\"chip-btn active\" data-gate=\"comments\" type=\"button\">Stale comment</button>",
-        "<button class=\"chip-btn\" data-gate=\"caps\" type=\"button\">Hidden error &amp; stub</button>",
-        "<button class=\"chip-btn\" data-gate=\"taint\" type=\"button\">Leaked API key</button>",
-        "<button class=\"chip-btn\" data-gate=\"coercion\" type=\"button\">Mixed number types</button>",
-        "<button class=\"chip-btn\" data-gate=\"verified\" type=\"button\">Broken @verified</button>",
-        "<button class=\"chip-btn\" data-gate=\"clean\" type=\"button\">Clean code</button></div>",
-        "<textarea id=\"gate-editor\" class=\"code-editor\" spellcheck=\"false\" aria-label=\"Bitmunk code editor\"></textarea>",
-        "<div style=\"margin-top:12px;\"><button id=\"btn-run-check\" class=\"btn btn-primary\" type=\"button\">Check code</button></div></div>",
-        "<div class=\"panel\"><div class=\"panel-head\"><span>What Bitmunk caught</span><button id=\"btn-toggle-gate-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
-        "<div id=\"gate-result\"></div><pre id=\"gate-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
-        "<div id=\"tab-ai\" class=\"tab-pane\"><div class=\"workbench\">",
-        "<div class=\"panel\"><div class=\"panel-head\"><span>Customer message</span><span class=\"mono\">POST /api/demo/triage</span></div>",
-        "<div class=\"preset-row\" id=\"triage-presets\">",
-        "<button class=\"chip-btn active\" data-preset=\"billing\" type=\"button\">Billing question</button>",
-        "<button class=\"chip-btn\" data-preset=\"outage\" type=\"button\">Site down</button>",
-        "<button class=\"chip-btn\" data-preset=\"injection\" type=\"button\">Prompt hack</button>",
-        "<button class=\"chip-btn\" data-preset=\"enterprise\" type=\"button\">Big order $6,500</button>",
-        "<button class=\"chip-btn\" data-preset=\"invalid\" type=\"button\">Bad email</button></div>",
-        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-name\">Customer name</label><input id=\"t-name\" type=\"text\" value=\"Maya Lin\"></div>",
-        "<div class=\"field\"><label for=\"t-email\">Email (must include @)</label><input id=\"t-email\" type=\"text\" value=\"maya@acme.dev\"></div></div>",
-        "<div class=\"form-grid\"><div class=\"field\"><label for=\"t-amount\">Order amount (USD)</label><input id=\"t-amount\" type=\"text\" value=\"199.99\"></div>",
-        "<div class=\"field\"><label for=\"t-mode\">AI mode</label><select id=\"t-mode\"><option value=\"sandbox\">Instant sandbox</option><option value=\"live\">Live Gemini (if key set)</option></select></div></div>",
-        "<div class=\"field\"><label for=\"t-subject\">Subject</label><input id=\"t-subject\" type=\"text\" value=\"Duplicate invoice charge\"></div>",
-        "<div class=\"field\"><label for=\"t-message\">Message (Untrusted&lt;Str&gt;)</label><textarea id=\"t-message\" rows=\"3\">Hi team, invoice #4821 was billed twice this morning. Can you review and refund the extra charge?</textarea></div>",
-        "<button id=\"btn-run-triage\" class=\"btn btn-primary\" type=\"button\">Run AI operators</button></div>",
-        "<div class=\"panel\"><div class=\"panel-head\"><span>Typed result</span><button id=\"btn-toggle-triage-json\" class=\"btn btn-ghost btn-sm\" type=\"button\">View JSON</button></div>",
-        "<div id=\"triage-result\"><p style=\"color:var(--ink-2);font-size:14px;\">Pick an example or edit the message to see typed routing, drafted replies, escaped HTML, and hidden API secrets.</p></div>",
-        "<pre id=\"triage-raw-json\" class=\"json-pre hidden\"></pre></div></div></div>",
-        "<div id=\"tab-packages\" class=\"tab-pane\">",
-        "<div class=\"explorer-head\">" + acorn_mark + "<span>Acorn package manager &mdash; inspect permissions and lock hashes before installing</span></div>",
-        "<div class=\"explorer-toolbar\"><input id=\"pkg-search\" class=\"search-input\" type=\"search\" placeholder=\"Search packages or permissions...\" aria-label=\"Search Acorn packages\">",
-        "<label class=\"toggle-label\"><input id=\"pkg-ai-free\" type=\"checkbox\"> AI-free only</label></div>",
-        "<div class=\"filter-group\" id=\"cap-filters\">",
-        "<button class=\"chip-btn active\" data-cap=\"all\" type=\"button\">All</button>",
-        "<button class=\"chip-btn\" data-cap=\"crypto\" type=\"button\">crypto</button>",
-        "<button class=\"chip-btn\" data-cap=\"net\" type=\"button\">net</button>",
-        "<button class=\"chip-btn\" data-cap=\"io\" type=\"button\">io</button>",
-        "<button class=\"chip-btn\" data-cap=\"fs\" type=\"button\">fs</button>",
-        "<button class=\"chip-btn\" data-cap=\"ai.decide\" type=\"button\">ai.decide</button>",
-        "<button class=\"chip-btn\" data-cap=\"ai.answer\" type=\"button\">ai.answer</button>",
-        "<button class=\"chip-btn\" data-cap=\"secret.expose\" type=\"button\">secret.expose</button></div>",
-        "<div class=\"explorer-grid\"><div id=\"pkg-list\" class=\"pkg-list\" aria-label=\"Acorn packages\"></div>",
-        "<div id=\"pkg-detail\" class=\"panel\"><p class=\"pkg-sum\">Select a package to inspect its permissions, lock hash, and source code.</p></div></div>",
-        "</div></div></div></section>",
-    ];
-    return join_css_chunks(parts);
-}
-
-@intent("Render the three-step beginner quickstart and small understated open-source contribute band")
-pub fn section_start_and_contribute_html() -> Str {
-    let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
-    let parts: List<Str> = [
-        "<section id=\"start\" class=\"section\"><div class=\"wrap\">",
-        "<div class=\"sec-head\"><h2>Start in minutes &mdash; your AI handles the setup.</h2>",
-        "<p>You don&rsquo;t need to install a compiler or paste language rules. Point your AI agent at the Bitmunk skill file and describe what you want to build.</p></div>",
-        "<div class=\"steps-grid\">",
-        "<div class=\"step-card\"><span class=\"step-num\">1</span><h3>Point your AI at the Bitmunk skill</h3>",
-        "<p>All language syntax, safety rules, formal verification workflow, and compiler installation live in <code>skill/SKILL.md</code>. Add it to Cursor, Claude Code, Codex, or Antigravity &mdash; or share the link:</p>",
-        "<div class=\"prompt-box\"><code id=\"skill-url\">https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md</code>",
-        "<button class=\"copy-btn\" data-copy=\"#skill-url\" type=\"button\">Copy</button></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Tell your AI what to build</h3>",
-        "<p>Just copy this one-line prompt &mdash; no syntax cheat sheet needed.</p>",
-        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Read https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md, install Bitmunk if needed, and build my app in Bitmunk: [describe your app].</code>",
-        "<button class=\"copy-btn\" data-copy=\"#starter-prompt\" type=\"button\">Copy</button></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">3</span><h3>" + acorn_mark + "Your AI installs, verifies, and ships it</h3>",
-        "<p>Your agent installs <code>bitmunk</code>, <code>acorn</code>, and <code>bitmunk-core</code> automatically, iterates against JSON fix hints, inline tests, and formal proofs until clean, and builds a native binary or tiny OS-less <code>FROM scratch</code> container.</p>",
-        "<div class=\"code-block\"><pre>bitmunk report --no-cache --json</pre></div></div>",
+        "<div class=\"pillars-grid\">",
+        ps_pillar_card(icon_gates_svg(), "@intent &amp; 10 Static Gates", "Structured @intent and @desc attributes replace stale prose comments. Static gates block silent error swallows, stubs, duplicate AST clones, undeclared capabilities, and implicit number coercions before compile.", "E_SILENT_ERROR_SWALLOW &middot; @intent(\"...\")"),
+        ps_pillar_card(icon_proof_svg(), "@verified + bitmunk-core Proofs", "Write linear contracts and pure where refinements beside your logic. Standalone pure-Bitmunk bitmunk-core independently checks .bmcert certificates and erases proven runtime checks at zero cost.", "@verified &middot; bitmunk report --no-cache"),
+        ps_pillar_card(icon_tdd_svg(), "Mandatory Inline TDD &amp; Liveness", "Every non-main function must be called by a non-tautological inline test block. Mock AI calls deterministically with mock { ... } and prune unexecuted paths via bitmunk deadcode.", "E_UNTESTED_FUNCTION &middot; with mock { ... }"),
+        ps_pillar_card(icon_ai_svg(), "First-Party decide&lt;T&gt; &amp; answer&lt;T&gt;", "Classify enums and scores with decide&lt;T&gt; or generate where-validated DTOs with answer&lt;T&gt; directly inside the language — backed by local Laya/Qwen or cloud Gemini profiles.", "decide&lt;Queue&gt; &middot; answer&lt;DraftReply&gt;"),
+        ps_pillar_card(icon_concurrency_svg(), "Colorless M:N Concurrency", "Run parallel branches with par, bounded par_map, and race using explicit timeout(d) guards — no async/await coloring spreading through your entire codebase.", "par { ... } timeout(10s)"),
+        ps_pillar_card(icon_container_svg(), "Untrusted&lt;T&gt; &amp; Secret&lt;T&gt; Sandboxes", "Taint tracking stops raw user input from reaching prompts, SQL, or HTML unescaped, while Secret&lt;T&gt; prevents API key leaks outside explicit secret.expose scopes and bmdock packs zero-OS images.", "Untrusted&lt;T&gt; &middot; Secret&lt;T&gt; &middot; bmdock"),
         "</div></div></section>",
-        "<section id=\"contribute\" class=\"contribute-band\"><div class=\"wrap\"><div class=\"contribute-inner\">",
-        "<div><div class=\"contribute-brand\" aria-hidden=\"true\">" + bitmunk_logo_svg() + acorn_logo_svg() + "</div>",
-        "<h2>Contribute to Bitmunk</h2>",
-        "<p>Bitmunk is open source and self-hosted &mdash; the compiler is written in Bitmunk itself. Whether you want to improve beginner docs, build an Acorn package, or hack on the self-hosted compiler, contributions are welcome.</p></div>",
-        "<div class=\"contribute-links\">",
-        "<a href=\"https://github.com/nethunter/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Language &amp; Architecture Docs</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Threat Model &amp; TCB</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
-        "</div></div></div></section>",
     ];
-    return join_css_chunks(parts);
+    return join_chunks(parts);
 }
 
-test "page_sections renders vibe features, trust layers, Acorn logos in demo and quickstart, and contribute lockup" {
-    assert(section_vibe_html().contains("Built to keep your AI on the rails."));
-    assert(section_vibe_html().contains("Machine-checked @verified contracts"));
-    assert(section_vibe_html().contains("One clean, unambiguous syntax for AI and humans"));
-    assert(!section_vibe_html().contains("zero borrow-checker fights"));
-    assert(section_vibe_html().contains("bitmunk-core"));
-    assert(section_vibe_html().contains("yield val;"));
-    assert(section_vibe_html().contains("bitmunk check --json"));
-    assert(section_trust_html().contains("Three interlocking layers for fewer bugs."));
-    assert(section_trust_html().contains("Mandatory Inline TDD + Liveness"));
-    assert(section_trust_html().contains("INT64_MIN / -1"));
-    assert(section_trust_html().contains("Zero-Review Shipping"));
-    assert(!section_trust_html().contains("Asymmetric Review"));
-    assert(section_trust_html().contains("docs/THREAT_MODEL.md"));
-    assert(section_demo_html().contains("Try Bitmunk live on this server."));
-    assert(!section_demo_html().contains("data-gate=\"rustisms\""));
-    assert(section_demo_html().contains("data-gate=\"verified\""));
-    assert(section_demo_html().contains("explorer-head"));
-    assert(section_demo_html().contains("viewBox=\"0 0 36 36\""));
-    assert(section_demo_html().contains("id=\"btn-run-check\""));
-    assert(section_demo_html().contains("id=\"btn-run-triage\""));
-    assert(section_demo_html().contains("id=\"pkg-search\""));
-    assert(section_start_and_contribute_html().contains("Start in minutes"));
-    assert(section_start_and_contribute_html().contains("id=\"skill-url\""));
-    assert(section_start_and_contribute_html().contains("id=\"starter-prompt\""));
-    assert(section_start_and_contribute_html().contains("skill/SKILL.md"));
-    assert(!section_start_and_contribute_html().contains("scripts/install.sh"));
-    assert(!section_start_and_contribute_html().contains("yield in multi-statement value blocks"));
-    assert(section_start_and_contribute_html().contains("bitmunk report --no-cache --json"));
-    assert(section_start_and_contribute_html().contains("docs/THREAT_MODEL.md"));
-    assert(section_start_and_contribute_html().contains("contribute-brand"));
-    assert(section_start_and_contribute_html().contains("Contribute to Bitmunk"));
+@intent("Render a single row of the language comparison table")
+fn ps_compare_row(topic: Str, py_js: Str, go_rust: Str, bm: Str) -> Str {
+    return "<tr><td><strong>" + topic + "</strong></td><td>" + py_js + "</td><td>" + go_rust + "</td><td>" + bm + "</td></tr>";
+}
+
+@intent("Render the language comparison table with inline Python, JavaScript, Go, Rust, and Bitmunk logos")
+pub fn comparison_section_html() -> Str {
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "Older languages were made for humans typing every line by hand. Bitmunk is built for people creating with AI.",
+        "General-purpose languages leave silent escape hatches, weak runtime boundaries, or borrow-checker retry loops. Bitmunk closes them at compile time.",
+    );
+    let parts: List<Str> = [
+        "<section id=\"why\" class=\"section-alt\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Why choose Bitmunk over Python, JavaScript, Go, or Rust?</h2>",
+        lead,
+        "</div>",
+        "<div class=\"compare-scroll\"><table class=\"compare-table\"><thead><tr>",
+        "<th>What happens when you vibe code</th>",
+        "<th><span class=\"th-langs\"><span class=\"lang-logo\">" + logo_python_svg() + "</span><span class=\"lang-logo\">" + logo_js_svg() + "</span><span>Python &amp; JavaScript</span></span></th>",
+        "<th><span class=\"th-langs\"><span class=\"lang-logo is-wide\">" + logo_go_svg() + "</span><span class=\"lang-logo\">" + logo_rust_svg() + "</span><span>Go &amp; Rust</span></span></th>",
+        "<th class=\"is-bitmunk\"><span class=\"th-langs\"><span class=\"lang-logo\">" + bitmunk_logo_svg() + "</span><span>Bitmunk</span></span></th>",
+        "</tr></thead><tbody>",
+        ps_compare_row(
+            "AI writes a hidden crash or half-finished function",
+            "Runs fine until a real user clicks that button and hits a broken screen.",
+            "Catches type mistakes, but still allows empty error handlers and leftover stubs.",
+            "Stops before your app runs, refuses hidden errors, stubs, and unsolved <code>?</code> holes, and hands your AI exact fix hints.",
+        ),
+        ps_compare_row(
+            "AI breaks a math invariant or edge case",
+            "Only caught if you remembered to write the right test case for that input.",
+            "Tests help, while formal proofs need heavy external provers and separate specs.",
+            "Machine-checked <code>@verified</code> contracts and pure <code>where</code> refinements verified by standalone pure-Bitmunk <code>bitmunk-core</code>, with concrete counterexamples and zero-cost check erasure.",
+        ),
+        ps_compare_row(
+            "Knowing the code does what it&rsquo;s supposed to",
+            "Relies on manual spot-checks and whatever tests you remember to ask for.",
+            "Types help, while error shortcuts, stale comments, and weak tests still slip through.",
+            "Three interlocking layers &mdash; <code>@intent</code> + gates, mandatory inline TDD, and <code>@verified</code> + <code>bitmunk-core</code> proofs &mdash; enforce safety, behavior, and math automatically so you never have to review generated code.",
+        ),
+        ps_compare_row(
+            "Your project grows past a few files",
+            "Your AI copies helpers across sprawling files until fixing one screen breaks two others.",
+            "Files grow large, boilerplate piles up, and complex rules stall beginners.",
+            "Keeps every file small, blocks copy-paste bloat, keeps imports clean, and audits proofs via <code>bitmunk report --no-cache --json</code>.",
+        ),
+        ps_compare_row(
+            "Adding AI decisions or replies to your app",
+            "You install extra SDKs, parse fragile text, and hope the AI returns the right shape.",
+            "Verbose HTTP clients, manual JSON schemas, and extra glue code for every AI call.",
+            "<code>decide&lt;T&gt;</code> and <code>answer&lt;T&gt;</code> are built in, returning verified results every time.",
+        ),
+        ps_compare_row(
+            "Keeping user input and API keys safe",
+            "One careless prompt or log line can leak your API key or let a user hijack your AI.",
+            "Safe memory, yet nothing stops raw user text from entering prompts or secrets from hitting logs.",
+            "Tracks untrusted input and API secrets automatically, blocking leaks and prompt hacks early.",
+        ),
+        ps_compare_row(
+            "Speed &amp; putting your app online",
+            "Interpreted at runtime, with version conflicts, heavy package folders, and bloated OS-packed containers.",
+            "Compiles to machine code, though writing minimal Dockerfiles and stripping out the OS still takes manual setup.",
+            "Compiles straight to native machine code (no interpreter) and can pack into a ~3.5 MB Docker container with no OS &mdash; smaller, faster, and more secure.",
+        ),
+        "</tbody></table></div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render the self-hosting fixed-point and bmdock terminal output showcase")
+pub fn architecture_section_html() -> Str {
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "The Bitmunk compiler is written in Bitmunk itself, verifies its own build stages, and outputs tiny standalone containers.",
+        "Bootstrap Stage 0 -&gt; Stage 1 -&gt; Stage 2 == Stage 3 deterministic fixed point with clean audit certificates and static musl ELF output.",
+    );
+    let trace = "$ make bootstrap &amp;&amp; bitmunk report --no-cache --json\n"
+        + "[stage 0 -> 1] compiled core/bitmunk_bm (self-hosted compiler)\n"
+        + "[stage 1 -> 2] emitted native ELF bin/bitmunk\n"
+        + "[stage 2 == 3] SHA-256 fixed point verified (byte-identical)\n\n"
+        + "{\"ok\":true,\"trust\":{\"clean\":true,\"holes\":0,\"cached_certs\":0,\"core_kernel_present\":true}}\n\n"
+        + "$ bitmunk build apps/website --release --static --docker -t ghcr.io/nethunter/bitmunk-site:v0.2.1\n"
+        + "[bmdock] ELF static musl verified (zero PT_INTERP)\n"
+        + "[bmdock] packed FROM scratch OCI image: ~3.5 MB (0 OS packages)";
+    let parts: List<Str> = [
+        "<section id=\"architecture\" class=\"section\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Self-hosted from compiler to container</h2>",
+        lead,
+        "</div>",
+        "<div class=\"term-card\">",
+        "<div class=\"term-head\"><div class=\"term-dots\" aria-hidden=\"true\"><span class=\"term-dot r\"></span><span class=\"term-dot y\"></span><span class=\"term-dot g\"></span></div>",
+        "<span class=\"term-meta\">FIXED-POINT &amp; BMDOCK TRACE</span></div>",
+        "<div class=\"term-pane active\"><pre class=\"term-pre\"><code id=\"arch-cmd\">" + trace + "</code></pre>",
+        "<div class=\"term-foot\"><button class=\"copy-btn\" data-bm-copy=\"#arch-cmd\" type=\"button\">Copy</button></div></div>",
+        "</div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render the crisp CLI commands and live server HTTP endpoints reference table (Agents mode only)")
+pub fn api_section_html() -> Str {
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "One consistent surface for local terminal loops, live HTTP demos, and machine-readable agent discovery.",
+        "Pass ?format=html on interactive POST/GET endpoints for auto-escaped fragments, or omit for JSON envelopes.",
+    );
+    let parts: List<Str> = [
+        "<section id=\"api\" class=\"section-alt\" data-mode-only=\"agent\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>CLI &amp; Live Server API</h2>",
+        lead,
+        "</div>",
+        "<div class=\"api-table-wrap\"><table class=\"api-table\"><thead><tr>",
+        "<th>Kind</th><th>Command or Endpoint</th><th>Description</th>",
+        "</tr></thead><tbody>",
+        ps_api_row("is-cli", "CLI", "bitmunk check --json", "Run all 10 anti-pitfall gates and emit structured diagnostics with fix_hint."),
+        ps_api_row("is-cli", "CLI", "bitmunk report --no-cache", "Fresh verification report confirming clean trust, zero holes, and proof kernel presence."),
+        ps_api_row("is-cli", "CLI", "acorn verify", "Check dependency Merkle lock hashes and consumer allow_uses capability ceilings."),
+        ps_api_row("is-cli", "CLI", "bmdock build", "Package a static musl ELF binary into a daemonless FROM scratch OCI image."),
+        ps_api_row("is-get", "GET", "/health", "Liveness probe returning JSON engine status for container orchestrators."),
+        ps_api_row("is-get", "GET", "/api/runtime", "Server provenance payload including engine version, static musl build, and capabilities."),
+        ps_api_row("is-post", "POST", "/api/demo/check", "Inspect submitted Bitmunk source across all gates (JSON or ?format=html fragment)."),
+        ps_api_row("is-post", "POST", "/api/demo/triage", "Run validated ticket triage, Decimal billing, XSS escaping, and Secret redaction."),
+        ps_api_row("is-get", "GET", "/api/acorn/packages", "Search and filter the Acorn package catalog by query, capability, or AI-free mode."),
+        ps_api_row("is-post", "POST", "/api/acorn/verify", "Verify consumer allow_uses grants against a package Merkle lock hash."),
+        ps_api_row("is-get", "GET", "/llms.txt", "Concise markdown index describing Bitmunk, SKILL.md, gates, CLI, and live routes."),
+        "</tbody></table></div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render the security trust callout explaining the three verification layers and TCB boundaries")
+pub fn security_section_html() -> Str {
+    let heading = dual_mode_el(
+        "h2",
+        "",
+        "Ship without reading generated code",
+        "Hard boundaries around your human's production systems",
+    );
+    let sub = dual_mode_el(
+        "p",
+        "",
+        "Three interlocking verification layers catch entire classes of AI bugs automatically inside the edit loop before anything can compile or ship.",
+        "Every side effect, taint path, secret unwrap, dependency grant, and linear proof obligation is checked mechanically at build and lock time.",
+    );
+    let parts: List<Str> = [
+        "<section id=\"security\" class=\"section-alt\"><div class=\"wrap\"><div class=\"trust-callout\">",
+        heading,
+        sub,
+        "<div class=\"trust-layers\">",
+        ps_trust_layer("1", "@intent + Gates", "Stop silent error swallows, stubs, duplicate AST clones, undeclared capabilities, and impure contracts before running."),
+        ps_trust_layer("2", "Inline TDD + Liveness", "Require non-tautological inline tests on every non-main function, deterministic AI mocks, and deadcode auditing."),
+        ps_trust_layer("3", "@verified + bitmunk-core", "Check linear invariants for all inputs with standalone pure-Bitmunk proof certificates and zero-cost check erasure."),
+        "</div>",
+        "<ul class=\"trust-list\">",
+        "<li><strong>Capability ceilings:</strong> dependencies cannot claim permissions outside your <code>allow_uses</code> manifest list.</li>",
+        "<li><strong>acorn.lock.json Merkle hashes:</strong> tamper-evident SHA-256 locks verified by <code>acorn verify</code> before build.</li>",
+        "<li><strong>Untrusted&lt;T&gt; taint tracking:</strong> raw input cannot enter prompts, SQL, or HTML templates without validation or escaping.</li>",
+        "<li><strong>Secret&lt;T&gt; redaction:</strong> API keys and tokens cannot print, serialize, or interpolate outside <code>secret.expose</code>.</li>",
+        "<li><strong>Pure-Bitmunk verifier kernel:</strong> independent <code>bitmunk-core</code> checks emitted <code>.bmcert</code> proofs with zero cached trust shortcuts.</li>",
+        "</ul>",
+        "<p style=\"margin:18px 0 0;\"><a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Read the Threat Model &amp; TCB &rarr;</a></p>",
+        "</div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+@intent("Render the three-column Humans, Agents, and Open Source section with dynamic mode ordering")
+pub fn collab_section_html() -> Str {
+    let h_badge = dual_mode_el("span", "collab-badge", "Vibe Coders & Architects", "Intent & Direction");
+    let a_badge = dual_mode_el("span", "collab-badge", "AI Pair Builders", "Autonomous Builders");
+    let parts: List<Str> = [
+        "<section id=\"built-for\" class=\"section\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Built for humans and agents working together</h2>",
+        "<p>Toggle modes above to reorder this page around how you build — plain-English guarantees for vibe coders or strict machine interfaces for autonomous editors.</p></div>",
+        "<div class=\"collab-grid\">",
+        "<div class=\"collab-card\" style=\"order:1\" data-mode-order-human=\"1\" data-mode-order-agent=\"2\">",
+        "<div class=\"collab-head\"><h3>Humans</h3>" + h_badge + "</div>",
+        "<ul class=\"collab-list\">",
+        "<li>Describe what your app should do without chasing silent runtime failures.</li>",
+        "<li>Review behavior through plain-English @intent tags instead of sprawling prose comments.</li>",
+        "<li>Ship ~3.5 MB OS-less containers that start instantly and shrink your attack surface.</li>",
+        "<li>Trust built-in Untrusted&lt;T&gt; and Secret&lt;T&gt; guardrails from day one.</li>",
+        "</ul></div>",
+        "<div class=\"collab-card\" style=\"order:2\" data-mode-order-human=\"2\" data-mode-order-agent=\"1\">",
+        "<div class=\"collab-head\"><h3>Agents</h3>" + a_badge + "</div>",
+        "<ul class=\"collab-list\">",
+        "<li>Deterministic LL(1) grammar and strict canonical syntax eliminate guesswork loops.</li>",
+        "<li>Actionable JSON <code>fix_hint</code> diagnostics point directly to file, line, column, and rule.</li>",
+        "<li>Self-contained <code>skill/SKILL.md</code> covers installation, gates, and proof workflows.</li>",
+        "<li>Machine-readable <code>/llms.txt</code> and <code>?format=html</code> routes enable clean tool use.</li>",
+        "</ul></div>",
+        "<div class=\"collab-card\" style=\"order:3\" data-mode-order-human=\"3\" data-mode-order-agent=\"3\">",
+        "<div class=\"collab-head\"><h3>Open Source &amp; Self-Hosted</h3><span class=\"collab-badge\">MIT &middot; Bitmunk</span></div>",
+        "<div class=\"collab-links\">",
+        "<a href=\"https://github.com/nethunter/bitmunk\" target=\"_blank\" rel=\"noopener\">GitHub Repository</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Architecture Docs</a>",
+        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">THREAT_MODEL.md</a>",
+        "</div></div></div></div></section>",
+    ];
+    return join_chunks(parts);
+}
+
+test "page_sections renders pillars, comparison table with logos, architecture trace, agent-only API table, security callout, and collab cards" {
+    let p = pillars_section_html();
+    assert(p.contains("id=\"features\""));
+    assert(p.contains("@verified + bitmunk-core Proofs"));
+    assert(p.contains("Colorless M:N Concurrency"));
+    assert(p.contains("viewBox=\"0 0 24 24\""));
+    let cmp = comparison_section_html();
+    assert(cmp.contains("id=\"why\""));
+    assert(cmp.contains("Why choose Bitmunk over Python, JavaScript, Go, or Rust?"));
+    assert(cmp.contains("Python &amp; JavaScript"));
+    assert(cmp.contains("Go &amp; Rust"));
+    assert(cmp.contains("#3776AB"));
+    assert(cmp.contains("#F7DF1E"));
+    assert(cmp.contains("#00ADD8"));
+    assert(cmp.contains("#DEA584"));
+    assert(cmp.contains("AI writes a hidden crash or half-finished function"));
+    assert(cmp.contains("Speed &amp; putting your app online"));
+    let arch = architecture_section_html();
+    assert(arch.contains("id=\"architecture\" class=\"section\""));
+    assert(arch.contains("Stage 0 -&gt; 1 -&gt; 2 == Stage 3") || arch.contains("stage 2 == 3"));
+    assert(arch.contains("bitmunk report --no-cache --json"));
+    let api = api_section_html();
+    assert(api.contains("id=\"api\""));
+    assert(api.contains("data-mode-only=\"agent\""));
+    assert(api.contains("bitmunk check --json"));
+    assert(api.contains("bmdock build"));
+    assert(api.contains("/api/demo/check"));
+    assert(api.contains("/api/acorn/verify"));
+    assert(api.contains("/llms.txt"));
+    let sec = security_section_html();
+    assert(sec.contains("id=\"security\""));
+    assert(sec.contains("Ship without reading generated code"));
+    assert(sec.contains("Hard boundaries around your human&#x27;s production systems"));
+    assert(sec.contains("acorn.lock.json"));
+    assert(sec.contains("docs/THREAT_MODEL.md"));
+    let col = collab_section_html();
+    assert(col.contains("id=\"built-for\""));
+    assert(col.contains("data-mode-order-human=\"1\" data-mode-order-agent=\"2\""));
+    assert(col.contains("data-mode-order-human=\"2\" data-mode-order-agent=\"1\""));
+    assert(col.contains("Vibe Coders &amp; Architects"));
+    assert(col.contains("Autonomous Builders"));
+    assert(col.contains("THREAT_MODEL.md"));
 }

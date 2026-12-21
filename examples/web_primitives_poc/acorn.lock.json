@@ -1,7 +1,12 @@
 {
+  "bm_json": {
+    "path": "../../packages/bm_json",
+    "sha256_merkle": "a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce",
+    "allowed_uses": []
+  },
   "bm_web_kit": {
     "path": "../../packages/bm_web_kit",
-    "sha256_merkle": "6222b3cb28524273b67ae73936e7e46a8a3a1e74563e5e08f6c2c5b20efde5ff",
+    "sha256_merkle": "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78",
     "allowed_uses": ["crypto"]
   }
 }

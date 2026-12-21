@@ -2,12 +2,16 @@ module lib uses { crypto }
 import sql;
 import html;
 import security;
+import url;
+import http;
+import ui;
+import client;
 
 @intent("Return package version label for bm_web_kit")
 pub fn kit_version() -> Str {
-    return "bm_web_kit/0.1.0";
+    return "bm_web_kit/0.2.0";
 }
 
-test "kit_version returns version string" {
-    assert(kit_version().starts_with("bm_web_kit/"));
+test "kit_version returns 0.2.0 version string" {
+    assert_eq(kit_version(), "bm_web_kit/0.2.0");
 }

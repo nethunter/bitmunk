@@ -20,19 +20,7 @@ pub fn hmac_verify(signing_key: Str, payload: Str, expected_hex: Str) -> Bool {
     return hmac_sign(signing_key, payload) == expected_hex;
 }
 
-@intent("Validate non-empty JSON object payload before generic reflection decoding")
-pub fn ensure_json_object(raw: Str) -> Result<Str, Str> {
-    let trimmed = raw.trim();
-    if trimmed == "" {
-        return .Err("empty json payload");
-    }
-    if !trimmed.starts_with("{") || !trimmed.ends_with("}") {
-        return .Err("expected json object");
-    }
-    return .Ok(trimmed);
-}
-
-test "security redaction, sha256, hmac, and json guard work" {
+test "security redaction, sha256, and hmac work" {
     let s: Secret<Str> = Secret.new("super-secret-api-key");
     assert_eq(redact_secret(s), "[REDACTED]");
     assert_eq(
@@ -42,11 +30,4 @@ test "security redaction, sha256, hmac, and json guard work" {
     let sig = hmac_sign("k1", "order=100");
     assert(hmac_verify("k1", "order=100", sig));
     assert(!hmac_verify("k2", "order=100", sig));
-    match ensure_json_object(" {\"a\":1} ") {
-        .Ok(clean) => assert_eq(clean, "{\"a\":1}"),
-        .Err(e) => {
-            let _unused = e;
-            assert(false);
-        },
-    }
 }

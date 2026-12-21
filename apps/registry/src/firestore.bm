@@ -2,6 +2,9 @@ module registry.firestore uses { env, net, crypto, secret.expose }
 import types;
 import json_util;
 import seed;
+import bm_json.encode;
+import bm_json.decode;
+import bm_web_kit.url;
 
 @intent("Load Firestore REST configuration from environment variables with safe defaults")
 pub fn load_fs_config() -> FsConfig {
@@ -216,7 +219,7 @@ test "firestore config URLs encoding decoding and token override work offline" {
     match parse_firestore_doc(encoded) {
         .Some(p) => {
             assert_eq(p.name, "bm_web_kit");
-            assert_eq(p.symbol_count, 12);
+            assert_eq(p.symbol_count, 51);
             assert_eq(p.merkle_sha256, seeds[0].merkle_sha256);
         },
         .None => assert(false),

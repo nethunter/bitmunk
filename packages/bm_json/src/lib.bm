@@ -1,0 +1,14 @@
+module lib uses {}
+import encode;
+import decode;
+
+@intent("Return package version label for bm_json")
+pub fn bm_json_version() -> Str {
+    return "bm_json/0.1.0";
+}
+
+test "bm_json_version returns expected package version" {
+    assert_eq(bm_json_version(), "bm_json/0.1.0");
+    assert(json_quote("ok") == "\"ok\"");
+    assert_eq(json_get_str("{\"v\":\"0.1.0\"}", "v"), "0.1.0");
+}

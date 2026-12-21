@@ -1,246 +1,57 @@
 module registry.json_util uses {}
 import types;
+import bm_json.encode;
+import bm_json.decode;
+import bm_web_kit.url;
 
-@intent("Escape a UTF-8 string for safe embedding inside a JSON double-quoted string")
-pub fn json_escape(raw: Str) -> Str {
-    let sb = StrBuf.new();
-    var i = 0;
-    while i < raw.len() {
-        let ch = raw.slice(i, i + 1);
-        if ch == "\"" { sb.push_str("\\\""); }
-        else if ch == "\\" { sb.push_str("\\\\"); }
-        else if ch == "\n" { sb.push_str("\\n"); }
-        else if ch == "\r" { sb.push_str("\\r"); }
-        else if ch == "\t" { sb.push_str("\\t"); }
-        else { sb.push_str(ch); }
-        i = i + 1;
-    }
-    return sb.finish();
-}
-
-@intent("Format a comma-separated string list as a JSON string array")
-pub fn csv_to_json_array(csv: Str) -> Str {
-    let sb = StrBuf.new();
-    sb.push_str("[");
-    if csv.trim() != "" {
-        var pos = 0;
-        var first = true;
-        while pos <= csv.len() {
-            let tail = csv.slice(pos, csv.len());
-            let c = str_find(tail, ",");
-            let seg = (if c < 0 { tail } else { tail.slice(0, c) }).trim();
-            if seg != "" {
-                if !first { sb.push_str(","); }
-                sb.push_str("\"");
-                sb.push_str(json_escape(seg));
-                sb.push_str("\"");
-                first = false;
-            }
-            pos = if c < 0 { csv.len() + 1 } else { pos + c + 1 };
-        }
-    }
-    sb.push_str("]");
-    return sb.finish();
-}
-
-@intent("Skip whitespace starting at index pos in a JSON string")
-fn skip_ws(raw: Str, pos: Int) -> Int {
-    var i = pos;
-    while i < raw.len() {
-        let ch = raw.slice(i, i + 1);
-        if ch == " " || ch == "\n" || ch == "\r" || ch == "\t" {
-            i = i + 1;
-        } else {
-            return i;
-        }
-    }
-    return i;
-}
-
-@intent("Convert a single ASCII hexadecimal digit character to 0..15, or -1 if invalid")
-fn hex_nibble(ch: Str) -> Int {
-    if ch == "0" { return 0; }
-    if ch == "1" { return 1; }
-    if ch == "2" { return 2; }
-    if ch == "3" { return 3; }
-    if ch == "4" { return 4; }
-    if ch == "5" { return 5; }
-    if ch == "6" { return 6; }
-    if ch == "7" { return 7; }
-    if ch == "8" { return 8; }
-    if ch == "9" { return 9; }
-    if ch == "a" || ch == "A" { return 10; }
-    if ch == "b" || ch == "B" { return 11; }
-    if ch == "c" || ch == "C" { return 12; }
-    if ch == "d" || ch == "D" { return 13; }
-    if ch == "e" || ch == "E" { return 14; }
-    if ch == "f" || ch == "F" { return 15; }
-    return -1;
-}
-
-@intent("Parse a 4-digit hexadecimal string into a Unicode code unit, or -1 if invalid")
-fn parse_hex4(s: Str) -> Int {
-    if s.len() != 4 { return -1; }
-    let d0 = hex_nibble(s.slice(0, 1));
-    let d1 = hex_nibble(s.slice(1, 2));
-    let d2 = hex_nibble(s.slice(2, 3));
-    let d3 = hex_nibble(s.slice(3, 4));
-    if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 { return -1; }
-    return d0 * 4096 + d1 * 256 + d2 * 16 + d3;
-}
-
-@intent("Encode a Unicode scalar value as a UTF-8 Str")
-fn utf8_from_codepoint(cp: Int) -> Str {
-    let buf = ByteBuf.new();
-    if cp >= 0 && cp < 128 {
-        buf.push_byte(cp);
-    } else if cp >= 128 && cp < 2048 {
-        buf.push_byte(192 + (cp / 64));
-        buf.push_byte(128 + (cp % 64));
-    } else if cp >= 2048 && cp < 65536 {
-        buf.push_byte(224 + (cp / 4096));
-        buf.push_byte(128 + ((cp / 64) % 64));
-        buf.push_byte(128 + (cp % 64));
-    } else if cp >= 65536 && cp <= 1114111 {
-        buf.push_byte(240 + (cp / 262144));
-        buf.push_byte(128 + ((cp / 4096) % 64));
-        buf.push_byte(128 + ((cp / 64) % 64));
-        buf.push_byte(128 + (cp % 64));
-    }
-    return buf.finish().to_str();
-}
-
-@intent("Read and unescape a JSON string literal starting at the opening quote")
-fn read_json_quoted(raw: Str, open_idx: Int) -> Str {
-    if open_idx >= raw.len() || raw.slice(open_idx, open_idx + 1) != "\"" {
-        return "";
-    }
-    let sb = StrBuf.new();
-    var i = open_idx + 1;
-    while i < raw.len() {
-        let ch = raw.slice(i, i + 1);
-        if ch == "\\" && i + 1 < raw.len() {
-            let esc = raw.slice(i + 1, i + 2);
-            if esc == "n" { sb.push_str("\n"); i = i + 2; }
-            else if esc == "r" { sb.push_str("\r"); i = i + 2; }
-            else if esc == "t" { sb.push_str("\t"); i = i + 2; }
-            else if esc == "b" { sb.push_str(utf8_from_codepoint(8)); i = i + 2; }
-            else if esc == "f" { sb.push_str(utf8_from_codepoint(12)); i = i + 2; }
-            else if esc == "u" && i + 6 <= raw.len() {
-                let cp = parse_hex4(raw.slice(i + 2, i + 6));
-                if cp >= 0 {
-                    if cp >= 55296 && cp <= 56319 && i + 12 <= raw.len() && raw.slice(i + 6, i + 8) == "\\u" {
-                        let low = parse_hex4(raw.slice(i + 8, i + 12));
-                        if low >= 56320 && low <= 57343 {
-                            sb.push_str(utf8_from_codepoint(65536 + (cp - 55296) * 1024 + (low - 56320)));
-                            i = i + 12;
-                        } else {
-                            sb.push_str(utf8_from_codepoint(cp));
-                            i = i + 6;
-                        }
-                    } else {
-                        sb.push_str(utf8_from_codepoint(cp));
-                        i = i + 6;
-                    }
-                } else {
-                    sb.push_str(esc);
-                    i = i + 2;
-                }
-            }
-            else { sb.push_str(esc); i = i + 2; }
-        } else if ch == "\"" {
-            return sb.finish();
-        } else {
-            sb.push_str(ch);
-            i = i + 1;
-        }
-    }
-    return sb.finish();
-}
-
-@intent("Extract the string value of a JSON object property by key")
-pub fn json_get_str(raw: Str, key: Str) -> Str {
+@intent("Slice a Firestore typed field object starting at type_key within the named field")
+fn fs_field_obj(doc_json: Str, key: Str, type_key: Str) -> Str {
     let needle = "\"" + key + "\"";
-    let idx = str_find(raw, needle);
+    let idx = str_find(doc_json, needle);
     if idx < 0 { return ""; }
-    var p = skip_ws(raw, idx + needle.len());
-    if p >= raw.len() || raw.slice(p, p + 1) != ":" { return ""; }
-    p = skip_ws(raw, p + 1);
-    return read_json_quoted(raw, p);
-}
-
-@intent("Extract an integer value of a JSON object property by key")
-pub fn json_get_int(raw: Str, key: Str, fallback: Int) -> Int {
-    let needle = "\"" + key + "\"";
-    let idx = str_find(raw, needle);
-    if idx < 0 { return fallback; }
-    var p = skip_ws(raw, idx + needle.len());
-    if p >= raw.len() || raw.slice(p, p + 1) != ":" { return fallback; }
-    p = skip_ws(raw, p + 1);
-    if p < raw.len() && raw.slice(p, p + 1) == "\"" {
-        return parse_int_or(read_json_quoted(raw, p), fallback);
-    }
-    var end = p;
-    while end < raw.len() && is_digit_char(raw.slice(end, end + 1)) {
-        end = end + 1;
-    }
-    if end == p { return fallback; }
-    return parse_int_or(raw.slice(p, end), fallback);
+    let tail = doc_json.slice(idx + needle.len(), doc_json.len());
+    let tv = str_find(tail, "\"" + type_key + "\"");
+    if tv < 0 || tv > 40 { return ""; }
+    let close_br = str_find(tail, "}");
+    if close_br >= 0 && close_br < tv { return ""; }
+    return "{" + tail.slice(tv, tail.len());
 }
 
 @intent("Extract a Firestore REST stringValue for a named field inside a document JSON")
 pub fn fs_field_str(doc_json: Str, key: Str) -> Str {
-    let needle = "\"" + key + "\"";
-    let idx = str_find(doc_json, needle);
-    if idx < 0 { return ""; }
-    let tail = doc_json.slice(idx + needle.len(), doc_json.len());
-    let sv = str_find(tail, "\"stringValue\"");
-    if sv < 0 || sv > 40 { return ""; }
-    var p = skip_ws(tail, sv + 13);
-    if p >= tail.len() || tail.slice(p, p + 1) != ":" { return ""; }
-    p = skip_ws(tail, p + 1);
-    return read_json_quoted(tail, p);
+    let obj = fs_field_obj(doc_json, key, "stringValue");
+    if obj == "" { return ""; }
+    return json_get_str(obj, "stringValue");
 }
 
 @intent("Extract a Firestore REST integerValue for a named field inside a document JSON")
 pub fn fs_field_int(doc_json: Str, key: Str, fallback: Int) -> Int {
-    let needle = "\"" + key + "\"";
-    let idx = str_find(doc_json, needle);
-    if idx < 0 { return fallback; }
-    let tail = doc_json.slice(idx + needle.len(), doc_json.len());
-    let iv = str_find(tail, "\"integerValue\"");
-    if iv < 0 || iv > 40 { return fallback; }
-    var p = skip_ws(tail, iv + 14);
-    if p >= tail.len() || tail.slice(p, p + 1) != ":" { return fallback; }
-    p = skip_ws(tail, p + 1);
-    if p < tail.len() && tail.slice(p, p + 1) == "\"" {
-        return parse_int_or(read_json_quoted(tail, p), fallback);
-    }
-    return fallback;
+    let obj = fs_field_obj(doc_json, key, "integerValue");
+    if obj == "" { return fallback; }
+    return json_get_int(obj, "integerValue", fallback);
 }
 
 @intent("Serialize a RegPkg record to public API JSON format")
 pub fn pkg_to_json(pkg: RegPkg) -> Str {
-    let sb = StrBuf.new();
-    sb.push_str("{\"name\":\""); sb.push_str(json_escape(pkg.name));
-    sb.push_str("\",\"version\":\""); sb.push_str(json_escape(pkg.version));
-    sb.push_str("\",\"summary\":\""); sb.push_str(json_escape(pkg.summary));
-    sb.push_str("\",\"category\":\""); sb.push_str(json_escape(pkg.category));
-    sb.push_str("\",\"capabilities\":"); sb.push_str(csv_to_json_array(pkg.capabilities));
-    sb.push_str(",\"deps\":"); sb.push_str(csv_to_json_array(pkg.deps));
-    sb.push_str(",\"ai_profile\":\""); sb.push_str(json_escape(pkg.ai_profile));
-    sb.push_str("\",\"ai_free\":"); sb.push_str(Str.from_bool(pkg.ai_profile == "none"));
-    sb.push_str(",\"merkle_sha256\":\""); sb.push_str(json_escape(pkg.merkle_sha256));
-    sb.push_str("\",\"repository\":\""); sb.push_str(json_escape(pkg.repository));
-    sb.push_str("\",\"author\":\""); sb.push_str(json_escape(pkg.author));
-    sb.push_str("\",\"status\":\""); sb.push_str(json_escape(pkg.status));
-    sb.push_str("\",\"manifest_text\":\""); sb.push_str(json_escape(pkg.manifest_text));
-    sb.push_str("\",\"source_snippet\":\""); sb.push_str(json_escape(pkg.source_snippet));
-    sb.push_str("\",\"symbol_count\":"); sb.push_str(Str.from_int(pkg.symbol_count));
-    sb.push_str(",\"test_count\":"); sb.push_str(Str.from_int(pkg.test_count));
-    sb.push_str(",\"line_count\":"); sb.push_str(Str.from_int(pkg.line_count));
-    sb.push_str("}");
-    return sb.finish();
+    return json_object([
+        json_kv_str("name", pkg.name),
+        json_kv_str("version", pkg.version),
+        json_kv_str("summary", pkg.summary),
+        json_kv_str("category", pkg.category),
+        json_kv_raw("capabilities", csv_to_json_array(pkg.capabilities)),
+        json_kv_raw("deps", csv_to_json_array(pkg.deps)),
+        json_kv_str("ai_profile", pkg.ai_profile),
+        json_kv_bool("ai_free", pkg.ai_profile == "none"),
+        json_kv_str("merkle_sha256", pkg.merkle_sha256),
+        json_kv_str("repository", pkg.repository),
+        json_kv_str("author", pkg.author),
+        json_kv_str("status", pkg.status),
+        json_kv_str("manifest_text", pkg.manifest_text),
+        json_kv_str("source_snippet", pkg.source_snippet),
+        json_kv_int("symbol_count", pkg.symbol_count),
+        json_kv_int("test_count", pkg.test_count),
+        json_kv_int("line_count", pkg.line_count),
+    ]);
 }
 
 @intent("Serialize a list of RegPkg records to a JSON array")
@@ -257,19 +68,16 @@ pub fn pkgs_to_json_array(pkgs: List<RegPkg>) -> Str {
     return sb.finish();
 }
 
-test "json_util escapes reads extracts firestore fields and serializes packages" {
-    assert_eq(json_escape("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
-    assert_eq(csv_to_json_array("io, crypto"), "[\"io\",\"crypto\"]");
-    assert_eq(json_get_str("{\"name\":\"bmdock\",\"msg\":\"hi\\nthere\"}", "msg"), "hi\nthere");
-    assert_eq(json_get_int("{\"count\":42,\"s\":\"9\"}", "count", 0), 42);
-    assert_eq(json_get_int("{\"s\":\"9\"}", "s", 0), 9);
+test "json_util extracts firestore fields and serializes packages via bm_json" {
     let fdoc = "{\"fields\":{\"name\":{\"stringValue\":\"acorn\"},\"symbol_count\":{\"integerValue\":\"80\"}}}";
     assert_eq(fs_field_str(fdoc, "name"), "acorn");
     assert_eq(fs_field_int(fdoc, "symbol_count", 0), 80);
+    assert_eq(fs_field_str(fdoc, "symbol_count"), "");
+    assert_eq(fs_field_int(fdoc, "name", 7), 7);
     let sample = RegPkg {
         name: "demo_pkg", version: "0.1.0", summary: "Demo", category: "core",
         capabilities: "crypto", deps: "", ai_profile: "none",
-        merkle_sha256: "d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5",
+        merkle_sha256: "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78",
         repository: "https://github.com/nethunter/bitmunk", author: "nethunter",
         manifest_text: "Dep {}", source_snippet: "fn f() -> Int { return 1; }",
         symbol_count: 1, test_count: 1, line_count: 10, status: "verified",
@@ -280,4 +88,5 @@ test "json_util escapes reads extracts firestore fields and serializes packages"
     let escaped_doc = "{\"fields\":{\"manifest_text\":{\"stringValue\":\"Dep { path: \\\"store:\\u003csha256\\u003e\\\" }\"}}}";
     assert_eq(fs_field_str(escaped_doc, "manifest_text"), "Dep { path: \"store:<sha256>\" }");
     assert_eq(json_get_str("{\"s\":\"a\\u003cb\\u003ec\\u0026d \\u2014 \\uD83D\\uDE00\"}", "s"), "a<b>c&d — 😀");
+    assert_eq(csv_to_json_array("io, crypto"), "[\"io\",\"crypto\"]");
 }

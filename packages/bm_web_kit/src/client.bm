@@ -1,0 +1,156 @@
+module client uses {}
+import url;
+
+@intent("Emit the mode switching and tab activation portion of the declarative browser micro-runtime")
+fn wkc_mode_js() -> Str {
+    return join_chunks([
+        "(function(){\n",
+        "function normMode(m){return m==='agent'?'agent':'human';}\n",
+        "function setActiveCodeTab(group,key){\n",
+        "var tabs=group.querySelectorAll('.term-tab[data-bm-code-tab]');\n",
+        "for(var i=0;i<tabs.length;i++){var on=tabs[i].getAttribute('data-bm-code-tab')===key;tabs[i].classList.toggle('active',on);tabs[i].setAttribute('aria-selected',on?'true':'false');}\n",
+        "var panes=group.querySelectorAll('[data-bm-code-pane]');\n",
+        "for(var j=0;j<panes.length;j++){panes[j].classList.toggle('active',panes[j].getAttribute('data-bm-code-pane')===key);}\n",
+        "}\n",
+        "function setActiveTab(btn){\n",
+        "var key=btn.getAttribute('data-bm-tab');if(!key){return;}\n",
+        "var list=btn.closest('[role=\"tablist\"]');var scope=list||document;\n",
+        "var btns=scope.querySelectorAll('.tab-btn[data-bm-tab]');\n",
+        "for(var i=0;i<btns.length;i++){var tkey=btns[i].getAttribute('data-bm-tab');var on=tkey===key;btns[i].classList.toggle('active',on);btns[i].setAttribute('aria-selected',on?'true':'false');if(list&&tkey){var sp=document.getElementById(tkey);if(sp&&sp.classList.contains('tab-pane')){sp.classList.toggle('active',on);}}}\n",
+        "if(!list){var all=document.querySelectorAll('.tab-pane');for(var j=0;j<all.length;j++){all[j].classList.toggle('active',all[j].id===key);}}\n",
+        "}\n",
+        "function applyMode(mode,persist){\n",
+        "var next=normMode(mode);\n",
+        "document.documentElement.dataset.siteMode=next;\n",
+        "if(persist){try{window.localStorage.setItem('bm-site-mode',next);}catch(err){console.warn(err);}}\n",
+        "var switches=document.querySelectorAll('[data-bm-mode-switch]');\n",
+        "for(var i=0;i<switches.length;i++){switches[i].setAttribute('aria-checked',next==='agent'?'true':'false');switches[i].setAttribute('data-mode',next);}\n",
+        "var texts=document.querySelectorAll('[data-mode-human],[data-mode-agent]');\n",
+        "for(var j=0;j<texts.length;j++){var val=texts[j].getAttribute(next==='agent'?'data-mode-agent':'data-mode-human');if(val!==null){texts[j].textContent=val;}}\n",
+        "var hMascots=document.querySelectorAll('[data-mascot-human]');\n",
+        "for(var h=0;h<hMascots.length;h++){var ih=next==='human';hMascots[h].setAttribute('aria-hidden',ih?'false':'true');hMascots[h].classList.toggle('is-active',ih);}\n",
+        "var aMascots=document.querySelectorAll('[data-mascot-agent]');\n",
+        "for(var a=0;a<aMascots.length;a++){var ia=next==='agent';aMascots[a].setAttribute('aria-hidden',ia?'false':'true');aMascots[a].classList.toggle('is-active',ia);}\n",
+        "var orders=document.querySelectorAll('[data-mode-order-human],[data-mode-order-agent]');\n",
+        "for(var k=0;k<orders.length;k++){var ord=orders[k].getAttribute(next==='agent'?'data-mode-order-agent':'data-mode-order-human');if(ord!==null){orders[k].style.order=ord;}}\n",
+        "var groups=document.querySelectorAll('[data-bm-code-group]');\n",
+        "for(var g=0;g<groups.length;g++){var tk=groups[g].getAttribute(next==='agent'?'data-mode-tab-agent':'data-mode-tab-human');if(tk){setActiveCodeTab(groups[g],tk);}}\n",
+        "document.dispatchEvent(new CustomEvent('bm:modechange',{detail:{mode:next},bubbles:true}));\n",
+        "}\n",
+        "function bmInitMode(){\n",
+        "var qp='';try{qp=new URLSearchParams(window.location.search).get('mode')||'';}catch(err){console.warn(err);}\n",
+        "var stored='';try{stored=window.localStorage.getItem('bm-site-mode')||'';}catch(err){console.warn(err);}\n",
+        "var cur=document.documentElement.dataset.siteMode||'human';\n",
+        "var chosen=(qp==='agent'||qp==='human')?qp:((stored==='agent'||stored==='human')?stored:cur);\n",
+        "applyMode(chosen,qp==='agent'||qp==='human');\n",
+        "}\n",
+    ]);
+}
+
+@intent("Emit clipboard copy and HTML fragment fetch helpers for the declarative browser micro-runtime")
+fn wkc_io_js() -> Str {
+    return join_chunks([
+        "function flashBtn(btn,label){\n",
+        "if(!btn){return;}\n",
+        "if(!btn.dataset.bmCopyOrig){btn.dataset.bmCopyOrig=btn.textContent;}\n",
+        "btn.textContent=label;\n",
+        "if(btn._bmCopyTimer){window.clearTimeout(btn._bmCopyTimer);}\n",
+        "btn._bmCopyTimer=window.setTimeout(function(){btn.textContent=btn.dataset.bmCopyOrig;},1400);\n",
+        "}\n",
+        "function fallbackCopy(text,btn){\n",
+        "var ok=false;\n",
+        "var ta=document.createElement('textarea');\n",
+        "ta.value=text;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.opacity='0';\n",
+        "document.body.appendChild(ta);ta.select();\n",
+        "try{ok=document.execCommand('copy');}catch(err){console.warn(err);ok=false;}\n",
+        "document.body.removeChild(ta);\n",
+        "flashBtn(btn,ok?'Copied':'Copy failed');\n",
+        "}\n",
+        "function bmCopyText(text,btn){\n",
+        "if(navigator.clipboard&&navigator.clipboard.writeText){\n",
+        "navigator.clipboard.writeText(text).then(function(){flashBtn(btn,'Copied');},function(err){console.warn(err);fallbackCopy(text,btn);});\n",
+        "return;\n",
+        "}\n",
+        "fallbackCopy(text,btn);\n",
+        "}\n",
+        "function bmFetchHtml(reqUrl,init,targetEl,latencyEl){\n",
+        "var t0=(window.performance&&window.performance.now)?window.performance.now():Date.now();\n",
+        "return window.fetch(reqUrl,init||{}).then(function(res){\n",
+        "return res.text().then(function(body){\n",
+        "var t1=(window.performance&&window.performance.now)?window.performance.now():Date.now();\n",
+        "var ms=Math.round(t1-t0);\n",
+        "if(latencyEl){latencyEl.textContent=ms+'ms';}\n",
+        "if(targetEl&&body.trim()!==''){targetEl.innerHTML=body;}\n",
+        "else if(targetEl&&!res.ok){targetEl.innerHTML='<div class=\"result-banner err\" role=\"alert\">Request failed ('+res.status+').</div>';}\n",
+        "return {ok:res.ok,status:res.status,html:body,elapsedMs:ms};\n",
+        "});\n",
+        "}).catch(function(err){\n",
+        "console.warn(err);\n",
+        "if(latencyEl){latencyEl.textContent='error';}\n",
+        "if(targetEl){targetEl.innerHTML='<div class=\"result-banner err\" role=\"alert\">Network error. Please retry in a moment.</div>';}\n",
+        "return {ok:false,status:0,html:'',elapsedMs:0};\n",
+        "});\n",
+        "}\n",
+    ]);
+}
+
+@intent("Emit delegated event binding and window exports for the declarative browser micro-runtime")
+fn wkc_bind_js() -> Str {
+    return join_chunks([
+        "function readCopySource(btn){\n",
+        "var lit=btn.getAttribute('data-bm-copy-text');\n",
+        "if(lit!==null){return lit;}\n",
+        "var sel=btn.getAttribute('data-bm-copy');\n",
+        "if(!sel){return null;}\n",
+        "var node=document.querySelector(sel);\n",
+        "if(!node){return null;}\n",
+        "if(node.tagName==='INPUT'||node.tagName==='TEXTAREA'){return node.value;}\n",
+        "return node.textContent||'';\n",
+        "}\n",
+        "function bmBindKit(){\n",
+        "if(window.__bmKitBound){return;}\n",
+        "window.__bmKitBound=true;\n",
+        "document.addEventListener('click',function(ev){\n",
+        "var t=ev.target;if(!t||!t.closest){return;}\n",
+        "var sw=t.closest('[data-bm-mode-switch]');\n",
+        "if(sw){var cur=document.documentElement.dataset.siteMode==='agent'?'agent':'human';applyMode(cur==='agent'?'human':'agent',true);return;}\n",
+        "var cp=t.closest('[data-bm-copy],[data-bm-copy-text]');\n",
+        "if(cp){var txt=readCopySource(cp);if(txt===null){flashBtn(cp,'Copy failed');}else{bmCopyText(txt,cp);}return;}\n",
+        "var tb=t.closest('[data-bm-tab]');\n",
+        "if(tb){setActiveTab(tb);return;}\n",
+        "var cb=t.closest('[data-bm-code-tab]');\n",
+        "if(cb){var grp=cb.closest('[data-bm-code-group]');if(grp){setActiveCodeTab(grp,cb.getAttribute('data-bm-code-tab'));}}\n",
+        "});\n",
+        "bmInitMode();\n",
+        "}\n",
+        "window.bmSetMode=function(mode){applyMode(mode,true);};\n",
+        "window.bmCopyText=bmCopyText;\n",
+        "window.bmFetchHtml=bmFetchHtml;\n",
+        "window.bmBindKit=bmBindKit;\n",
+        "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',bmBindKit);}else{bmBindKit();}\n",
+        "})();\n",
+    ]);
+}
+
+@intent("Return the zero-dependency declarative browser micro-runtime for Bitmunk web apps")
+pub fn web_kit_client_js() -> Str {
+    return join_chunks([wkc_mode_js(), wkc_io_js(), wkc_bind_js()]);
+}
+
+test "web_kit_client_js exposes declarative runtime hooks without unsafe shorthands" {
+    let js = web_kit_client_js();
+    assert(js.contains("window.bmSetMode="));
+    assert(js.contains("window.bmCopyText=bmCopyText;"));
+    assert(js.contains("window.bmFetchHtml=bmFetchHtml;"));
+    assert(js.contains("window.bmBindKit=bmBindKit;"));
+    assert(js.contains("bm:modechange"));
+    assert(js.contains("data-bm-mode-switch"));
+    assert(js.contains("data-bm-copy"));
+    assert(js.contains("data-bm-tab"));
+    assert(js.contains("data-bm-code-tab"));
+    assert(js.contains("data-mode-order-human"));
+    assert(js.contains("data-mascot-agent"));
+    assert(js.contains("result-banner err"));
+    assert(!js.contains("??"));
+    assert(!js.contains("catch{}"));
+}

@@ -1,22 +1,16 @@
 module main uses { io, env, net, crypto, secret.expose }
-import types;
+import bm_web_kit.http;
 import firestore;
 import router;
 
 @intent("Resolve bind host from HOST environment variable defaulting to 0.0.0.0")
 fn resolve_host() -> Str {
-    return match env.get("HOST") {
-        .Some(v) => if v.trim() != "" { v.trim() } else { "0.0.0.0" },
-        .None => "0.0.0.0",
-    };
+    return resolve_host_opt(env.get("HOST"), "0.0.0.0");
 }
 
 @intent("Resolve listening port from PORT environment variable defaulting to 8080")
 fn resolve_port() -> Int {
-    return match env.get("PORT") {
-        .Some(v) => parse_port(v, 8080),
-        .None => 8080,
-    };
+    return resolve_port_opt(env.get("PORT"), 8080);
 }
 
 @intent("Seed Firestore if empty and start the native Bitmunk Acorn registry HTTP server")

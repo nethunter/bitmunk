@@ -78,6 +78,7 @@ test-verifier:
 	$(ROOT)/bin/bitmunk-core version
 
 test-packages:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_json --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_web_kit --json
 
 test-tools:

@@ -1,35 +1,11 @@
 module main uses { io, env, net, crypto, secret.expose, ai.decide, ai.answer }
-import types;
+import bm_web_kit.http;
 import router;
-
-@intent("Resolve bind host from HOST environment variable defaulting to 0.0.0.0")
-fn resolve_host() -> Str {
-    match env.get("HOST") {
-        .Some(v) => {
-            if v.trim() != "" {
-                return v.trim();
-            }
-        },
-        .None => {},
-    }
-    return "0.0.0.0";
-}
-
-@intent("Resolve listening port from PORT environment variable defaulting to 8080")
-fn resolve_port() -> Int {
-    match env.get("PORT") {
-        .Some(v) => {
-            return parse_port(v, 8080);
-        },
-        .None => {},
-    }
-    return 8080;
-}
 
 @intent("Start the native Bitmunk HTTP server for bitmunk.ai")
 pub fn main() -> Int {
-    let host = resolve_host();
-    let port = resolve_port();
+    let host = resolve_host_opt(env.get("HOST"), "0.0.0.0");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
     println("bitmunk.ai listening on http://" + host + ":" + Str.from_int(port));
     let res = http.serve(host, port, handle_http_request);
     return match res {
@@ -41,8 +17,11 @@ pub fn main() -> Int {
     };
 }
 
-test "main host and port resolvers return safe defaults" {
-    assert(resolve_host().len() > 0);
-    assert(resolve_port() > 0);
-    assert(resolve_port() <= 65535);
+test "main uses bm_web_kit host and port resolvers safely" {
+    assert_eq(resolve_host_opt(env.get("BITMUNK_UNSET_HOST_TEST"), "0.0.0.0"), "0.0.0.0");
+    assert_eq(resolve_host_opt(.Some("  127.0.0.1 "), "0.0.0.0"), "127.0.0.1");
+    let port = resolve_port_opt(env.get("BITMUNK_UNSET_PORT_TEST"), 8080);
+    assert_eq(port, 8080);
+    assert(resolve_port_opt(.Some("9091"), 8080) == 9091);
+    assert(resolve_port_opt(.Some("99999"), 8080) == 8080);
 }

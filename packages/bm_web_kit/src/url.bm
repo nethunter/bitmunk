@@ -1,0 +1,264 @@
+module url uses {}
+
+@intent("Find first byte offset of needle in haystack starting at start, or -1 if absent")
+fn wku_find_from(haystack: Str, needle: Str, start: Int) -> Int {
+    let hb = Bytes.from_str(haystack);
+    let nb = Bytes.from_str(needle);
+    let hn = hb.len();
+    let nn = nb.len();
+    var i = if start < 0 { 0 } else { start };
+    if nn == 0 {
+        return if i > hn { hn } else { i };
+    }
+    if nn > hn {
+        return -1;
+    }
+    let last = hn - nn;
+    while i <= last {
+        var j = 0;
+        var matched = true;
+        while j < nn && matched {
+            if hb.byte_at(i + j) != nb.byte_at(j) {
+                matched = false;
+            }
+            j = j + 1;
+        }
+        if matched {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+@intent("Convert an ASCII hex byte value into 0..15 or -1 if invalid")
+fn wku_hex_byte(b: Int) -> Int {
+    if b >= 48 && b <= 57 {
+        return b - 48;
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55;
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87;
+    }
+    return -1;
+}
+
+@intent("Return the query portion after '?' and before any '#' fragment")
+fn wku_query_slice(raw_path: Str) -> Str {
+    let q = str_find(raw_path, "?");
+    if q < 0 {
+        return "";
+    }
+    let after = raw_path.slice(q + 1, raw_path.len());
+    let h = str_find(after, "#");
+    if h >= 0 {
+        return after.slice(0, h);
+    }
+    return after;
+}
+
+@intent("Find the first byte offset of needle in haystack or return -1")
+pub fn str_find(haystack: Str, needle: Str) -> Int {
+    return wku_find_from(haystack, needle, 0);
+}
+
+@intent("Lowercase ASCII letters while preserving all non-ASCII UTF-8 bytes verbatim")
+pub fn to_lower(raw: Str) -> Str {
+    let bs = Bytes.from_str(raw);
+    let n = bs.len();
+    let bb = ByteBuf.new();
+    var i = 0;
+    while i < n {
+        let b = bs.byte_at(i);
+        if b >= 65 && b <= 90 {
+            bb.push_byte(b + 32);
+        } else {
+            bb.push_byte(b);
+        }
+        i = i + 1;
+    }
+    return bb.finish().to_str();
+}
+
+@intent("Convert a single hexadecimal character string into 0..15 or return -1")
+pub fn hex_val(ch: Str) -> Int {
+    if ch.len() != 1 {
+        return -1;
+    }
+    return wku_hex_byte(Bytes.from_str(ch).byte_at(0));
+}
+
+@intent("Decode form-URL plus spaces and arbitrary percent-encoded UTF-8 byte sequences")
+pub fn url_decode(raw: Str) -> Str {
+    let bs = Bytes.from_str(raw);
+    let n = bs.len();
+    let bb = ByteBuf.new();
+    var i = 0;
+    while i < n {
+        let b = bs.byte_at(i);
+        if b == 43 {
+            bb.push_byte(32);
+            i = i + 1;
+        } else if b == 37 && i + 2 < n {
+            let hi = wku_hex_byte(bs.byte_at(i + 1));
+            let lo = wku_hex_byte(bs.byte_at(i + 2));
+            if hi >= 0 && lo >= 0 {
+                bb.push_byte(hi * 16 + lo);
+                i = i + 3;
+            } else {
+                bb.push_byte(b);
+                i = i + 1;
+            }
+        } else {
+            bb.push_byte(b);
+            i = i + 1;
+        }
+    }
+    return bb.finish().to_str();
+}
+
+@intent("Strip any query string and fragment identifier from a request path")
+pub fn strip_query(raw_path: Str) -> Str {
+    let q = str_find(raw_path, "?");
+    let h = str_find(raw_path, "#");
+    if h >= 0 && (q < 0 || h < q) {
+        return raw_path.slice(0, h);
+    }
+    if q >= 0 {
+        return raw_path.slice(0, q);
+    }
+    return raw_path;
+}
+
+@intent("Extract and URL-decode the named query parameter value or return empty string")
+pub fn query_param(raw_path: Str, key: Str) -> Str {
+    if key == "" {
+        return "";
+    }
+    let qs = wku_query_slice(raw_path);
+    if qs == "" {
+        return "";
+    }
+    let qn = qs.len();
+    var pos = 0;
+    while pos <= qn {
+        let amp = wku_find_from(qs, "&", pos);
+        let seg = if amp < 0 { qs.slice(pos, qn) } else { qs.slice(pos, amp) };
+        let eq = str_find(seg, "=");
+        if eq >= 0 {
+            let k = url_decode(seg.slice(0, eq));
+            if k == key {
+                return url_decode(seg.slice(eq + 1, seg.len()));
+            }
+        }
+        if amp < 0 {
+            return "";
+        }
+        pos = amp + 1;
+    }
+    return "";
+}
+
+@intent("Interpret a named query parameter as a boolean matching 1, true, or yes case-insensitively")
+pub fn query_bool(raw_path: Str, key: Str) -> Bool {
+    let val = to_lower(query_param(raw_path, key).trim());
+    return val == "1" || val == "true" || val == "yes";
+}
+
+@intent("Parse a named query parameter as an integer or return fallback when missing or invalid")
+pub fn query_int(raw_path: Str, key: Str, fallback: Int) -> Int {
+    let val = query_param(raw_path, key).trim();
+    if val == "" {
+        return fallback;
+    }
+    return val.parse_int().unwrap_or(fallback);
+}
+
+@intent("Match a non-empty path suffix after prefix and return it URL-decoded")
+pub fn match_path_prefix(path: Str, prefix: Str) -> Option<Str> {
+    if prefix == "" || !path.starts_with(prefix) {
+        return .None;
+    }
+    let rem = path.slice(prefix.len(), path.len());
+    if rem == "" {
+        return .None;
+    }
+    return .Some(url_decode(rem));
+}
+
+@intent("Check whether a comma-separated list contains an exact trimmed token")
+pub fn csv_contains(csv: Str, target: Str) -> Bool {
+    let want = target.trim();
+    if csv.trim() == "" || want == "" {
+        return false;
+    }
+    let cn = csv.len();
+    var pos = 0;
+    while pos <= cn {
+        let comma = wku_find_from(csv, ",", pos);
+        let seg = if comma < 0 { csv.slice(pos, cn) } else { csv.slice(pos, comma) };
+        if seg.trim() == want {
+            return true;
+        }
+        if comma < 0 {
+            return false;
+        }
+        pos = comma + 1;
+    }
+    return false;
+}
+
+@intent("Join a list of string chunks into a single string")
+pub fn join_chunks(chunks: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < chunks.len() {
+        sb.push_str(chunks[i]);
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+test "url string search, decoding, and query helpers work" {
+    assert_eq(str_find("acorns.bitmunk.ai", "bitmunk"), 7);
+    assert_eq(str_find("abc", ""), 0);
+    assert_eq(str_find("abc", "abcd"), -1);
+    assert_eq(str_find("abc", "z"), -1);
+    assert_eq(to_lower("BitMunk-AI_0.2"), "bitmunk-ai_0.2");
+    assert_eq(to_lower("Café"), "café");
+    assert_eq(hex_val("0"), 0);
+    assert_eq(hex_val("a"), 10);
+    assert_eq(hex_val("F"), 15);
+    assert_eq(hex_val("g"), -1);
+    assert_eq(hex_val("ab"), -1);
+    assert_eq(url_decode("web+kit%3A1%20%C3%A9"), "web kit:1 é");
+    assert_eq(url_decode("bad%ZZ%2"), "bad%ZZ%2");
+    assert_eq(url_decode("trail%"), "trail%");
+    assert_eq(strip_query("/v1/pkgs?q=a#top"), "/v1/pkgs");
+    assert_eq(strip_query("/docs#intro"), "/docs");
+    assert_eq(strip_query("/plain"), "/plain");
+    assert_eq(query_param("/v1/pkgs?foobar=1&q=hello+world%21&cap=crypto#s", "q"), "hello world!");
+    assert_eq(query_param("/v1/pkgs?foobar=1", "foo"), "");
+    assert_eq(query_param("/v1/pkgs?%6B=v%26w", "k"), "v&w");
+    assert_eq(query_param("/v1/pkgs?flag&a=1", "flag"), "");
+    assert_eq(query_param("/v1/pkgs", "q"), "");
+    assert(query_bool("/?a=1", "a"));
+    assert(query_bool("/?a=TRUE", "a"));
+    assert(query_bool("/?a=Yes", "a"));
+    assert(!query_bool("/?a=no", "a"));
+    assert(!query_bool("/?b=1", "a"));
+    assert_eq(query_int("/?n=42", "n", 7), 42);
+    assert_eq(query_int("/?n=-5", "n", 7), -5);
+    assert_eq(query_int("/?n=oops", "n", 7), 7);
+    assert_eq(query_int("/?n=", "n", 7), 7);
+    assert_eq(match_path_prefix("/pkg/bm%20web", "/pkg/").unwrap_or(""), "bm web");
+    assert(match_path_prefix("/pkg/", "/pkg/").is_none());
+    assert(match_path_prefix("/other/x", "/pkg/").is_none());
+    assert(csv_contains("io, crypto, net", "crypto"));
+    assert(!csv_contains("io, crypto", "proc"));
+    assert(!csv_contains("io, crypto", "Crypto"));
+    assert(!csv_contains("", "io"));
+    assert_eq(join_chunks(["alpha", "-", "beta"]), "alpha-beta");
+}

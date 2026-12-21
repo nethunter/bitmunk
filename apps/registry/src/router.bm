@@ -6,6 +6,10 @@ import firestore;
 import styles;
 import ui_html;
 import ui_js;
+import bm_json.encode;
+import bm_json.decode;
+import bm_web_kit.url;
+import bm_web_kit.http;
 import bm_web_kit.security;
 
 @intent("Filter a package list by free-text query, capability, category, and ai_free flag")
@@ -226,7 +230,7 @@ test "router serves cached UI, health, filtered catalog, verify, and publish aut
     assert(pkgs.contains("bmdock"));
     assert(pkgs.contains("Cache-Control: public, max-age=15, s-maxage=60"));
     let one = handle_http_request("GET", "/v1/packages/bm_web_kit", "");
-    assert(one.contains("d29c53c1e2ef4bef7e255429d602e9d7689cb985ef04f38493b05caee38dc1b5"));
+    assert(one.contains("9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78"));
     assert(handle_http_request("GET", "/v1/packages/missing_pkg", "").contains("404 Not Found"));
     assert(handle_http_request("GET", "/v1/packages/BAD!", "").contains("400 Bad Request"));
     let ok_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"\"}");

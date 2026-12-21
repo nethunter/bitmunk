@@ -1,0 +1,163 @@
+module http uses {}
+import url;
+
+@intent("Build an HTTP/1.1 response with explicit Cache-Control, security, and CORS headers")
+pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: Str, body: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("HTTP/1.1 ");
+    sb.push_str(status_line);
+    sb.push_str("\r\nContent-Type: ");
+    sb.push_str(content_type);
+    sb.push_str("\r\nCache-Control: ");
+    sb.push_str(cache_control);
+    sb.push_str("\r\nX-Content-Type-Options: nosniff");
+    sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
+    sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.1");
+    sb.push_str("\r\nAccess-Control-Allow-Origin: *");
+    sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
+    sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept");
+    sb.push_str("\r\nConnection: close\r\n\r\n");
+    sb.push_str(body);
+    return sb.finish();
+}
+
+@intent("Build a non-cacheable HTTP/1.1 response defaulting to Cache-Control: no-store")
+pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
+    return http_response_cached(status_line, content_type, "no-store", body);
+}
+
+@intent("Build a 200 OK UTF-8 HTML response with explicit Cache-Control")
+pub fn respond_html(body: Str, cache_control: Str) -> Str {
+    return http_response_cached("200 OK", "text/html; charset=utf-8", cache_control, body);
+}
+
+@intent("Build a 200 OK cacheable UTF-8 CSS response")
+pub fn respond_css(body: Str) -> Str {
+    return http_response_cached("200 OK", "text/css; charset=utf-8", "public, max-age=300, s-maxage=3600", body);
+}
+
+@intent("Build a 200 OK cacheable UTF-8 JavaScript response")
+pub fn respond_js(body: Str) -> Str {
+    return http_response_cached("200 OK", "application/javascript; charset=utf-8", "public, max-age=300, s-maxage=3600", body);
+}
+
+@intent("Build a 200 OK UTF-8 plain text response with explicit Cache-Control")
+pub fn respond_text(body: Str, cache_control: Str) -> Str {
+    return http_response_cached("200 OK", "text/plain; charset=utf-8", cache_control, body);
+}
+
+@intent("Build a 200 OK cacheable SVG image response")
+pub fn respond_svg(svg_xml: Str) -> Str {
+    return http_response_cached("200 OK", "image/svg+xml; charset=utf-8", "public, max-age=3600, s-maxage=86400", svg_xml);
+}
+
+@intent("Build a 204 No Content HTTP/1.1 response")
+pub fn respond_no_content() -> Str {
+    return http_response("204 No Content", "text/plain; charset=utf-8", "");
+}
+
+@intent("Return true when an HTTP method is GET or HEAD")
+pub fn is_get_or_head(method: Str) -> Bool {
+    let m = to_lower(method.trim());
+    return m == "get" || m == "head";
+}
+
+@intent("Resolve a trimmed bind host from an optional environment value or return fallback")
+pub fn resolve_host_opt(env_val: Option<Str>, fallback: Str) -> Str {
+    return match env_val {
+        .Some(raw) => {
+            let trimmed = raw.trim();
+            yield if trimmed != "" { trimmed } else { fallback };
+        },
+        .None => fallback,
+    };
+}
+
+@intent("Parse a valid TCP port in 1..=65535 or return fallback")
+pub fn parse_port(raw: Str, fallback: Int) -> Int {
+    let trimmed = raw.trim();
+    match trimmed.parse_int() {
+        .Some(port) => {
+            if port >= 1 && port <= 65535 {
+                return port;
+            }
+            return fallback;
+        },
+        .None => {
+            return fallback;
+        },
+    }
+}
+
+@intent("Resolve a valid TCP port from an optional environment value or return fallback")
+pub fn resolve_port_opt(env_val: Option<Str>, fallback: Int) -> Int {
+    return match env_val {
+        .Some(raw) => parse_port(raw, fallback),
+        .None => fallback,
+    };
+}
+
+@intent("Clamp an integer port value into the valid TCP port range 1..=65535")
+@verified
+pub fn clamp_http_port(port: Int) -> Int
+    requires(in_range) port >= 0 && port <= 70000
+    ensures(lo) result >= 1
+    ensures(hi) result <= 65535
+{
+    if port < 1 {
+        return 1;
+    }
+    if port > 65535 {
+        return 65535;
+    }
+    return port;
+}
+
+@intent("Clamp a requested page limit into the valid 1..=max_cap range")
+@verified
+pub fn clamp_page_limit(requested: Int, max_cap: Int) -> Int
+    requires(bounds) requested >= 1 && requested <= 500 && max_cap >= 1 && max_cap <= 500
+    ensures(pos) result >= 1
+    ensures(bounded) result <= max_cap
+{
+    if requested > max_cap {
+        return max_cap;
+    }
+    return requested;
+}
+
+test "http response builders, resolvers, and verified clamps work" {
+    let raw = http_response("404 Not Found", "text/plain; charset=utf-8", "nope");
+    assert(raw.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert(raw.contains("Cache-Control: no-store"));
+    assert(raw.contains("X-Content-Type-Options: nosniff"));
+    assert(raw.contains("Referrer-Policy: strict-origin-when-cross-origin"));
+    assert(raw.contains("X-Powered-By: Bitmunk/0.2.1"));
+    assert(raw.contains("Access-Control-Allow-Origin: *"));
+    assert(raw.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS"));
+    assert(raw.contains("Access-Control-Allow-Headers: Content-Type, Authorization, Accept"));
+    assert(raw.contains("Connection: close\r\n\r\nnope"));
+    assert(respond_html("<p>ok</p>", "public, max-age=60").contains("text/html; charset=utf-8"));
+    assert(respond_css("a{}").contains("public, max-age=300, s-maxage=3600"));
+    assert(respond_js("var x=1;").contains("application/javascript; charset=utf-8"));
+    assert(respond_text("hi", "no-cache").contains("Cache-Control: no-cache"));
+    assert(respond_svg("<svg/>").contains("public, max-age=3600, s-maxage=86400"));
+    assert(respond_no_content().starts_with("HTTP/1.1 204 No Content\r\n"));
+    assert(is_get_or_head("GET"));
+    assert(is_get_or_head("head"));
+    assert(!is_get_or_head("POST"));
+    assert_eq(resolve_host_opt(.Some(" 0.0.0.0 "), "127.0.0.1"), "0.0.0.0");
+    assert_eq(resolve_host_opt(.Some("  "), "127.0.0.1"), "127.0.0.1");
+    assert_eq(resolve_host_opt(.None, "127.0.0.1"), "127.0.0.1");
+    assert_eq(parse_port("8080", 3000), 8080);
+    assert_eq(parse_port("0", 3000), 3000);
+    assert_eq(parse_port("70000", 3000), 3000);
+    assert_eq(parse_port("bad", 3000), 3000);
+    assert_eq(resolve_port_opt(.Some("9090"), 3000), 9090);
+    assert_eq(resolve_port_opt(.None, 3000), 3000);
+    assert_eq(clamp_http_port(0), 1);
+    assert_eq(clamp_http_port(8080), 8080);
+    assert_eq(clamp_http_port(70000), 65535);
+    assert_eq(clamp_page_limit(250, 100), 100);
+    assert_eq(clamp_page_limit(25, 100), 25);
+}
