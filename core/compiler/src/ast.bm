@@ -63,6 +63,8 @@ pub enum BmExpr {
     EDecide(BmType, BmExpr, BmExpr),
     EAnswer(BmType, BmExpr, BmExpr),
     EBlock(List<BmStmt>),
+    EHole(Str),
+    EProbe(BmExpr),
     ENone,
 }
 
@@ -112,7 +114,7 @@ pub enum BmStmt {
     SAssign(BmExpr, BmExpr),
     SReturn(Bool, BmExpr),
     SYield(BmExpr),
-    SWhile(BmExpr, List<BmStmt>),
+    SWhile(BmExpr, List<BmExpr>, List<BmStmt>),
     SFor(Str, BmExpr, List<BmStmt>),
     SBreak,
     SContinue,
@@ -167,12 +169,23 @@ pub struct BmAliasDecl {
     pub line: Int,
 }
 
+@desc("Function precondition or postcondition contract clause")
+pub struct BmContractClause {
+    pub label: Str,
+    pub expr: BmExpr,
+    pub line: Int,
+}
+
 @desc("Function declaration")
 pub struct BmFnDecl {
     pub name: Str,
     pub module_name: Str,
     pub is_pub: Bool,
     pub allow_untested: Bool,
+    pub requires_clauses: List<BmContractClause>,
+    pub ensures_clauses: List<BmContractClause>,
+    pub is_verified: Bool,
+    pub is_spec: Bool,
     pub params: List<BmParam>,
     pub ret_ty: BmType,
     pub body: List<BmStmt>,
@@ -264,11 +277,22 @@ pub fn ast_seed_alias() -> BmAliasDecl {
     return BmAliasDecl { name: "", target: .TyUnit, has_where: false, where_expr: .ENone, line: 0 };
 }
 
+@intent("Create a sentinel empty BmContractClause for typed list initialization")
+pub fn ast_seed_contract_clause() -> BmContractClause {
+    return BmContractClause { label: "", expr: .ENone, line: 0 };
+}
+
 @intent("Create a sentinel empty BmFnDecl for typed list initialization")
 pub fn ast_seed_fn() -> BmFnDecl {
     let ps: List<BmParam> = [ast_seed_param()];
     let ss: List<BmStmt> = [.SBreak];
-    return BmFnDecl { name: "", module_name: "", is_pub: false, allow_untested: false, params: ps, ret_ty: .TyUnit, body: ss, start_line: 0, end_line: 0 };
+    let reqs: List<BmContractClause> = [ast_seed_contract_clause()];
+    let enss: List<BmContractClause> = [ast_seed_contract_clause()];
+    return BmFnDecl {
+        name: "", module_name: "", is_pub: false, allow_untested: false,
+        requires_clauses: reqs, ensures_clauses: enss, is_verified: false, is_spec: false,
+        params: ps, ret_ty: .TyUnit, body: ss, start_line: 0, end_line: 0,
+    };
 }
 
 @intent("Create a sentinel empty BmTestDecl for typed list initialization")
@@ -376,6 +400,8 @@ pub fn ast_expr_size(e: BmExpr) -> Int {
         .EDecide(_, c, q) => 1 + ast_expr_size(c) + ast_expr_size(q),
         .EAnswer(_, c, p) => 1 + ast_expr_size(c) + ast_expr_size(p),
         .EBlock(ss) => ss.len(),
+        .EHole(_) => 1,
+        .EProbe(inner) => 1 + ast_expr_size(inner),
     };
 }
 

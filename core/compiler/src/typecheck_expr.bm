@@ -1,0 +1,361 @@
+module bitmunk.typecheck_expr uses {}
+
+import ast
+import manifest_scan
+import sema_types
+
+@desc("Single-pass cross-module index for type checking and exhaustiveness")
+pub struct TcIndex {
+    pub aliases: List<BmAliasDecl>,
+    pub struct_names: List<Str>,
+    pub structs: List<BmStructDecl>,
+    pub enum_names: List<Str>,
+    pub enums: List<BmEnumDecl>,
+    pub fn_names: List<Str>,
+    pub fn_mods: List<Str>,
+    pub fn_decls: List<BmFnDecl>,
+}
+
+@desc("Local binding name and inferred/declared type")
+pub struct TcBind {
+    pub name: Str,
+    pub ty: BmType,
+}
+
+@desc("Type checker walker context for a single module")
+pub struct TcCtx {
+    pub mod_name: Str,
+    pub file: Str,
+    pub line: Int,
+    pub idx: TcIndex,
+    pub binds: List<TcBind>,
+    pub ret_ty: BmType,
+    pub issues: List<SemaIssue>,
+}
+
+@desc("Result of unambiguous function lookup")
+pub struct TcFnLookup {
+    pub found: Bool,
+    pub decl: BmFnDecl,
+}
+
+@intent("Create a sentinel TcBind for 1-indexed list initialization")
+pub fn tc_seed_bind() -> TcBind {
+    return TcBind { name: "", ty: .TyNamed("__unknown__") };
+}
+
+@intent("Return the sentinel unknown BmType")
+pub fn tc_unknown() -> BmType {
+    return .TyNamed("__unknown__");
+}
+
+@intent("Return true if s starts with an ASCII uppercase letter")
+pub fn tc_is_upper(s: Str) -> Bool {
+    if s.len() == 0 { return false; }
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZ".contains(s.slice(0, 1));
+}
+
+@intent("Append a diagnostic issue to TcCtx")
+pub fn tc_err(ctx_in: TcCtx, code: Str, msg: Str) -> TcCtx {
+    var ctx = ctx_in;
+    ctx.issues.push(SemaIssue { code: code, msg: msg, file: ctx.file, line: ctx.line });
+    return ctx;
+}
+
+@intent("Build cross-module index of aliases, structs, enums, and functions")
+pub fn tc_build_index(all_mods: List<BmModule>) -> TcIndex {
+    var idx = TcIndex {
+        aliases: [ast_seed_alias()],
+        struct_names: [""], structs: [ast_seed_struct()],
+        enum_names: [""], enums: [ast_seed_enum()],
+        fn_names: [""], fn_mods: [""], fn_decls: [ast_seed_fn()],
+    };
+    var mi = 1;
+    while mi < all_mods.len() {
+        let m = all_mods[mi];
+        var ai = 1; while ai < m.aliases.len() { idx.aliases.push(m.aliases[ai]); ai = ai + 1; }
+        var si = 1; while si < m.structs.len() { idx.struct_names.push(m.structs[si].name); idx.structs.push(m.structs[si]); si = si + 1; }
+        var ei = 1; while ei < m.enums.len() { idx.enum_names.push(m.enums[ei].name); idx.enums.push(m.enums[ei]); ei = ei + 1; }
+        var fi = 1;
+        while fi < m.fns.len() {
+            idx.fn_names.push(m.fns[fi].name);
+            idx.fn_mods.push(m.name);
+            idx.fn_decls.push(m.fns[fi]);
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    return idx;
+}
+
+@intent("Return true if ty is an unresolved placeholder or generic type parameter name")
+pub fn tc_is_unknown(idx: TcIndex, ty: BmType) -> Bool {
+    return match ty {
+        .TyNamed(n) => {
+            if n == "" || n == "__unknown__" { return true; }
+            if n.len() == 1 && tc_is_upper(n) {
+                if man_str_list_has(idx.struct_names, n) || man_str_list_has(idx.enum_names, n) { return false; }
+                var ai = 1;
+                while ai < idx.aliases.len() { if idx.aliases[ai].name == n { return false; } ai = ai + 1; }
+                return true;
+            }
+            yield false;
+        },
+        _ => false,
+    };
+}
+
+@intent("Return true if ty is Unit after alias peeling")
+pub fn tc_is_unit(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) { .TyUnit => true, .TyNamed(n) => n == "Unit", _ => false };
+}
+
+@intent("Return true if ty is Bool after alias peeling")
+pub fn tc_is_bool(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) { .TyNamed(n) => n == "Bool", _ => false };
+}
+
+@intent("Return true if ty is Str after alias peeling")
+pub fn tc_is_str(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) { .TyNamed(n) => n == "Str", _ => false };
+}
+
+@intent("Return true if ty is an integer-like scalar (Int, Byte, Score, Duration)")
+pub fn tc_is_int_like(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) {
+        .TyScore(_, _) => true,
+        .TyNamed(n) => n == "Int" || n == "Byte" || n == "Duration",
+        _ => false,
+    };
+}
+
+@intent("Return true if ty is a numeric scalar (Int, Byte, Float, Dec, Decimal, Score, Duration)")
+pub fn tc_is_num(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) {
+        .TyScore(_, _) => true,
+        .TyNamed(n) => n == "Int" || n == "Byte" || n == "Float" || n == "Dec" || n == "Decimal" || n == "Duration",
+        _ => false,
+    };
+}
+
+@intent("Return 'untrusted', 'secret', or '' for wrapper types after alias peeling")
+pub fn tc_ty_wrapper_kind(idx: TcIndex, ty: BmType) -> Str {
+    return match st_peel_alias(idx.aliases, ty) {
+        .TyUntrusted(_) => "untrusted",
+        .TySecret(_) => "secret",
+        _ => "",
+    };
+}
+
+@intent("Return true if ty is a decimal scalar (Dec or Decimal)")
+fn tc_is_dec(idx: TcIndex, ty: BmType) -> Bool {
+    return match st_peel_alias(idx.aliases, ty) {
+        .TyNamed(n) => n == "Dec" || n == "Decimal",
+        _ => false,
+    };
+}
+
+@intent("Return true if two resolved types are definitely compatible")
+pub fn tc_types_compat(idx: TcIndex, exp_in: BmType, act_in: BmType) -> Bool {
+    let exp = st_peel_alias(idx.aliases, exp_in);
+    let act = st_peel_alias(idx.aliases, act_in);
+    if tc_is_unknown(idx, exp) || tc_is_unknown(idx, act) { return true; }
+    if tc_is_unit(idx, exp) && tc_is_unit(idx, act) { return true; }
+    if tc_is_int_like(idx, exp) && tc_is_int_like(idx, act) { return true; }
+    if tc_is_dec(idx, exp) && tc_is_dec(idx, act) { return true; }
+    return match exp {
+        .TyNamed(a) => match act {
+            .TyNamed(b) => a == b,
+            .TyStrBuf => a == "StrBuf",
+            .TyByteBuf => a == "ByteBuf",
+            _ => false,
+        },
+        .TyStrBuf => match act { .TyStrBuf => true, .TyNamed(b) => b == "StrBuf", _ => false },
+        .TyByteBuf => match act { .TyByteBuf => true, .TyNamed(b) => b == "ByteBuf", _ => false },
+        .TyList(a) => match act { .TyList(b) => tc_types_compat(idx, a, b), _ => false },
+        .TySet(a) => match act { .TySet(b) => tc_types_compat(idx, a, b), _ => false },
+        .TyOption(a) => match act { .TyOption(b) => tc_types_compat(idx, a, b), _ => false },
+        .TyResult(o1, e1) => match act { .TyResult(o2, e2) => tc_types_compat(idx, o1, o2) && tc_types_compat(idx, e1, e2), _ => false },
+        .TyMap(k1, v1) => match act { .TyMap(k2, v2) => tc_types_compat(idx, k1, k2) && tc_types_compat(idx, v1, v2), _ => false },
+        .TyUntrusted(a) => match act { .TyUntrusted(b) => tc_types_compat(idx, a, b), _ => false },
+        .TySecret(a) => match act { .TySecret(b) => tc_types_compat(idx, a, b), _ => false },
+        .TyDecision(a) => match act { .TyDecision(b) => tc_types_compat(idx, a, b), _ => false },
+        .TyScore(_, _) => tc_is_int_like(idx, act),
+        .TyFn(_, _) => match act { .TyFn(_, _) => true, _ => false },
+        .TyUnit => tc_is_unit(idx, act),
+    };
+}
+
+@intent("Look up a local binding type from innermost lexical scope")
+fn tc_lookup_bind(binds: List<TcBind>, name: Str) -> BmType {
+    var i = binds.len() - 1;
+    while i >= 1 {
+        if binds[i].name == name { return binds[i].ty; }
+        i = i - 1;
+    }
+    return tc_unknown();
+}
+
+@intent("Truncate lexical binding stack to saved length")
+pub fn tc_pop_binds(ctx_in: TcCtx, saved: Int) -> TcCtx {
+    var ctx = ctx_in;
+    var kept: List<TcBind> = [tc_seed_bind()];
+    var k = 1;
+    while k < saved { kept.push(ctx.binds[k]); k = k + 1; }
+    ctx.binds = kept;
+    return ctx;
+}
+
+@intent("Look up struct field type by struct name and field name")
+fn tc_struct_field_ty(idx: TcIndex, sname: Str, fname: Str) -> BmType {
+    var si = 1;
+    while si < idx.structs.len() {
+        if idx.struct_names[si] == sname {
+            let fs = idx.structs[si].fields; var fi = 1;
+            while fi < fs.len() { if fs[fi].name == fname { return fs[fi].ty; } fi = fi + 1; }
+            return tc_unknown();
+        }
+        si = si + 1;
+    }
+    return tc_unknown();
+}
+
+@intent("Look up enum declaration index in TcIndex (0 if absent)")
+pub fn tc_find_enum_idx(idx: TcIndex, ename: Str) -> Int {
+    var ei = 1;
+    while ei < idx.enums.len() { if idx.enum_names[ei] == ename { return ei; } ei = ei + 1; }
+    return 0;
+}
+
+@intent("Look up field type (0-based) for enum variant")
+pub fn tc_enum_var_field_ty(idx: TcIndex, ename: Str, vname: Str, fidx: Int) -> BmType {
+    let ei = tc_find_enum_idx(idx, ename);
+    if ei == 0 { return tc_unknown(); }
+    let vs = idx.enums[ei].variants; var vi = 1;
+    while vi < vs.len() {
+        if vs[vi].name == vname && fidx + 1 < vs[vi].fields.len() { return vs[vi].fields[fidx + 1]; }
+        vi = vi + 1;
+    }
+    return tc_unknown();
+}
+
+@intent("Look up unambiguous user function preferring the current module")
+pub fn tc_lookup_fn(idx: TcIndex, cur_mod: Str, name: Str) -> TcFnLookup {
+    var i = 1;
+    while i < idx.fn_names.len() {
+        if idx.fn_names[i] == name && idx.fn_mods[i] == cur_mod {
+            return TcFnLookup { found: true, decl: idx.fn_decls[i] };
+        }
+        i = i + 1;
+    }
+    var cnt = 0; var last = 0; i = 1;
+    while i < idx.fn_names.len() {
+        if idx.fn_names[i] == name { cnt = cnt + 1; last = i; }
+        i = i + 1;
+    }
+    if cnt == 1 { return TcFnLookup { found: true, decl: idx.fn_decls[last] }; }
+    return TcFnLookup { found: false, decl: ast_seed_fn() };
+}
+
+@intent("Infer the tail expression type of a statement list with bounded depth")
+fn tc_infer_tail_stmts(ctx: TcCtx, ss: List<BmStmt>, d: Int) -> BmType {
+    if ss.len() <= 1 || d >= 16 { return .TyUnit; }
+    return match ss[ss.len() - 1] {
+        .SYield(v) => tc_infer_expr_d(ctx, v, d + 1),
+        .SExpr(ex, semi) => match semi { true => .TyUnit, false => tc_infer_expr_d(ctx, ex, d + 1) },
+        _ => tc_unknown(),
+    };
+}
+
+@intent("Infer return type of a known stdlib or builder method call")
+fn tc_infer_method(ctx: TcCtx, recv: BmExpr, meth: Str, args: List<BmExpr>) -> BmType {
+    let ns = match recv { .EIdent(n) => n, _ => "" };
+    if ns == "Str" && (meth == "from_int" || meth == "from_bool") { return .TyNamed("Str"); }
+    if ns == "StrBuf" && meth == "new" { return .TyStrBuf; }
+    if ns == "ByteBuf" && meth == "new" { return .TyByteBuf; }
+    if ns == "Untrusted" && (meth == "new" || meth == "wrap") {
+        let inner = if args.len() >= 2 { tc_infer_expr(ctx, args[1]) } else { .TyNamed("Str") };
+        return .TyUntrusted(if tc_is_unknown(ctx.idx, inner) { .TyNamed("Str") } else { inner });
+    }
+    if ns == "Untrusted" && meth == "validate" { return .TyResult(.TyNamed("Str"), .TyNamed("Str")); }
+    if ns == "Secret" && meth == "new" {
+        let inner = if args.len() >= 2 { tc_infer_expr(ctx, args[1]) } else { .TyNamed("Str") };
+        return .TySecret(if tc_is_unknown(ctx.idx, inner) { .TyNamed("Str") } else { inner });
+    }
+    if ns == "fs" && (meth == "exists" || meth == "is_dir") { return .TyNamed("Bool"); }
+    if ns == "fs" && (meth == "read_to_str" || meth == "canonicalize") { return .TyResult(.TyNamed("Str"), .TyNamed("Str")); }
+    if ns == "fs" && meth == "read_dir" { return .TyResult(.TyList(.TyNamed("Str")), .TyNamed("Str")); }
+    if ns == "fs" && meth == "mtime_ms" { return .TyNamed("Int"); }
+    if ns == "env" && meth == "args" { return .TyList(.TyNamed("Str")); }
+    if ns == "env" && meth == "get" { return .TyOption(.TyNamed("Str")); }
+    if ns == "env" && meth == "cwd" { return .TyNamed("Str"); }
+    if ns == "crypto" && meth == "sha256_hex" { return .TyNamed("Str"); }
+    if meth == "len" { return .TyNamed("Int"); }
+    if meth == "is_empty" || meth == "is_some" || meth == "is_none" || meth == "contains" || meth == "starts_with" || meth == "ends_with" { return .TyNamed("Bool"); }
+    if meth == "trim" || meth == "slice" || meth == "to_str" || meth == "to_json" { return .TyNamed("Str"); }
+    if meth == "finish" {
+        return match st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, recv)) { .TyStrBuf => .TyNamed("Str"), _ => tc_unknown() };
+    }
+    return tc_unknown();
+}
+
+@intent("Infer the BmType of an expression with bounded depth to prevent exponential blowup")
+fn tc_infer_expr_d(ctx: TcCtx, e: BmExpr, d: Int) -> BmType {
+    if d >= 16 { return tc_unknown(); }
+    let nd = d + 1;
+    return match e {
+        .ELitInt(_) => .TyNamed("Int"), .ELitFloat(_) => .TyNamed("Float"),
+        .ELitDec(_) => .TyNamed("Dec"), .ELitDur(_) => .TyNamed("Duration"),
+        .ELitStr(_) => .TyNamed("Str"), .ELitChar(_) => .TyNamed("Char"),
+        .ELitBool(_) => .TyNamed("Bool"),
+        .ETaggedStr(tag, _) => match tag == "f" { true => .TyNamed("Str"), false => tc_unknown() },
+        .EIdent(nm) => tc_lookup_bind(ctx.binds, nm),
+        .EPath(ns, _) => match man_str_list_has(ctx.idx.enum_names, ns) { true => .TyNamed(ns), false => tc_unknown() },
+        .EStructLit(nm, _) => match man_str_list_has(ctx.idx.struct_names, nm) { true => .TyNamed(nm), false => tc_unknown() },
+        .EList(es) => match es.len() > 1 { true => .TyList(tc_infer_expr_d(ctx, es[1], nd)), false => .TyList(tc_unknown()) },
+        .EUnary(op, x) => match op { .Not => .TyNamed("Bool"), .Neg => tc_infer_expr_d(ctx, x, nd) },
+        .EBinary(op, l, r) => match op {
+            .Eq => .TyNamed("Bool"), .Neq => .TyNamed("Bool"), .Lt => .TyNamed("Bool"),
+            .LtEq => .TyNamed("Bool"), .Gt => .TyNamed("Bool"), .GtEq => .TyNamed("Bool"),
+            .And => .TyNamed("Bool"), .Or => .TyNamed("Bool"),
+            _ => {
+                let lt = tc_infer_expr_d(ctx, l, nd);
+                if !tc_is_unknown(ctx.idx, lt) {
+                    return match st_peel_alias(ctx.idx.aliases, lt) { .TyScore(_, _) => .TyNamed("Int"), _ => lt };
+                }
+                yield tc_infer_expr_d(ctx, r, nd);
+            },
+        },
+        .ECall(nm, args) => {
+            if nm == "Ok" { return .TyResult(if args.len() >= 2 { tc_infer_expr_d(ctx, args[1], nd) } else { tc_unknown() }, tc_unknown()); }
+            if nm == "Err" { return .TyResult(tc_unknown(), if args.len() >= 2 { tc_infer_expr_d(ctx, args[1], nd) } else { tc_unknown() }); }
+            if nm == "Some" { return .TyOption(if args.len() >= 2 { tc_infer_expr_d(ctx, args[1], nd) } else { tc_unknown() }); }
+            if nm == "None" { return .TyOption(tc_unknown()); }
+            if nm == "println" || nm == "eprintln" || nm == "print" || nm == "assert" || nm == "assert_eq" { return .TyUnit; }
+            let lk = tc_lookup_fn(ctx.idx, ctx.mod_name, nm);
+            if lk.found { return lk.decl.ret_ty; }
+            yield tc_unknown();
+        },
+        .ECallGen(nm, _, _) => { let lk = tc_lookup_fn(ctx.idx, ctx.mod_name, nm); if lk.found { return lk.decl.ret_ty; } yield tc_unknown(); },
+        .EMethod(recv, meth, args) => tc_infer_method(ctx, recv, meth, args),
+        .EMethodGen(recv, meth, targs, _) => {
+            let ns = match recv { .EIdent(n) => n, _ => "" };
+            if (ns == "Json" || ns == "json") && meth == "decode_validated" && targs.len() >= 2 { return .TyResult(targs[1], .TyNamed("Str")); }
+            yield tc_unknown();
+        },
+        .EField(obj, fname) => match st_peel_alias(ctx.idx.aliases, tc_infer_expr_d(ctx, obj, nd)) { .TyNamed(sn) => tc_struct_field_ty(ctx.idx, sn, fname), _ => tc_unknown() },
+        .EIndex(obj, _) => match st_peel_alias(ctx.idx.aliases, tc_infer_expr_d(ctx, obj, nd)) { .TyList(it) => it, .TyMap(_, vt) => vt, _ => tc_unknown() },
+        .ETry(x) => match st_peel_alias(ctx.idx.aliases, tc_infer_expr_d(ctx, x, nd)) { .TyResult(ok, _) => ok, .TyOption(it) => it, _ => tc_unknown() },
+        .EDecide(ty, _, _) => .TyDecision(ty), .EAnswer(ty, _, _) => .TyDecision(ty),
+        .EIf(_, th, he, _) => match he { true => tc_infer_tail_stmts(ctx, th, nd), false => tc_unknown() },
+        .EMatch(_, arms) => match arms.len() > 1 { true => tc_infer_expr_d(ctx, arms[1].body, nd), false => tc_unknown() },
+        .EBlock(ss) => tc_infer_tail_stmts(ctx, ss, nd),
+        .EProbe(x) => tc_infer_expr_d(ctx, x, nd),
+        _ => tc_unknown(),
+    };
+}
+
+@intent("Infer the BmType of an expression conservatively (unknown on ambiguity)")
+pub fn tc_infer_expr(ctx: TcCtx, e: BmExpr) -> BmType {
+    return tc_infer_expr_d(ctx, e, 0);
+}

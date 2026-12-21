@@ -1,0 +1,499 @@
+module bitmunk.vc_solve_lia uses {}
+
+import vc_cert
+
+@desc("Signed 92-bit decimal pair hi * 10^9 + lo with 0 <= lo < 10^9")
+struct VcDInt { hi: Int, lo: Int }
+
+@desc("Linear expression sum(coeffs[j] * atoms[j]) + const_term")
+struct LiaLinExpr { coeffs: List<Int>, const_term: VcDInt }
+
+@desc("Linear inequality sum(coeffs[j]*atom[j]) + const_term <= 0 with Farkas weights")
+struct LiaRow { coeffs: List<Int>, const_term: VcDInt, weights: List<Int> }
+
+@desc("Saved Fourier-Motzkin elimination frame for integer counterexample reconstruction")
+struct LiaElimStep { var_idx: Int, pos_rows: List<LiaRow>, neg_rows: List<LiaRow> }
+
+@desc("Outcome of proof-producing Fourier-Motzkin LIA solving")
+pub enum LiaRes {
+    LiaUnsat(List<VcFarkasTerm>),
+    LiaSat(Str),
+    LiaUnknown(Str),
+}
+
+fn dint_from_int(n: Int) -> VcDInt {
+    var q = n / 1000000000; var r = n % 1000000000;
+    if r < 0 { q = q - 1; r = r + 1000000000; }
+    return VcDInt { hi: q, lo: r };
+}
+fn dint_is_pos(a: VcDInt) -> Bool { return a.hi > 0 || (a.hi == 0 && a.lo > 0); }
+fn lia_safe_add(a: Int, b: Int) -> Option<Int> {
+    if b > 0 && a > 9223372036854775807 - b { return .None; }
+    if b < 0 && a < -9223372036854775807 - 1 - b { return .None; }
+    return .Some(a + b);
+}
+fn lia_safe_mul(a: Int, b: Int) -> Option<Int> {
+    if a == 0 || b == 0 { return .Some(0); }
+    let aa = if a < 0 { 0 - a } else { a }; let ab = if b < 0 { 0 - b } else { b };
+    if aa > 9000000000000000000 / ab { return .None; }
+    return .Some(a * b);
+}
+fn dint_neg(a: VcDInt) -> Option<VcDInt> {
+    if a.hi < -9000000000000000000 || a.hi > 9000000000000000000 { return .None; }
+    if a.lo == 0 { return .Some(VcDInt { hi: 0 - a.hi, lo: 0 }); }
+    return .Some(VcDInt { hi: -1 - a.hi, lo: 1000000000 - a.lo });
+}
+fn dint_add(a: VcDInt, b: VcDInt) -> Option<VcDInt> {
+    var lo = a.lo + b.lo; var carry = 0; var h = 0;
+    if lo >= 1000000000 { lo = lo - 1000000000; carry = 1; }
+    match lia_safe_add(a.hi, b.hi) { .Some(v) => { h = v; }, .None => { return .None; }, }
+    match lia_safe_add(h, carry) { .Some(v) => { h = v; }, .None => { return .None; }, }
+    if h > 9000000000000000000 || h < -9000000000000000000 { return .None; }
+    return .Some(VcDInt { hi: h, lo: lo });
+}
+fn dint_mul_int(a: VcDInt, k: Int) -> Option<VcDInt> {
+    if k == 0 { return .Some(dint_from_int(0)); } if k == 1 { return .Some(a); }
+    if k < 0 {
+        if k < -100000000 { return .None; }
+        match dint_mul_int(a, 0 - k) { .Some(p) => { return dint_neg(p); }, .None => { return .None; }, }
+    }
+    if k > 9000000000 { return .None; }
+    let lo_prod = a.lo * k; var hp = 0; var nh = 0;
+    match lia_safe_mul(a.hi, k) { .Some(v) => { hp = v; }, .None => { return .None; }, }
+    match lia_safe_add(hp, lo_prod / 1000000000) { .Some(v) => { nh = v; }, .None => { return .None; }, }
+    if nh > 9000000000000000000 || nh < -9000000000000000000 { return .None; }
+    return .Some(VcDInt { hi: nh, lo: lo_prod % 1000000000 });
+}
+fn dint_div_exact(a: VcDInt, g: Int) -> Option<VcDInt> {
+    if g <= 0 || g > 9000000000 { return .None; } if g == 1 { return .Some(a); }
+    var qh = a.hi / g; var rh = a.hi % g;
+    if rh < 0 { qh = qh - 1; rh = rh + g; }
+    let num_lo = rh * 1000000000 + a.lo;
+    if num_lo % g != 0 { return .None; }
+    return dint_add(VcDInt { hi: qh, lo: 0 }, dint_from_int(num_lo / g));
+}
+fn dint_to_int_opt(a: VcDInt) -> Option<Int> {
+    if a.hi > 9000000000 || a.hi < -9000000000 { return .None; }
+    return .Some(a.hi * 1000000000 + a.lo);
+}
+fn dint_parse(s: Str) -> Option<VcDInt> {
+    let n = s.len(); if n == 0 { return .None; }
+    var i = 0; var neg = false; let digs = "0123456789"; var acc = dint_from_int(0);
+    if s.slice(0, 1) == "-" { if n == 1 { return .None; } neg = true; i = 1; }
+    while i < n {
+        let ch = s.slice(i, i + 1); var d = 0;
+        while d < 10 && digs.slice(d, d + 1) != ch { d = d + 1; }
+        if d >= 10 { return .None; }
+        match dint_mul_int(acc, 10) { .Some(v) => { acc = v; }, .None => { return .None; }, }
+        match dint_add(acc, dint_from_int(d)) { .Some(v) => { acc = v; }, .None => { return .None; }, }
+        i = i + 1;
+    }
+    if neg { return dint_neg(acc); }
+    return .Some(acc);
+}
+
+fn lia_gcd(a: Int, b: Int) -> Int {
+    var x = if a < 0 { 0 - a } else { a }; var y = if b < 0 { 0 - b } else { b };
+    while y != 0 { let t = x % y; x = y; y = t; }
+    return x;
+}
+fn lia_zeros(n: Int) -> List<Int> {
+    var out: List<Int> = [0]; var i = 0; while i < n { out.push(0); i = i + 1; } return out;
+}
+fn lia_unit(n: Int, idx: Int, val: Int) -> List<Int> {
+    var out: List<Int> = [0]; var i = 1; while i <= n { out.push(if i == idx { val } else { 0 }); i = i + 1; } return out;
+}
+fn lia_set_at(xs: List<Int>, idx: Int, val: Int) -> List<Int> {
+    var out: List<Int> = [0]; var i = 1; while i < xs.len() { out.push(if i == idx { val } else { xs[i] }); i = i + 1; } return out;
+}
+fn coeffs_all_zero(cs: List<Int>) -> Bool {
+    var i = 1; while i < cs.len() { if cs[i] != 0 { return false; } i = i + 1; } return true;
+}
+struct LiaAtoms { wires: List<Str>, exprs: List<VcExpr> }
+fn atom_intern(st: LiaAtoms, e: VcExpr) -> LiaAtoms {
+    let w = vc_expr_to_wire(e); var i = 1;
+    while i < st.wires.len() { if st.wires[i] == w { return st; } i = i + 1; }
+    var ws = st.wires; var es = st.exprs; ws.push(w); es.push(e);
+    return LiaAtoms { wires: ws, exprs: es };
+}
+fn is_const_dint_expr(e: VcExpr) -> Bool {
+    match e {
+        .VInt(_) => { return true; },
+        .VNeg(x) => { return is_const_dint_expr(x); },
+        .VAdd(a, b) => { return is_const_dint_expr(a) && is_const_dint_expr(b); },
+        .VSub(a, b) => { return is_const_dint_expr(a) && is_const_dint_expr(b); },
+        .VMul(a, b) => { return is_const_dint_expr(a) && is_const_dint_expr(b); },
+        _ => { return false; },
+    }
+}
+fn collect_expr_atoms(e: VcExpr, st: LiaAtoms) -> LiaAtoms {
+    match e {
+        .VInt(_) => { return st; },
+        .VNeg(x) => { return collect_expr_atoms(x, st); },
+        .VAdd(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VSub(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VMul(a, b) => {
+            if is_const_dint_expr(a) { return collect_expr_atoms(b, st); }
+            if is_const_dint_expr(b) { return collect_expr_atoms(a, st); }
+            return atom_intern(st, e);
+        },
+        _ => { return atom_intern(st, e); },
+    }
+}
+fn collect_pred_atoms(p: VcPred, st: LiaAtoms) -> LiaAtoms {
+    match p {
+        .VLe(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VLt(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VGe(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VGt(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VEq(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VNe(a, b) => { return collect_expr_atoms(b, collect_expr_atoms(a, st)); },
+        .VNot(x) => { return collect_pred_atoms(x, st); },
+        _ => { return st; },
+    }
+}
+
+fn scale_dense_opt(oe: Option<LiaLinExpr>, k: Int) -> Option<LiaLinExpr> {
+    match oe {
+        .None => { return .None; },
+        .Some(le) => {
+            var out: List<Int> = [0]; var i = 1;
+            while i < le.coeffs.len() {
+                match lia_safe_mul(le.coeffs[i], k) { .Some(v) => { out.push(v); }, .None => { return .None; }, }
+                i = i + 1;
+            }
+            match dint_mul_int(le.const_term, k) {
+                .Some(nc) => { return .Some(LiaLinExpr { coeffs: out, const_term: nc }); },
+                .None => { return .None; },
+            }
+        },
+    }
+}
+
+fn combine_dense(oa: Option<LiaLinExpr>, ob: Option<LiaLinExpr>, sign: Int) -> Option<LiaLinExpr> {
+    var a = LiaLinExpr { coeffs: [0], const_term: dint_from_int(0) };
+    var b = LiaLinExpr { coeffs: [0], const_term: dint_from_int(0) };
+    match oa { .Some(v) => { a = v; }, .None => { return .None; }, }
+    match scale_dense_opt(ob, sign) { .Some(v) => { b = v; }, .None => { return .None; }, }
+    var out: List<Int> = [0]; var i = 1;
+    while i < a.coeffs.len() {
+        match lia_safe_add(a.coeffs[i], b.coeffs[i]) { .Some(v) => { out.push(v); }, .None => { return .None; }, }
+        i = i + 1;
+    }
+    match dint_add(a.const_term, b.const_term) {
+        .Some(nc) => { return .Some(LiaLinExpr { coeffs: out, const_term: nc }); },
+        .None => { return .None; },
+    }
+}
+
+fn dense_const_int(oe: Option<LiaLinExpr>) -> Option<Int> {
+    match oe {
+        .Some(le) => { if coeffs_all_zero(le.coeffs) { return dint_to_int_opt(le.const_term); } return .None; },
+        .None => { return .None; },
+    }
+}
+
+fn expr_to_dense(e: VcExpr, atoms: List<Str>) -> Option<LiaLinExpr> {
+    match e {
+        .VInt(s) => {
+            match dint_parse(s) {
+                .Some(v) => { return .Some(LiaLinExpr { coeffs: lia_zeros(atoms.len() - 1), const_term: v }); },
+                .None => { return .None; },
+            }
+        },
+        .VNeg(x) => { return scale_dense_opt(expr_to_dense(x, atoms), -1); },
+        .VAdd(a, b) => { return combine_dense(expr_to_dense(a, atoms), expr_to_dense(b, atoms), 1); },
+        .VSub(a, b) => { return combine_dense(expr_to_dense(a, atoms), expr_to_dense(b, atoms), -1); },
+        .VMul(a, b) => {
+            let da = expr_to_dense(a, atoms); let db = expr_to_dense(b, atoms);
+            match dense_const_int(da) { .Some(k) => { return scale_dense_opt(db, k); }, .None => {}, }
+            match dense_const_int(db) { .Some(k) => { return scale_dense_opt(da, k); }, .None => { return .None; }, }
+        },
+        _ => {
+            let w = vc_expr_to_wire(e); var i = 1;
+            while i < atoms.len() {
+                if atoms[i] == w { return .Some(LiaLinExpr { coeffs: lia_unit(atoms.len() - 1, i, 1), const_term: dint_from_int(0) }); }
+                i = i + 1;
+            }
+            return .None;
+        },
+    }
+}
+
+fn cmp_dense(lhs: VcExpr, rhs: VcExpr, delta: Int, atoms: List<Str>) -> Option<LiaLinExpr> {
+    match combine_dense(expr_to_dense(lhs, atoms), expr_to_dense(rhs, atoms), -1) {
+        .None => { return .None; },
+        .Some(d) => {
+            if delta == 0 { return .Some(d); }
+            match dint_add(d.const_term, dint_from_int(delta)) {
+                .Some(nc) => { return .Some(LiaLinExpr { coeffs: d.coeffs, const_term: nc }); },
+                .None => { return .None; },
+            }
+        },
+    }
+}
+
+fn pred_to_dense(p: VcPred, atoms: List<Str>) -> Option<LiaLinExpr> {
+    let n = atoms.len() - 1;
+    match p {
+        .VTrue => { return .Some(LiaLinExpr { coeffs: lia_zeros(n), const_term: dint_from_int(0) }); },
+        .VFalse => { return .Some(LiaLinExpr { coeffs: lia_zeros(n), const_term: dint_from_int(1) }); },
+        .VLe(a, b) => { return cmp_dense(a, b, 0, atoms); },
+        .VLt(a, b) => { return cmp_dense(a, b, 1, atoms); },
+        .VGe(a, b) => { return cmp_dense(b, a, 0, atoms); },
+        .VGt(a, b) => { return cmp_dense(b, a, 1, atoms); },
+        .VNot(inner) => {
+            match inner {
+                .VTrue => { return .Some(LiaLinExpr { coeffs: lia_zeros(n), const_term: dint_from_int(1) }); },
+                .VFalse => { return .Some(LiaLinExpr { coeffs: lia_zeros(n), const_term: dint_from_int(0) }); },
+                .VLe(a, b) => { return cmp_dense(b, a, 1, atoms); },
+                .VLt(a, b) => { return cmp_dense(b, a, 0, atoms); },
+                .VGe(a, b) => { return cmp_dense(a, b, 1, atoms); },
+                .VGt(a, b) => { return cmp_dense(a, b, 0, atoms); },
+                .VNot(x) => { return pred_to_dense(x, atoms); },
+                _ => { return .None; },
+            }
+        },
+        _ => { return .None; },
+    }
+}
+
+fn row_to_farkas(r: LiaRow, srcs: List<VcFarkasSrc>) -> List<VcFarkasTerm> {
+    var out: List<VcFarkasTerm> = [vc_seed_farkas_term()]; var i = 1;
+    while i < r.weights.len() && i < srcs.len() {
+        if r.weights[i] > 0 { out.push(VcFarkasTerm { weight: r.weights[i], src: srcs[i] }); }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn safe_lin_comb(x: Int, m1: Int, y: Int, m2: Int) -> Option<Int> {
+    var a = 0; var b = 0; var s = 0;
+    match lia_safe_mul(x, m1) { .Some(v) => { a = v; }, .None => { return .None; }, }
+    match lia_safe_mul(y, m2) { .Some(v) => { b = v; }, .None => { return .None; }, }
+    match lia_safe_add(a, b) { .Some(v) => { s = v; }, .None => { return .None; }, }
+    if s > 100000000 || s < -100000000 { return .None; }
+    return .Some(s);
+}
+
+fn combine_rows(r1: LiaRow, m1: Int, r2: LiaRow, m2: Int) -> Option<LiaRow> {
+    var cs: List<Int> = [0]; var i = 1;
+    while i < r1.coeffs.len() {
+        match safe_lin_comb(r1.coeffs[i], m1, r2.coeffs[i], m2) { .Some(v) => { cs.push(v); }, .None => { return .None; }, }
+        i = i + 1;
+    }
+    var ws: List<Int> = [0]; var g = 0; i = 1;
+    while i < r1.weights.len() {
+        match safe_lin_comb(r1.weights[i], m1, r2.weights[i], m2) {
+            .Some(v) => { ws.push(v); if v > 0 { g = lia_gcd(g, v); } },
+            .None => { return .None; },
+        }
+        i = i + 1;
+    }
+    var c1 = dint_from_int(0); var c2 = dint_from_int(0); var nc = dint_from_int(0);
+    match dint_mul_int(r1.const_term, m1) { .Some(v) => { c1 = v; }, .None => { return .None; }, }
+    match dint_mul_int(r2.const_term, m2) { .Some(v) => { c2 = v; }, .None => { return .None; }, }
+    match dint_add(c1, c2) { .Some(v) => { nc = v; }, .None => { return .None; }, }
+    if g > 1 {
+        match dint_div_exact(nc, g) {
+            .Some(dc) => {
+                nc = dc;
+                var cs2: List<Int> = [0]; var ws2: List<Int> = [0];
+                i = 1; while i < cs.len() { cs2.push(cs[i] / g); i = i + 1; }
+                i = 1; while i < ws.len() { ws2.push(ws[i] / g); i = i + 1; }
+                cs = cs2; ws = ws2;
+            },
+            .None => {},
+        }
+    }
+    return .Some(LiaRow { coeffs: cs, const_term: nc, weights: ws });
+}
+
+fn pick_elim_var(rows: List<LiaRow>, natoms: Int) -> Int {
+    var best_v = 0; var best_cost = 1000000; var v = 1;
+    while v <= natoms {
+        var pos = 0; var neg = 0; var i = 1;
+        while i < rows.len() {
+            let c = rows[i].coeffs[v];
+            if c > 0 { pos = pos + 1; } else if c < 0 { neg = neg + 1; }
+            i = i + 1;
+        }
+        if pos + neg > 0 && pos * neg < best_cost { best_cost = pos * neg; best_v = v; }
+        v = v + 1;
+    }
+    return best_v;
+}
+
+fn eval_row_rest(r: LiaRow, model: List<Int>, skip_v: Int) -> Option<VcDInt> {
+    var acc = r.const_term; var j = 1;
+    while j < r.coeffs.len() {
+        if j != skip_v && r.coeffs[j] != 0 {
+            var p = 0;
+            match lia_safe_mul(r.coeffs[j], model[j]) { .Some(v) => { p = v; }, .None => { return .None; }, }
+            match dint_add(acc, dint_from_int(p)) { .Some(v) => { acc = v; }, .None => { return .None; }, }
+        }
+        j = j + 1;
+    }
+    return .Some(acc);
+}
+
+fn bound_from_row(r: LiaRow, model: List<Int>, v: Int, is_lb: Bool) -> Option<Int> {
+    var rest = dint_from_int(0);
+    match eval_row_rest(r, model, v) { .Some(x) => { rest = x; }, .None => { return .None; }, }
+    match dint_to_int_opt(rest) {
+        .None => { return .None; },
+        .Some(rv) => {
+            if is_lb { let b = 0 - r.coeffs[v]; if rv % b > 0 { return .Some(rv / b + 1); } return .Some(rv / b); }
+            let a = r.coeffs[v]; let num = 0 - rv; if num % a < 0 { return .Some(num / a - 1); } return .Some(num / a);
+        },
+    }
+}
+fn build_model(trace: List<LiaElimStep>, atoms: List<Str>, orig_rows: List<LiaRow>) -> Option<Str> {
+    var model = lia_zeros(atoms.len() - 1); var ti = trace.len() - 1;
+    while ti >= 1 {
+        let st = trace[ti]; let v = st.var_idx;
+        var has_lb = false; var lb = 0; var has_ub = false; var ub = 0; var i = 1;
+        while i < st.neg_rows.len() {
+            match bound_from_row(st.neg_rows[i], model, v, true) {
+                .Some(c) => { if !has_lb || c > lb { has_lb = true; lb = c; } }, .None => { return .None; },
+            }
+            i = i + 1;
+        }
+        i = 1;
+        while i < st.pos_rows.len() {
+            match bound_from_row(st.pos_rows[i], model, v, false) {
+                .Some(c) => { if !has_ub || c < ub { has_ub = true; ub = c; } }, .None => { return .None; },
+            }
+            i = i + 1;
+        }
+        if has_lb && has_ub && lb > ub { return .None; }
+        var chosen = 0; if has_lb && chosen < lb { chosen = lb; } if has_ub && chosen > ub { chosen = ub; }
+        model = lia_set_at(model, v, chosen); ti = ti - 1;
+    }
+    var ri = 1;
+    while ri < orig_rows.len() {
+        match eval_row_rest(orig_rows[ri], model, 0) {
+            .Some(val) => { if dint_is_pos(val) { return .None; } }, .None => { return .None; },
+        }
+        ri = ri + 1;
+    }
+    let sb = StrBuf.new(); var ai = 1;
+    while ai < atoms.len() {
+        if ai > 1 { sb.push_str(", "); }
+        sb.push_str(atoms[ai]); sb.push_str(" = "); sb.push_str(Str.from_int(model[ai]));
+        ai = ai + 1;
+    }
+    return .Some(sb.finish());
+}
+struct LiaInit { rows: List<LiaRow>, srcs: List<VcFarkasSrc>, ok: Bool }
+fn push_raw(st: LiaInit, le: LiaLinExpr, src: VcFarkasSrc) -> LiaInit {
+    var rs = st.rows; var ss = st.srcs; ss.push(src);
+    rs.push(LiaRow { coeffs: le.coeffs, const_term: le.const_term, weights: [0] });
+    return LiaInit { rows: rs, srcs: ss, ok: true };
+}
+fn add_neg_ne(a: VcExpr, b: VcExpr, atoms: List<Str>, st: LiaInit) -> LiaInit {
+    var r1 = LiaLinExpr { coeffs: [0], const_term: dint_from_int(0) }; var r2 = r1;
+    match cmp_dense(a, b, 0, atoms) { .Some(v) => { r1 = v; }, .None => { return LiaInit { rows: st.rows, srcs: st.srcs, ok: false }; }, }
+    match cmp_dense(b, a, 0, atoms) { .Some(v) => { r2 = v; }, .None => { return LiaInit { rows: st.rows, srcs: st.srcs, ok: false }; }, }
+    return push_raw(push_raw(st, r1, .FsNegGoalLe), r2, .FsNegGoalGe);
+}
+fn add_neg_goal(goal: VcPred, atoms: List<Str>, st: LiaInit) -> LiaInit {
+    match goal {
+        .VNe(a, b) => { return add_neg_ne(a, b, atoms, st); },
+        .VNot(inner) => {
+            match inner {
+                .VEq(a, b) => { return add_neg_ne(a, b, atoms, st); },
+                _ => { match pred_to_dense(inner, atoms) { .Some(r) => { return push_raw(st, r, .FsNegGoal); }, .None => { return LiaInit { rows: st.rows, srcs: st.srcs, ok: false }; }, } },
+            }
+        },
+        _ => { match pred_to_dense(.VNot(goal), atoms) { .Some(r) => { return push_raw(st, r, .FsNegGoal); }, .None => { return LiaInit { rows: st.rows, srcs: st.srcs, ok: false }; }, } },
+    }
+}
+@intent("Run proof-producing Fourier-Motzkin elimination over known and negated goal")
+pub fn vc_lia_solve(known: List<VcPred>, goal: VcPred, step_limit: Int) -> LiaRes {
+    var ast = LiaAtoms { wires: [""], exprs: [vc_seed_expr()] }; var ki = 1;
+    while ki < known.len() { ast = collect_pred_atoms(known[ki], ast); ki = ki + 1; }
+    ast = collect_pred_atoms(goal, ast);
+    let atoms = ast.wires; let atom_exprs = ast.exprs;
+    if atoms.len() - 1 > 64 { return .LiaUnknown("too many linear atoms"); }
+    var init = LiaInit { rows: [LiaRow { coeffs: lia_zeros(atoms.len() - 1), const_term: dint_from_int(0), weights: [0] }], srcs: [.FsNegGoal], ok: true };
+    var has_skipped = false; ki = 1;
+    while ki < known.len() {
+        match known[ki] {
+            .VEq(a, b) => {
+                match cmp_dense(a, b, 0, atoms) { .Some(r) => { init = push_raw(init, r, .FsEqLe(ki - 1)); }, .None => { has_skipped = true; }, }
+                match cmp_dense(b, a, 0, atoms) { .Some(r) => { init = push_raw(init, r, .FsEqGe(ki - 1)); }, .None => { has_skipped = true; }, }
+            },
+            _ => { match pred_to_dense(known[ki], atoms) { .Some(r) => { init = push_raw(init, r, .FsKnown(ki - 1)); }, .None => { has_skipped = true; }, } },
+        }
+        ki = ki + 1;
+    }
+    init = add_neg_goal(goal, atoms, init);
+    if !init.ok { return .LiaUnknown("goal predicate is not directly linear"); }
+    var ai = 1;
+    while ai < atom_exprs.len() {
+        match atom_exprs[ai] {
+            .VLen(inner) => { init = push_raw(init, LiaLinExpr { coeffs: lia_unit(atoms.len() - 1, ai, -1), const_term: dint_from_int(0) }, .FsLenNonNeg(inner)); },
+            _ => {},
+        }
+        ai = ai + 1;
+    }
+    if init.srcs.len() - 1 > 128 { return .LiaUnknown("too many linear constraints"); }
+    var orig_rows: List<LiaRow> = [init.rows[0]]; var i = 1;
+    while i < init.rows.len() {
+        orig_rows.push(LiaRow { coeffs: init.rows[i].coeffs, const_term: init.rows[i].const_term, weights: lia_unit(init.srcs.len() - 1, i, 1) }); i = i + 1;
+    }
+    return lia_fm_loop(orig_rows, init.srcs, atoms, step_limit, has_skipped);
+}
+fn lia_fm_loop(orig_rows: List<LiaRow>, srcs: List<VcFarkasSrc>, atoms: List<Str>, step_limit: Int, has_skipped: Bool) -> LiaRes {
+    var rows = orig_rows; var i = 1;
+    while i < rows.len() {
+        if coeffs_all_zero(rows[i].coeffs) && dint_is_pos(rows[i].const_term) { return .LiaUnsat(row_to_farkas(rows[i], srcs)); }
+        i = i + 1;
+    }
+    var trace: List<LiaElimStep> = [LiaElimStep { var_idx: 0, pos_rows: [orig_rows[0]], neg_rows: [orig_rows[0]] }];
+    var steps = 0; let natoms = atoms.len() - 1;
+    while true {
+        let v = pick_elim_var(rows, natoms);
+        if v == 0 {
+            if has_skipped { return .LiaUnknown("non-linear or non-convex hypotheses skipped"); }
+            match build_model(trace, atoms, orig_rows) { .Some(m) => { return .LiaSat(m); }, .None => { return .LiaUnknown("no verified integer counterexample found"); }, }
+        }
+        var next_rows: List<LiaRow> = [orig_rows[0]]; var pos_rows: List<LiaRow> = [orig_rows[0]]; var neg_rows: List<LiaRow> = [orig_rows[0]];
+        i = 1;
+        while i < rows.len() {
+            let r = rows[i];
+            if r.coeffs[v] > 0 { pos_rows.push(r); } else if r.coeffs[v] < 0 { neg_rows.push(r); } else { next_rows.push(r); }
+            i = i + 1;
+        }
+        trace.push(LiaElimStep { var_idx: v, pos_rows: pos_rows, neg_rows: neg_rows });
+        var pi = 1;
+        while pi < pos_rows.len() {
+            var ni = 1;
+            while ni < neg_rows.len() {
+                steps = steps + 1;
+                if steps > step_limit { return .LiaUnknown("LIA solver step budget exceeded"); }
+                let rp = pos_rows[pi]; let rn = neg_rows[ni];
+                let a = rp.coeffs[v]; let b = 0 - rn.coeffs[v]; let g = lia_gcd(a, b);
+                match combine_rows(rp, b / g, rn, a / g) {
+                    .None => { return .LiaUnknown("LIA overflow guard triggered"); },
+                    .Some(nr) => {
+                        if coeffs_all_zero(nr.coeffs) { if dint_is_pos(nr.const_term) { return .LiaUnsat(row_to_farkas(nr, srcs)); } }
+                        else { if next_rows.len() - 1 >= 96 { return .LiaUnknown("LIA active row limit exceeded"); } next_rows.push(nr); }
+                    },
+                }
+                ni = ni + 1;
+            }
+            pi = pi + 1;
+        }
+        rows = next_rows;
+    }
+    return .LiaUnknown("unreachable");
+}
+test "vc_solve_lia proves transitivity len_nonneg ne and finds counterexamples" {
+    let x: VcExpr = .VVar("x"); let y: VcExpr = .VVar("y"); let z: VcExpr = .VVar("z");
+    match vc_lia_solve([vc_seed_pred(), .VLe(x, y), .VLe(y, z)], .VLe(x, z), 500) { .LiaUnsat(ts) => assert(ts.len() >= 4), _ => assert(false), }
+    match vc_lia_solve([vc_seed_pred(), .VLe(x, vc_int(-1))], .VNe(.VLen(.VVar("s")), x), 500) { .LiaUnsat(ts) => assert(ts.len() >= 3), _ => assert(false), }
+    match vc_lia_solve([vc_seed_pred(), .VLe(x, vc_int(5))], .VLe(x, vc_int(3)), 500) { .LiaSat(m) => assert(m.contains("x =")), _ => assert(false), }
+    match vc_lia_solve([vc_seed_pred(), .VLe(x, vc_int(10)), .VLe(y, vc_int(20))], .VLe(.VAdd(x, y), .VInt("9223372036854775807")), 500) { .LiaUnsat(_) => {}, _ => assert(false), }
+}

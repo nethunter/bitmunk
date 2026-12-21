@@ -1,0 +1,308 @@
+module bitmunk.emit_c_contracts uses {}
+
+import ast
+import emit_c_types
+import emit_c_ctx
+import emit_c_hoist
+import emit_c_json_val
+
+@intent("Format canonical verification check ID for a function precondition clause")
+pub fn ec_check_id_req(mod_name: Str, fn_name: Str, label: Str) -> Str {
+    return mod_name + "::" + fn_name + "#req:" + label;
+}
+
+@intent("Format canonical verification check ID for a function postcondition clause")
+pub fn ec_check_id_ens(mod_name: Str, fn_name: Str, label: Str) -> Str {
+    return mod_name + "::" + fn_name + "#ens:" + label;
+}
+
+@intent("Format canonical verification check ID for a loop invariant clause")
+pub fn ec_check_id_inv(mod_name: Str, fn_name: Str, line: Int, idx: Int) -> Str {
+    return mod_name + "::" + fn_name + "#inv:" + Str.from_int(line) + ":" + Str.from_int(idx);
+}
+
+@intent("Format canonical verification check ID for a where/Score refinement check")
+pub fn ec_check_id_where(mod_name: Str, fn_name: Str, ty_name: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#where:" + ty_name + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical verification check ID for checked integer arithmetic")
+pub fn ec_check_id_arith(mod_name: Str, fn_name: Str, op: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#arith:" + op + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical verification check ID for integer division or modulo guard")
+pub fn ec_check_id_div(mod_name: Str, fn_name: Str, op: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#div:" + op + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical verification check ID for list index bounds check")
+pub fn ec_check_id_bounds(mod_name: Str, fn_name: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#bounds:" + Str.from_int(line);
+}
+
+@intent("Return canonical type name matching mir_lower ml_where_ty_name for #where checks")
+pub fn ec_where_ty_name(ty: BmType) -> Str {
+    return match ty {
+        .TyScore(lo, hi) => "Score_" + Str.from_int(lo) + "_" + Str.from_int(hi),
+        .TyNamed(n) => n,
+        _ => ast_type_key(ty),
+    };
+}
+
+@intent("Update or bind __parf::__line__ metadata inside CEmit without growing scope lists")
+pub fn ec_set_line_str(ce_in: CEmit, line_str: Str) -> CEmit {
+    let idx = ec_find_var(ce_in, "__parf::__line__");
+    if idx < 1 { return ec_bind_var(ce_in, "__parf::__line__", line_str, .TyUnit); }
+    var cs: List<Str> = [""];
+    var i = 1;
+    while i < ce_in.var_cnames.len() {
+        cs.push(if i == idx { line_str } else { ce_in.var_cnames[i] });
+        i = i + 1;
+    }
+    return CEmit {
+        sb: ce_in.sb, hoist_sb: ce_in.hoist_sb, tab: ce_in.tab, tmp_id: ce_in.tmp_id, fn_id: ce_in.fn_id,
+        var_names: ce_in.var_names, var_cnames: cs, var_types: ce_in.var_types,
+        cur_ret: ce_in.cur_ret, cur_file: ce_in.cur_file, in_test: ce_in.in_test,
+    };
+}
+
+@intent("Attach function key, MIR-aligned start line, and this function's proved CheckIds to CEmit")
+pub fn ec_attach_proved(ce_in: CEmit, mod_name: Str, fn_name: Str, start_line: Int, proved_checks: List<Str>) -> CEmit {
+    let fk = mod_name + "::" + fn_name;
+    let pfx = fk + "#";
+    var ce = ec_bind_var(ce_in, "__parf::__fnkey__", fk, .TyUnit);
+    ce = ec_set_line_str(ce, Str.from_int(start_line));
+    var i = 1;
+    while i < proved_checks.len() {
+        if proved_checks[i].starts_with(pfx) {
+            ce = ec_bind_var(ce, "__parf::__proved__::" + proved_checks[i], "", .TyUnit);
+        }
+        i = i + 1;
+    }
+    return ce;
+}
+
+@intent("Return true if s appears in 1-indexed list xs")
+pub fn ec_str_in_list(xs: List<Str>, s: Str) -> Bool {
+    return ec_str_list_has(xs, s);
+}
+
+@intent("Return the C11 assertion helper name matching test vs production context")
+pub fn ec_assert_fn(ce: CEmit) -> Str {
+    return match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
+}
+
+@intent("Return panic message for an unsolved hole expression")
+pub fn ec_hole_msg(name: Str) -> Str {
+    if name != "" { return "reached unsolved hole ?" + name; }
+    return "reached unsolved hole ?";
+}
+
+@intent("Return true if a function has any contract clause not present in proved_checks")
+pub fn ec_has_unchecked_clauses(mod_name: Str, fn_name: Str, clauses: List<BmContractClause>, is_req: Bool, proved_checks: List<Str>) -> Bool {
+    var i = 1;
+    while i < clauses.len() {
+        let cid = match is_req {
+            true => ec_check_id_req(mod_name, fn_name, clauses[i].label),
+            false => ec_check_id_ens(mod_name, fn_name, clauses[i].label),
+        };
+        if !ec_str_in_list(proved_checks, cid) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Recursively determine whether a BmType requires runtime validation")
+fn ec_ty_needs_val_depth(tab: SymTab, ty: BmType, depth: Int) -> Bool {
+    if depth >= 8 { return false; }
+    return match ty {
+        .TyScore(_, _) => true,
+        .TyOption(inner) => ec_ty_needs_val_depth(tab, inner, depth + 1),
+        .TyNamed(n) => {
+            var ai = 1;
+            while ai < tab.aliases.len() {
+                let al = tab.aliases[ai];
+                if al.name == n {
+                    if al.has_where { return true; }
+                    return ec_ty_needs_val_depth(tab, al.target, depth + 1);
+                }
+                ai = ai + 1;
+            }
+            var si = 1;
+            while si < tab.structs.len() {
+                let sd = tab.structs[si];
+                if sd.name == n {
+                    if sd.has_where { return true; }
+                    var fi = 1;
+                    while fi < sd.fields.len() {
+                        if ec_ty_needs_val_depth(tab, sd.fields[fi].ty, depth + 1) { return true; }
+                        fi = fi + 1;
+                    }
+                    return false;
+                }
+                si = si + 1;
+            }
+            yield false;
+        },
+        _ => false,
+    };
+}
+
+@intent("Return true if ty is Score, a refined alias, a struct with where/refined fields, or Option thereof")
+pub fn ec_ty_needs_val(tab: SymTab, ty: BmType) -> Bool {
+    return ec_ty_needs_val_depth(tab, ty, 0);
+}
+
+@intent("Emit a single runtime validator assertion using the requested C assert function")
+fn ec_emit_val_check_with(sb: StrBuf, tab: SymTab, afn: Str, val_code: Str, ty: BmType, line: Int, file: Str) {
+    if !ec_ty_needs_val(tab, ty) { return; }
+    let lstr = if line > 0 { Str.from_int(line) } else { "__LINE__" };
+    let fstr = if file != "" { ec_c_str(file) } else { "__FILE__" };
+    match ty {
+        .TyScore(lo, hi) => {
+            let msg = "Score value out of range [" + Str.from_int(lo) + ", " + Str.from_int(hi) + "]";
+            sb.push("    { BmStr _bm_we = {0}; " + afn + "(" + ec_val_score_name(lo, hi) + "(&(" + val_code + "), &_bm_we), " + ec_c_str(msg) + ", " + fstr + ", " + lstr + "); }\n");
+        },
+        .TyNamed(n) => {
+            if ec_has_alias(tab, n) {
+                sb.push("    { BmStr _bm_we = {0}; " + afn + "(" + ec_val_name(n) + "(&(" + val_code + "), &_bm_we), " + ec_c_str("where clause failed for type " + n) + ", " + fstr + ", " + lstr + "); }\n");
+            } else if ec_is_struct_name(tab, n) {
+                sb.push("    { BmStr _bm_we = {0}; " + afn + "(" + ec_val_name(n) + "(&(" + val_code + "), &_bm_we), " + ec_c_str("where clause failed for struct " + n) + ", " + fstr + ", " + lstr + "); }\n");
+            }
+        },
+        .TyOption(inner) => {
+            sb.push("    if ((" + val_code + ").is_some) {\n");
+            ec_emit_val_check_with(sb, tab, afn, "(" + val_code + ").value", inner, line, file);
+            sb.push("    }\n");
+        },
+        _ => {},
+    }
+}
+
+@intent("Emit runtime bm_assert validation checks for a refined alias, Score, struct, or Option value")
+pub fn ec_emit_field_val_checks(sb: StrBuf, tab: SymTab, val_code: Str, ty: BmType, line: Int, file: Str) {
+    ec_emit_val_check_with(sb, tab, "bm_assert", val_code, ty, line, file);
+}
+
+@intent("Emit context-aware validation check (using __bm_test_assert inside tests)")
+pub fn ec_emit_val_check_ce(ce: CEmit, val_code: Str, ty: BmType, line: Int) {
+    ec_emit_val_check_with(ce.sb, ce.tab, ec_assert_fn(ce), val_code, ty, line, ce.cur_file);
+}
+
+@intent("Emit context-aware where/Score validation check unless proved in CEmit")
+pub fn ec_emit_where_check_ce(ce: CEmit, val_code: Str, ty: BmType, line: Int) {
+    let fk = ec_cur_fn_key(ce);
+    if fk != "" && ec_is_proved(ce, fk + "#where:" + ec_where_ty_name(ty) + ":" + ec_cur_line_str(ce)) {
+        return;
+    }
+    ec_emit_val_check_ce(ce, val_code, ty, line);
+}
+
+@intent("Emit validation checks for an assignment target and any enclosing refined struct lvalues")
+pub fn ec_emit_assign_val_checks(ce: CEmit, lhs: BmExpr, lv_code: Str, lty: BmType) {
+    ec_emit_where_check_ce(ce, lv_code, lty, 0);
+    match lhs {
+        .EField(obj, _) => {
+            let pty = ec_lvalue_ty(ce, obj);
+            if ec_ty_needs_val(ce.tab, pty) {
+                let pv = ec_hoist_lvalue(ce, obj);
+                ec_emit_assign_val_checks(ce, obj, pv, pty);
+            }
+        },
+        _ => {},
+    }
+}
+
+@intent("Emit a runtime assertion statement for a contract clause or loop invariant")
+pub fn ec_emit_contract_assert(ce: CEmit, cond_code: Str, msg: Str, line: Int) {
+    let lstr = if line > 0 { Str.from_int(line) } else { "__LINE__" };
+    let fstr = if ce.cur_file != "" { ec_c_str(ce.cur_file) } else { "__FILE__" };
+    ce.sb.push("    " + ec_assert_fn(ce) + "(" + cond_code + ", " + ec_c_str(msg) + ", " + fstr + ", " + lstr + ");\n");
+}
+
+@intent("Emit a fail-closed runtime hole trap and return its typed zero expression")
+pub fn ec_emit_hole_trap(ce: CEmit, name: Str, exp_ty: BmType) -> EVal {
+    let ret_ty = if !ec_is_unit(ec_peel_alias(ce.tab, exp_ty)) { exp_ty } else { ce.cur_ret };
+    let lstr = "__LINE__";
+    let fstr = if ce.cur_file != "" { ec_c_str(ce.cur_file) } else { "__FILE__" };
+    ce.sb.push("    " + ec_assert_fn(ce) + "(false, " + ec_c_str(ec_hole_msg(name)) + ", " + fstr + ", " + lstr + ");\n");
+    let z = if ec_is_unit(ec_peel_alias(ce.tab, ret_ty)) { "BM_UNIT" } else { ec_zero_val_st(ce.tab, ret_ty) };
+    return EVal { ce: ce, code: z, ty: ret_ty };
+}
+
+@intent("Emit runtime validation checks for function parameters requiring refinement checks")
+pub fn ec_emit_param_val_checks(ce: CEmit, fd: BmFnDecl) {
+    var pi = 1;
+    while pi < fd.params.len() {
+        let p = fd.params[pi];
+        if ec_ty_needs_val(ce.tab, p.ty) {
+            let pn = "_p_" + ec_mangle(p.name);
+            ec_emit_val_check_ce(ce, pn, p.ty, fd.start_line);
+        }
+        pi = pi + 1;
+    }
+}
+
+test "emit_c_contracts formats check ids detects refined types and emits validation checks" {
+    assert_eq(ec_check_id_req("app", "pay", "pos"), "app::pay#req:pos");
+    assert_eq(ec_check_id_ens("app", "pay", "ok"), "app::pay#ens:ok");
+    assert(ec_str_in_list(["", "app::pay#req:pos"], "app::pay#req:pos"), "str in list");
+    assert(!ec_str_in_list(["", "a"], "b"), "str not in list");
+    assert_eq(ec_hole_msg("todo"), "reached unsolved hole ?todo");
+    assert_eq(ec_hole_msg(""), "reached unsolved hole ?");
+    var m = ast_empty_module("demo", "demo.bm");
+    m.aliases.push(BmAliasDecl { name: "Plain", target: .TyNamed("Int"), has_where: false, where_expr: .ENone, line: 1 });
+    m.aliases.push(BmAliasDecl { name: "PosInt", target: .TyNamed("Int"), has_where: true, where_expr: .EBinary(.Gt, .EIdent("self"), .ELitInt(0)), line: 2 });
+    var fs_plain: List<BmField> = [ast_seed_field()];
+    fs_plain.push(BmField { name: "n", ty: .TyNamed("Int"), desc: "" });
+    m.structs.push(BmStructDecl { name: "PlainRec", fields: fs_plain, has_where: false, where_expr: .ENone, desc: "", line: 3 });
+    var fs_ref: List<BmField> = [ast_seed_field()];
+    fs_ref.push(BmField { name: "p", ty: .TyNamed("PosInt"), desc: "" });
+    fs_ref.push(BmField { name: "s", ty: .TyScore(1, 5), desc: "" });
+    m.structs.push(BmStructDecl { name: "Outer", fields: fs_ref, has_where: false, where_expr: .ENone, desc: "", line: 4 });
+    var fs_nest: List<BmField> = [ast_seed_field()];
+    fs_nest.push(BmField { name: "o", ty: .TyNamed("Outer"), desc: "" });
+    m.structs.push(BmStructDecl { name: "Wrap", fields: fs_nest, has_where: false, where_expr: .ENone, desc: "", line: 5 });
+    let tab = ec_build_symtab([ast_empty_module("", ""), m]);
+    assert(!ec_ty_needs_val(tab, .TyNamed("Int")), "Int needs no val");
+    assert(!ec_ty_needs_val(tab, .TyNamed("Plain")), "unrefined alias needs no val");
+    assert(!ec_ty_needs_val(tab, .TyNamed("PlainRec")), "plain struct needs no val");
+    assert(ec_ty_needs_val(tab, .TyScore(1, 5)), "Score needs val");
+    assert(ec_ty_needs_val(tab, .TyNamed("PosInt")), "refined alias needs val");
+    assert(ec_ty_needs_val(tab, .TyNamed("Outer")), "struct with refined fields needs val");
+    assert(ec_ty_needs_val(tab, .TyNamed("Wrap")), "nested struct with refined fields needs val");
+    assert(ec_ty_needs_val(tab, .TyOption(.TyScore(1, 5))), "Option<Score> needs val");
+    let sb = StrBuf.new();
+    ec_emit_field_val_checks(sb, tab, "w", .TyNamed("Wrap"), 10, "demo.bm");
+    ec_emit_field_val_checks(sb, tab, "sc", .TyScore(1, 5), 11, "demo.bm");
+    ec_emit_field_val_checks(sb, tab, "pl", .TyNamed("PlainRec"), 12, "demo.bm");
+    let out = sb.finish();
+    assert(out.contains("__bm_validate_Wrap(&(w)"), "emits outer struct validator");
+    assert(out.contains("__bm_validate_Score_1_5(&(sc)"), "emits score validator");
+    assert(!out.contains("PlainRec"), "emits nothing for plain struct");
+    var cls: List<BmContractClause> = [ast_seed_contract_clause()];
+    cls.push(BmContractClause { label: "pos", expr: .ELitBool(true), line: 9 });
+    assert(ec_has_unchecked_clauses("demo", "f", cls, true, [""]), "clause unchecked");
+    assert(!ec_has_unchecked_clauses("demo", "f", cls, true, ["", "demo::f#req:pos"]), "clause proved");
+    let ce = CEmit { sb: StrBuf.new(), hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1, var_names: [""], var_cnames: [""], var_types: [.TyUnit], cur_ret: .TyNamed("Int"), cur_file: "demo.bm", in_test: true };
+    let hv = ec_emit_hole_trap(ce, "fixme", .TyNamed("Int"));
+    assert_eq(hv.code, "0");
+    assert(hv.ce.sb.finish().contains("__bm_test_assert(false, \"reached unsolved hole ?fixme\""), "hole trap emitted");
+    assert_eq(ec_check_id_inv("app", "pay", 12, 0), "app::pay#inv:12:0");
+    assert_eq(ec_check_id_where("app", "pay", "Order", 15), "app::pay#where:Order:15");
+    assert_eq(ec_check_id_arith("app", "pay", "add", 18), "app::pay#arith:add:18");
+    assert_eq(ec_check_id_div("app", "pay", "div", 19), "app::pay#div:div:19");
+    assert_eq(ec_check_id_bounds("app", "pay", 21), "app::pay#bounds:21");
+    assert_eq(ec_where_ty_name(.TyScore(1, 5)), "Score_1_5");
+    let wsb = StrBuf.new();
+    var wce = CEmit { sb: wsb, hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1, var_names: [""], var_cnames: [""], var_types: [.TyUnit], cur_ret: .TyNamed("Int"), cur_file: "demo.bm", in_test: false };
+    wce = ec_attach_proved(wce, "demo", "f", 10, ["", "demo::f#where:Score_1_5:11", "other::g#arith:add:11"]);
+    assert_eq(ec_cur_fn_key(wce), "demo::f");
+    assert_eq(ec_cur_line_str(wce), "10");
+    wce = ec_set_line_str(wce, "11");
+    assert_eq(ec_cur_line_str(wce), "11");
+    assert(!ec_is_proved(wce, "other::g#arith:add:11"), "other fn checks not attached");
+    ec_emit_where_check_ce(wce, "sc", .TyScore(1, 5), 11);
+    assert(!wsb.finish().contains("__bm_validate_Score_1_5"), "proved where check erased");
+}

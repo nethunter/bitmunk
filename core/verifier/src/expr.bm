@@ -1,0 +1,422 @@
+module verifier.expr
+
+import arith
+
+@desc("Structured parser or checker error carrying CLI exit code (1 invalid, 3 resource limit)")
+pub struct VerifErr {
+    pub code: Int,
+    pub msg: Str,
+}
+
+@desc("Canonical certificate expression AST")
+pub enum CertExpr {
+    ExInt(BigInt),
+    ExVar(Str),
+    ExLen(CertExpr),
+    ExField(CertExpr, Str),
+    ExTag(CertExpr, Str, Str),
+    ExCtor(Str, List<Str>, List<CertExpr>),
+    ExCall(Str, List<CertExpr>),
+    ExAdd(CertExpr, CertExpr),
+    ExSub(CertExpr, CertExpr),
+    ExMul(CertExpr, CertExpr),
+    ExNeg(CertExpr),
+}
+
+@desc("Canonical certificate predicate AST")
+pub enum CertPred {
+    PrTrue,
+    PrFalse,
+    PrLe(CertExpr, CertExpr),
+    PrLt(CertExpr, CertExpr),
+    PrGe(CertExpr, CertExpr),
+    PrGt(CertExpr, CertExpr),
+    PrEq(CertExpr, CertExpr),
+    PrNe(CertExpr, CertExpr),
+    PrNot(CertPred),
+    PrAnd(CertPred, CertPred),
+    PrOr(CertPred, CertPred),
+}
+
+@desc("Parsed expression plus updated cursor position")
+pub struct ExprRes {
+    pub expr: CertExpr,
+    pub pos: Int,
+}
+
+@desc("Parsed predicate plus updated cursor position")
+pub struct PredRes {
+    pub pred: CertPred,
+    pub pos: Int,
+}
+
+@desc("Parsed token atom plus updated cursor position")
+pub struct TokRes {
+    pub text: Str,
+    pub pos: Int,
+}
+
+@intent("Maximum allowed S-expression nesting depth")
+pub fn max_ast_depth() -> Int {
+    return 128;
+}
+
+@intent("Return a sentinel CertExpr for 1-indexed lists")
+pub fn seed_expr() -> CertExpr {
+    return .ExVar("");
+}
+
+@intent("Return a sentinel CertPred for 1-indexed lists")
+pub fn seed_pred() -> CertPred {
+    return .PrFalse;
+}
+
+@intent("Return a sentinel VerifErr with code 0")
+pub fn verif_err(code: Int, msg: Str) -> VerifErr {
+    return VerifErr { code: code, msg: msg };
+}
+
+@intent("Return true if single character string is ASCII letter or underscore")
+pub fn is_ident_start(ch: Str) -> Bool {
+    if ch == "_" { return true; }
+    let lower = "abcdefghijklmnopqrstuvwxyz";
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return lower.contains(ch) || upper.contains(ch);
+}
+
+@intent("Return true if single character string is allowed in identifier atoms")
+pub fn is_ident_cont(ch: Str) -> Bool {
+    if is_ident_start(ch) || ascii_digit_val(ch) >= 0 {
+        return true;
+    }
+    return ch == "." || ch == ":" || ch == "#";
+}
+
+@intent("Validate a full identifier atom string")
+pub fn is_valid_ident(s: Str) -> Bool {
+    let n = s.len();
+    if n == 0 || !is_ident_start(s.slice(0, 1)) {
+        return false;
+    }
+    var i = 1;
+    while i < n {
+        if !is_ident_cont(s.slice(i, i + 1)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Validate a signed integer literal token string")
+pub fn is_int_token(s: Str) -> Bool {
+    let n = s.len();
+    if n == 0 { return false; }
+    var i = 0;
+    if s.slice(0, 1) == "-" {
+        if n == 1 { return false; }
+        i = 1;
+    }
+    while i < n {
+        if ascii_digit_val(s.slice(i, i + 1)) < 0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Read one space-delimited or paren-delimited token starting at pos")
+pub fn read_atom(s: Str, pos: Int) -> Result<TokRes, VerifErr> {
+    let n = s.len();
+    if pos >= n {
+        return .Err(verif_err(1, "unexpected end of S-expression"));
+    }
+    var i = pos;
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        if ch == " " || ch == "(" || ch == ")" {
+            break;
+        }
+        i = i + 1;
+    }
+    if i == pos {
+        return .Err(verif_err(1, "expected atom token"));
+    }
+    return .Ok(TokRes { text: s.slice(pos, i), pos: i });
+}
+
+@intent("Consume exactly one single ASCII space at pos")
+pub fn expect_space(s: Str, pos: Int) -> Result<Int, VerifErr> {
+    if pos >= s.len() || s.slice(pos, pos + 1) != " " {
+        return .Err(verif_err(1, "expected single space in canonical S-expression"));
+    }
+    return .Ok(pos + 1);
+}
+
+@intent("Consume exactly one closing parenthesis at pos")
+pub fn expect_rparen(s: Str, pos: Int) -> Result<Int, VerifErr> {
+    if pos >= s.len() || s.slice(pos, pos + 1) != ")" {
+        return .Err(verif_err(1, "expected ')' in canonical S-expression"));
+    }
+    return .Ok(pos + 1);
+}
+
+@intent("Parse a ctor form after '(ctor '")
+fn parse_ctor_expr(s: Str, pos: Int, depth: Int) -> Result<ExprRes, VerifErr> {
+    let st_res = read_atom(s, pos);
+    var st = "";
+    var p = pos;
+    match st_res {
+        .Ok(tr) => { st = tr.text; p = tr.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    if !is_valid_ident(st) {
+        return .Err(verif_err(1, "invalid struct name in ctor"));
+    }
+    var keys: List<Str> = [""];
+    var vals: List<CertExpr> = [seed_expr()];
+    while p < s.len() && s.slice(p, p + 1) != ")" {
+        match expect_space(s, p) {
+            .Ok(np) => { p = np; },
+            .Err(e) => { return .Err(e); },
+        }
+        let kr = read_atom(s, p);
+        var key = "";
+        match kr {
+            .Ok(tr) => { key = tr.text; p = tr.pos; },
+            .Err(e) => { return .Err(e); },
+        }
+        if !is_valid_ident(key) {
+            return .Err(verif_err(1, "invalid field name in ctor"));
+        }
+        var dup_i = 1;
+        while dup_i < keys.len() {
+            if keys[dup_i] == key {
+                return .Err(verif_err(1, "duplicate field name in ctor"));
+            }
+            dup_i = dup_i + 1;
+        }
+        match expect_space(s, p) {
+            .Ok(np) => { p = np; },
+            .Err(e) => { return .Err(e); },
+        }
+        match parse_expr_at(s, p, depth + 1) {
+            .Ok(vr) => {
+                keys.push(key);
+                vals.push(vr.expr);
+                p = vr.pos;
+            },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    match expect_rparen(s, p) {
+        .Ok(np) => { return .Ok(ExprRes { expr: .ExCtor(st, keys, vals), pos: np }); },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+@intent("Parse a call form after '(call '")
+fn parse_call_expr(s: Str, pos: Int, depth: Int) -> Result<ExprRes, VerifErr> {
+    let fn_res = read_atom(s, pos);
+    var fn_name = "";
+    var p = pos;
+    match fn_res {
+        .Ok(tr) => { fn_name = tr.text; p = tr.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    if !is_valid_ident(fn_name) {
+        return .Err(verif_err(1, "invalid function name in call"));
+    }
+    var args: List<CertExpr> = [seed_expr()];
+    while p < s.len() && s.slice(p, p + 1) != ")" {
+        match expect_space(s, p) {
+            .Ok(np) => { p = np; },
+            .Err(e) => { return .Err(e); },
+        }
+        match parse_expr_at(s, p, depth + 1) {
+            .Ok(ar) => {
+                args.push(ar.expr);
+                p = ar.pos;
+            },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    match expect_rparen(s, p) {
+        .Ok(np) => { return .Ok(ExprRes { expr: .ExCall(fn_name, args), pos: np }); },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+@intent("Parse a parenthesized binary expression with operator tag")
+fn parse_bin_expr(op: Str, s: Str, pos: Int, depth: Int) -> Result<ExprRes, VerifErr> {
+    var lhs = seed_expr();
+    var p = pos;
+    match parse_expr_at(s, p, depth + 1) {
+        .Ok(r) => { lhs = r.expr; p = r.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    match expect_space(s, p) {
+        .Ok(np) => { p = np; },
+        .Err(e) => { return .Err(e); },
+    }
+    var rhs = seed_expr();
+    match parse_expr_at(s, p, depth + 1) {
+        .Ok(r) => { rhs = r.expr; p = r.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    match expect_rparen(s, p) {
+        .Ok(np) => {
+            if op == "+" { return .Ok(ExprRes { expr: .ExAdd(lhs, rhs), pos: np }); }
+            if op == "-" { return .Ok(ExprRes { expr: .ExSub(lhs, rhs), pos: np }); }
+            return .Ok(ExprRes { expr: .ExMul(lhs, rhs), pos: np });
+        },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+@intent("Parse a parenthesized field or tag expression")
+fn parse_field_or_tag(op: Str, s: Str, pos: Int, depth: Int) -> Result<ExprRes, VerifErr> {
+    var inner = seed_expr();
+    var p = pos;
+    match parse_expr_at(s, p, depth + 1) {
+        .Ok(r) => { inner = r.expr; p = r.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    match expect_space(s, p) {
+        .Ok(np) => { p = np; },
+        .Err(e) => { return .Err(e); },
+    }
+    var n1 = "";
+    match read_atom(s, p) {
+        .Ok(tr) => { n1 = tr.text; p = tr.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    if !is_valid_ident(n1) {
+        return .Err(verif_err(1, "invalid identifier in field/tag"));
+    }
+    if op == "field" {
+        match expect_rparen(s, p) {
+            .Ok(np) => { return .Ok(ExprRes { expr: .ExField(inner, n1), pos: np }); },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    match expect_space(s, p) {
+        .Ok(np) => { p = np; },
+        .Err(e) => { return .Err(e); },
+    }
+    var n2 = "";
+    match read_atom(s, p) {
+        .Ok(tr) => { n2 = tr.text; p = tr.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    if !is_valid_ident(n2) {
+        return .Err(verif_err(1, "invalid variant name in tag"));
+    }
+    match expect_rparen(s, p) {
+        .Ok(np) => { return .Ok(ExprRes { expr: .ExTag(inner, n1, n2), pos: np }); },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+@intent("Parse a canonical CertExpr starting at pos with recursion depth guard")
+pub fn parse_expr_at(s: Str, pos: Int, depth: Int) -> Result<ExprRes, VerifErr> {
+    if depth > max_ast_depth() {
+        return .Err(verif_err(3, "S-expression depth limit exceeded"));
+    }
+    if pos >= s.len() {
+        return .Err(verif_err(1, "unexpected end of expression"));
+    }
+    if s.slice(pos, pos + 1) != "(" {
+        var tok = "";
+        var p = pos;
+        match read_atom(s, pos) {
+            .Ok(tr) => { tok = tr.text; p = tr.pos; },
+            .Err(e) => { return .Err(e); },
+        }
+        if is_int_token(tok) {
+            match bi_parse(tok) {
+                .Ok(bi) => { return .Ok(ExprRes { expr: .ExInt(bi), pos: p }); },
+                .Err(msg) => { return .Err(verif_err(1, msg)); },
+            }
+        }
+        if tok == "true" || tok == "false" || !is_valid_ident(tok) {
+            return .Err(verif_err(1, "invalid expression atom: " + tok));
+        }
+        return .Ok(ExprRes { expr: .ExVar(tok), pos: p });
+    }
+    var op = "";
+    var p = pos + 1;
+    match read_atom(s, p) {
+        .Ok(tr) => { op = tr.text; p = tr.pos; },
+        .Err(e) => { return .Err(e); },
+    }
+    match expect_space(s, p) {
+        .Ok(np) => { p = np; },
+        .Err(e) => { return .Err(e); },
+    }
+    if op == "len" || op == "neg" {
+        var inner = seed_expr();
+        match parse_expr_at(s, p, depth + 1) {
+            .Ok(r) => { inner = r.expr; p = r.pos; },
+            .Err(e) => { return .Err(e); },
+        }
+        match expect_rparen(s, p) {
+            .Ok(np) => {
+                if op == "len" { return .Ok(ExprRes { expr: .ExLen(inner), pos: np }); }
+                return .Ok(ExprRes { expr: .ExNeg(inner), pos: np });
+            },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    if op == "+" || op == "-" || op == "*" {
+        return parse_bin_expr(op, s, p, depth);
+    }
+    if op == "field" || op == "tag" {
+        return parse_field_or_tag(op, s, p, depth);
+    }
+    if op == "ctor" { return parse_ctor_expr(s, p, depth); }
+    if op == "call" { return parse_call_expr(s, p, depth); }
+    return .Err(verif_err(1, "unknown expression operator: " + op));
+}
+
+@intent("Parse a full expression string rejecting any trailing characters")
+pub fn parse_expr_full(s: Str) -> Result<CertExpr, VerifErr> {
+    match parse_expr_at(s, 0, 0) {
+        .Ok(r) => {
+            if r.pos != s.len() {
+                return .Err(verif_err(1, "trailing characters after expression"));
+            }
+            return .Ok(r.expr);
+        },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+test "expr canonical parsing rejects malformed spacing and boolean atoms" {
+    var got_add = false;
+    match parse_expr_full("(+ x (len arr))") {
+        .Ok(e) => {
+            match e {
+                .ExAdd(_, _) => { got_add = true; },
+                _ => { got_add = false; },
+            }
+        },
+        .Err(_) => { got_add = false; },
+    }
+    assert(got_add);
+    var got_ctor = false;
+    match parse_expr_full("(field (ctor Pt x 1 y -2) x)") {
+        .Ok(_) => { got_ctor = true; },
+        .Err(_) => { got_ctor = false; },
+    }
+    assert(got_ctor);
+    match parse_expr_full("(+  x 1)") {
+        .Ok(_) => assert(false),
+        .Err(e) => assert_eq(e.code, 1),
+    }
+    match parse_expr_full("true") {
+        .Ok(_) => assert(false),
+        .Err(e) => assert_eq(e.code, 1),
+    }
+}

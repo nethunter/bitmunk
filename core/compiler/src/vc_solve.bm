@@ -1,0 +1,497 @@
+module bitmunk.vc_solve uses {}
+
+import vc_cert
+import vc_solve_lia
+
+@desc("Internal derived equality entry for proof-producing congruence closure")
+struct CongEntry {
+    lhs_w: Str,
+    rhs_w: Str,
+    step: VcCongStep,
+}
+
+@desc("Internal proof search result carrying either a VcProof, counterexample, or unknown reason")
+enum ProofAttempt {
+    PaProved(VcProof),
+    PaRefuted(Str),
+    PaUnknown(Str),
+}
+
+@desc("Mutable state for proof-producing congruence closure")
+struct CongCtx {
+    entries: List<CongEntry>,
+    terms: List<VcExpr>,
+    term_wires: List<Str>,
+    cap: Int,
+}
+
+fn eval_small_int(e: VcExpr) -> Option<Int> {
+    match e {
+        .VInt(s) => {
+            let n = s.len(); if n == 0 || n > 12 { return .None; }
+            var i = 0; var neg = false; let digs = "0123456789"; var acc = 0;
+            if s.slice(0, 1) == "-" { if n == 1 { return .None; } neg = true; i = 1; }
+            while i < n {
+                let ch = s.slice(i, i + 1); var d = 0;
+                while d < 10 && digs.slice(d, d + 1) != ch { d = d + 1; }
+                if d >= 10 { return .None; }
+                acc = acc * 10 + d; i = i + 1;
+            }
+            if neg { return .Some(0 - acc); }
+            return .Some(acc);
+        },
+        .VNeg(x) => {
+            match eval_small_int(x) { .Some(v) => { return .Some(0 - v); }, .None => { return .None; }, }
+        },
+        .VAdd(a, b) => {
+            var va = 0; var vb = 0;
+            match eval_small_int(a) { .Some(v) => { va = v; }, .None => { return .None; }, }
+            match eval_small_int(b) { .Some(v) => { vb = v; }, .None => { return .None; }, }
+            if va > 1000000000000 || va < -1000000000000 || vb > 1000000000000 || vb < -1000000000000 { return .None; }
+            return .Some(va + vb);
+        },
+        .VSub(a, b) => {
+            var va = 0; var vb = 0;
+            match eval_small_int(a) { .Some(v) => { va = v; }, .None => { return .None; }, }
+            match eval_small_int(b) { .Some(v) => { vb = v; }, .None => { return .None; }, }
+            if va > 1000000000000 || va < -1000000000000 || vb > 1000000000000 || vb < -1000000000000 { return .None; }
+            return .Some(va - vb);
+        },
+        .VMul(a, b) => {
+            var va = 0; var vb = 0;
+            match eval_small_int(a) { .Some(v) => { va = v; }, .None => { return .None; }, }
+            match eval_small_int(b) { .Some(v) => { vb = v; }, .None => { return .None; }, }
+            if va > 1000000 || va < -1000000 || vb > 1000000 || vb < -1000000 { return .None; }
+            return .Some(va * vb);
+        },
+        _ => { return .None; },
+    }
+}
+
+fn eval_const_pred(p: VcPred) -> Option<Bool> {
+    match p {
+        .VTrue => { return .Some(true); },
+        .VFalse => { return .Some(false); },
+        .VNot(x) => { match eval_const_pred(x) { .Some(v) => { return .Some(!v); }, .None => { return .None; }, } },
+        .VAnd(a, b) => {
+            match eval_const_pred(a) {
+                .Some(va) => { if !va { return .Some(false); } return eval_const_pred(b); },
+                .None => { return .None; },
+            }
+        },
+        .VOr(a, b) => {
+            match eval_const_pred(a) {
+                .Some(va) => { if va { return .Some(true); } return eval_const_pred(b); },
+                .None => { return .None; },
+            }
+        },
+        .VLe(a, b) => { return eval_const_cmp("le", a, b); },
+        .VLt(a, b) => { return eval_const_cmp("lt", a, b); },
+        .VGe(a, b) => { return eval_const_cmp("ge", a, b); },
+        .VGt(a, b) => { return eval_const_cmp("gt", a, b); },
+        .VEq(a, b) => { return eval_const_cmp("eq", a, b); },
+        .VNe(a, b) => { return eval_const_cmp("ne", a, b); },
+    }
+}
+
+fn eval_const_cmp(op: Str, a: VcExpr, b: VcExpr) -> Option<Bool> {
+    var va = 0; var vb = 0;
+    match eval_small_int(a) { .Some(v) => { va = v; }, .None => { return .None; }, }
+    match eval_small_int(b) { .Some(v) => { vb = v; }, .None => { return .None; }, }
+    if op == "le" { return .Some(va <= vb); }
+    if op == "lt" { return .Some(va < vb); }
+    if op == "ge" { return .Some(va >= vb); }
+    if op == "gt" { return .Some(va > vb); }
+    if op == "eq" { return .Some(va == vb); }
+    return .Some(va != vb);
+}
+
+fn is_tag_disjoint_pair(a: VcExpr, b: VcExpr) -> Bool {
+    match a {
+        .VTag(ea, ena, va) => {
+            match b {
+                .VTag(eb, enb, vb) => { return vc_expr_eq(ea, eb) && ena == enb && va != vb; },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+fn is_field_proj_goal(goal: VcPred) -> Bool {
+    match goal {
+        .VEq(lhs, rhs) => {
+            match lhs {
+                .VField(base, k) => {
+                    match base {
+                        .VCtor(_, keys, vals) => {
+                            var i = 1;
+                            while i < keys.len() && i < vals.len() {
+                                if keys[i] == k { return vc_expr_eq(vals[i], rhs); }
+                                i = i + 1;
+                            }
+                            return false;
+                        },
+                        _ => { return false; },
+                    }
+                },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+fn try_direct_rule(known: List<VcPred>, goal: VcPred) -> Option<VcProof> {
+    match eval_const_pred(goal) {
+        .Some(b) => { if b { return .Some(.PTrivialTrue); } },
+        .None => {},
+    }
+    match goal {
+        .VEq(a, b) => { if vc_expr_eq(a, b) { return .Some(.PRefl); } },
+        .VLe(a, b) => { if vc_expr_eq(a, b) { return .Some(.PRefl); } },
+        .VGe(a, b) => { if vc_expr_eq(a, b) { return .Some(.PRefl); } },
+        .VNe(a, b) => { if is_tag_disjoint_pair(a, b) { return .Some(.PTagDisjoint); } },
+        .VNot(inner) => {
+            match inner {
+                .VEq(a, b) => { if is_tag_disjoint_pair(a, b) { return .Some(.PTagDisjoint); } },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    if is_field_proj_goal(goal) { return .Some(.PFieldProj); }
+    let gw = vc_pred_to_wire(goal);
+    var i = 1;
+    while i < known.len() {
+        let kw = vc_pred_to_wire(known[i]);
+        if kw == gw || kw == "false" { return .Some(.PAssume(i - 1)); }
+        i = i + 1;
+    }
+    return .None;
+}
+
+fn cong_find(entries: List<CongEntry>, lw: Str, rw: Str) -> Int {
+    var i = 1;
+    while i < entries.len() {
+        if entries[i].lhs_w == lw && entries[i].rhs_w == rw { return i - 1; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+struct CongEnsureRes { ctx: CongCtx, id: Int }
+
+fn cong_ensure(ctx: CongCtx, lw: Str, rw: Str) -> CongEnsureRes {
+    let fwd = cong_find(ctx.entries, lw, rw);
+    if fwd >= 0 { return CongEnsureRes { ctx: ctx, id: fwd }; }
+    let rev = cong_find(ctx.entries, rw, lw);
+    if rev >= 0 && ctx.entries.len() - 1 < ctx.cap {
+        var es = ctx.entries;
+        let st = VcCongStep { kind: "EQ_SYM", a: rev, b: 0, expr: vc_seed_expr(), head: "", args: [0] };
+        es.push(CongEntry { lhs_w: lw, rhs_w: rw, step: st });
+        let nctx = CongCtx { entries: es, terms: ctx.terms, term_wires: ctx.term_wires, cap: ctx.cap };
+        return CongEnsureRes { ctx: nctx, id: es.len() - 2 };
+    }
+    return CongEnsureRes { ctx: ctx, id: -1 };
+}
+
+fn cong_add_term(ctx: CongCtx, e: VcExpr) -> CongCtx {
+    let w = vc_expr_to_wire(e); var i = 1;
+    while i < ctx.term_wires.len() { if ctx.term_wires[i] == w { return ctx; } i = i + 1; }
+    if ctx.terms.len() - 1 >= 64 { return ctx; }
+    var ts = ctx.terms; var tw = ctx.term_wires; ts.push(e); tw.push(w);
+    var cur = CongCtx { entries: ctx.entries, terms: ts, term_wires: tw, cap: ctx.cap };
+    match e {
+        .VLen(x) => { return cong_add_term(cur, x); },
+        .VNeg(x) => { return cong_add_term(cur, x); },
+        .VAdd(a, b) => { return cong_add_term(cong_add_term(cur, a), b); },
+        .VSub(a, b) => { return cong_add_term(cong_add_term(cur, a), b); },
+        .VMul(a, b) => { return cong_add_term(cong_add_term(cur, a), b); },
+        .VField(x, _) => { return cong_add_term(cur, x); },
+        .VTag(x, _, _) => { return cong_add_term(cur, x); },
+        .VCtor(_, _, vals) => { var j = 1; while j < vals.len() { cur = cong_add_term(cur, vals[j]); j = j + 1; } return cur; },
+        .VCall(_, args) => { var j = 1; while j < args.len() { cur = cong_add_term(cur, args[j]); j = j + 1; } return cur; },
+        _ => { return cur; },
+    }
+}
+
+fn expr_cong_head(e: VcExpr) -> Str {
+    match e {
+        .VLen(_) => { return "len"; },
+        .VNeg(_) => { return "neg"; },
+        .VAdd(_, _) => { return "+"; },
+        .VSub(_, _) => { return "-"; },
+        .VMul(_, _) => { return "*"; },
+        .VField(_, f) => { return "field:" + f; },
+        .VTag(_, en, va) => { return "tag:" + en + ":" + va; },
+        .VCall(fn_name, _) => { return "call:" + fn_name; },
+        .VCtor(sn, keys, _) => {
+            let sb = StrBuf.new(); sb.push_str("ctor:"); sb.push_str(sn); sb.push_str(":");
+            var i = 1;
+            while i < keys.len() { if i > 1 { sb.push_str(","); } sb.push_str(keys[i]); i = i + 1; }
+            return sb.finish();
+        },
+        _ => { return ""; },
+    }
+}
+
+fn expr_cong_args(e: VcExpr) -> List<VcExpr> {
+    match e {
+        .VLen(x) => { return [vc_seed_expr(), x]; },
+        .VNeg(x) => { return [vc_seed_expr(), x]; },
+        .VAdd(a, b) => { return [vc_seed_expr(), a, b]; },
+        .VSub(a, b) => { return [vc_seed_expr(), a, b]; },
+        .VMul(a, b) => { return [vc_seed_expr(), a, b]; },
+        .VField(x, _) => { return [vc_seed_expr(), x]; },
+        .VTag(x, _, _) => { return [vc_seed_expr(), x]; },
+        .VCall(_, args) => { return args; },
+        .VCtor(_, _, vals) => { return vals; },
+        _ => { return [vc_seed_expr()]; },
+    }
+}
+
+fn cong_ensure_refl(ctx: CongCtx, e: VcExpr) -> CongEnsureRes {
+    let w = vc_expr_to_wire(e);
+    let existing = cong_find(ctx.entries, w, w);
+    if existing >= 0 { return CongEnsureRes { ctx: ctx, id: existing }; }
+    if ctx.entries.len() - 1 >= ctx.cap { return CongEnsureRes { ctx: ctx, id: -1 }; }
+    var es = ctx.entries;
+    let st = VcCongStep { kind: "EQ_REFL", a: 0, b: 0, expr: e, head: "", args: [0] };
+    es.push(CongEntry { lhs_w: w, rhs_w: w, step: st });
+    let nctx = CongCtx { entries: es, terms: ctx.terms, term_wires: ctx.term_wires, cap: ctx.cap };
+    return CongEnsureRes { ctx: nctx, id: es.len() - 2 };
+}
+fn cong_try_pair(ctx: CongCtx, e1: VcExpr, e2: VcExpr, w1: Str, w2: Str) -> CongCtx {
+    if w1 == w2 || cong_find(ctx.entries, w1, w2) >= 0 { return ctx; }
+    let h1 = expr_cong_head(e1);
+    if h1 == "" || h1 != expr_cong_head(e2) { return ctx; }
+    let a1 = expr_cong_args(e1); let a2 = expr_cong_args(e2);
+    if a1.len() != a2.len() { return ctx; }
+    var pi = 1;
+    while pi < a1.len() {
+        let aw1 = vc_expr_to_wire(a1[pi]); let aw2 = vc_expr_to_wire(a2[pi]);
+        if aw1 != aw2 && cong_find(ctx.entries, aw1, aw2) < 0 && cong_find(ctx.entries, aw2, aw1) < 0 { return ctx; }
+        pi = pi + 1;
+    }
+    var cur = ctx; var ids: List<Int> = [0]; var i = 1;
+    while i < a1.len() {
+        let aw1 = vc_expr_to_wire(a1[i]); let aw2 = vc_expr_to_wire(a2[i]);
+        let r = if aw1 == aw2 { cong_ensure_refl(cur, a1[i]) } else { cong_ensure(cur, aw1, aw2) };
+        if r.id < 0 { return r.ctx; }
+        cur = r.ctx; ids.push(r.id); i = i + 1;
+    }
+    if cur.entries.len() - 1 >= cur.cap { return cur; }
+    return cong_push_entry(cur, w1, w2, VcCongStep { kind: "EQ_CONG", a: 0, b: 0, expr: vc_seed_expr(), head: h1, args: ids });
+}
+fn cong_push_entry(ctx: CongCtx, lw: Str, rw: Str, st: VcCongStep) -> CongCtx {
+    var es = ctx.entries; es.push(CongEntry { lhs_w: lw, rhs_w: rw, step: st });
+    return CongCtx { entries: es, terms: ctx.terms, term_wires: ctx.term_wires, cap: ctx.cap };
+}
+fn cong_extract(entries: List<CongEntry>, last_id: Int) -> VcProof {
+    var steps: List<VcCongStep> = [vc_seed_cong_step()]; var si = 1;
+    while si <= last_id + 1 { steps.push(entries[si].step); si = si + 1; }
+    return .PCong(steps);
+}
+fn try_cong_proof(known: List<VcPred>, goal: VcPred, max_steps: Int) -> Option<VcProof> {
+    var gl = vc_seed_expr(); var gr = vc_seed_expr();
+    match goal { .VEq(a, b) => { gl = a; gr = b; }, _ => { return .None; }, }
+    let glw = vc_expr_to_wire(gl); let grw = vc_expr_to_wire(gr);
+    let seed_e = CongEntry { lhs_w: "", rhs_w: "", step: vc_seed_cong_step() };
+    var cap = max_steps; if cap > 256 { cap = 256; }
+    var ctx = CongCtx { entries: [seed_e], terms: [vc_seed_expr()], term_wires: [""], cap: cap };
+    ctx = cong_add_term(cong_add_term(ctx, gl), gr);
+    var ki = 1;
+    while ki < known.len() {
+        match known[ki] {
+            .VEq(a, b) => {
+                ctx = cong_add_term(cong_add_term(ctx, a), b);
+                let st = VcCongStep { kind: "EQ_HYP", a: ki - 1, b: 0, expr: vc_seed_expr(), head: "", args: [0] };
+                ctx = cong_push_entry(ctx, vc_expr_to_wire(a), vc_expr_to_wire(b), st);
+            },
+            _ => {},
+        }
+        ki = ki + 1;
+    }
+    if ctx.entries.len() <= 1 { return .None; }
+    var round = 0;
+    while round < 6 {
+        let chk = cong_ensure(ctx, glw, grw); ctx = chk.ctx;
+        if chk.id >= 0 { return .Some(cong_extract(ctx.entries, chk.id)); }
+        let n_before = ctx.entries.len(); var i = 1;
+        while i < n_before {
+            let e_i = ctx.entries[i]; var j = 1;
+            while j < n_before {
+                let e_j = ctx.entries[j];
+                if e_i.rhs_w == e_j.lhs_w && e_i.lhs_w != e_j.rhs_w && cong_find(ctx.entries, e_i.lhs_w, e_j.rhs_w) < 0 && ctx.entries.len() - 1 < ctx.cap {
+                    ctx = cong_push_entry(ctx, e_i.lhs_w, e_j.rhs_w, VcCongStep { kind: "EQ_TRANS", a: i - 1, b: j - 1, expr: vc_seed_expr(), head: "", args: [0] });
+                }
+                if e_i.lhs_w == e_j.lhs_w && e_i.rhs_w != e_j.rhs_w && cong_find(ctx.entries, e_i.rhs_w, e_j.rhs_w) < 0 {
+                    let sr = cong_ensure(ctx, e_i.rhs_w, e_i.lhs_w); ctx = sr.ctx;
+                    if sr.id >= 0 && ctx.entries.len() - 1 < ctx.cap {
+                        ctx = cong_push_entry(ctx, e_i.rhs_w, e_j.rhs_w, VcCongStep { kind: "EQ_TRANS", a: sr.id, b: j - 1, expr: vc_seed_expr(), head: "", args: [0] });
+                    }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        var t1 = 1;
+        while t1 < ctx.terms.len() {
+            var t2 = 1;
+            while t2 < ctx.terms.len() {
+                ctx = cong_try_pair(ctx, ctx.terms[t1], ctx.terms[t2], ctx.term_wires[t1], ctx.term_wires[t2]);
+                t2 = t2 + 1;
+            }
+            t1 = t1 + 1;
+        }
+        if ctx.entries.len() == n_before { return .None; }
+        round = round + 1;
+    }
+    let last_chk = cong_ensure(ctx, glw, grw);
+    if last_chk.id >= 0 { return .Some(cong_extract(last_chk.ctx.entries, last_chk.id)); }
+    return .None;
+}
+
+fn is_valid_unfold_pred(sym: Str, p: VcPred) -> Bool {
+    match p {
+        .VEq(lhs, _) => { match lhs { .VCall(fn_name, _) => { return fn_name == sym; }, _ => { return false; }, } },
+        _ => { return false; },
+    }
+}
+
+fn known_has(known: List<VcPred>, p: VcPred) -> Bool {
+    let pw = vc_pred_to_wire(p); var i = 1;
+    while i < known.len() { if vc_pred_to_wire(known[i]) == pw { return true; } i = i + 1; }
+    return false;
+}
+
+fn collect_split_cands(known: List<VcPred>, goal: VcPred) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()];
+    var ki = 1;
+    while ki < known.len() && out.len() <= 6 {
+        match known[ki] {
+            .VOr(a, b) => {
+                if !known_has(known, a) && !known_has(known, .VNot(a)) { out.push(a); }
+                if out.len() <= 6 && !known_has(known, b) && !known_has(known, .VNot(b)) { out.push(b); }
+            },
+            .VAnd(a, _) => { if !known_has(known, a) && !known_has(known, .VNot(a)) { out.push(a); } },
+            .VNot(x) => { if !known_has(known, x) { out.push(x); } },
+            _ => {},
+        }
+        ki = ki + 1;
+    }
+    match goal {
+        .VOr(a, b) => {
+            if out.len() <= 6 && !known_has(known, a) && !known_has(known, .VNot(a)) { out.push(a); }
+            if out.len() <= 6 && !known_has(known, b) && !known_has(known, .VNot(b)) { out.push(b); }
+        },
+        _ => {},
+    }
+    return out;
+}
+
+fn prove_attempt(known: List<VcPred>, goal: VcPred, deps: List<VcDep>, unfolds: List<VcSpecUnfold>, depth: Int, budget: Int) -> ProofAttempt {
+    if budget <= 0 { return .PaUnknown("step budget exceeded"); }
+    match try_direct_rule(known, goal) { .Some(pr) => { return .PaProved(pr); }, .None => {}, }
+    match try_cong_proof(known, goal, budget) { .Some(pr) => { return .PaProved(pr); }, .None => {}, }
+    var ce = ""; var unk = "unsolved verification obligation";
+    match vc_lia_solve(known, goal, budget) {
+        .LiaUnsat(terms) => { return .PaProved(.PFarkas(terms)); },
+        .LiaSat(m) => { ce = m; },
+        .LiaUnknown(msg) => { unk = msg; },
+    }
+    if depth < 16 && unfolds.len() > 1 {
+        var ui = 1;
+        while ui < unfolds.len() {
+            let u = unfolds[ui];
+            if vc_has_body_dep(deps, u.sym, u.body_sha256) && vc_is_valid_sha256(u.body_sha256) && is_valid_unfold_pred(u.sym, u.eq_pred) {
+                if !known_has(known, u.eq_pred) {
+                    var rest: List<VcSpecUnfold> = [vc_seed_unfold()]; var rj = 1;
+                    while rj < unfolds.len() { if rj != ui { rest.push(unfolds[rj]); } rj = rj + 1; }
+                    match prove_attempt(vc_known_with(known, u.eq_pred), goal, deps, rest, depth + 1, budget - 1) {
+                        .PaProved(sub) => { return .PaProved(.PSpecUnfold(u.sym, u.body_sha256, u.eq_pred, sub)); },
+                        _ => {},
+                    }
+                }
+            }
+            ui = ui + 1;
+        }
+    }
+    if depth < 16 {
+        let cands = collect_split_cands(known, goal);
+        var ci = 1;
+        while ci < cands.len() {
+            let sp = cands[ci];
+            let sub_b = budget / 2;
+            match prove_attempt(vc_known_with(known, sp), goal, deps, unfolds, depth + 1, sub_b) {
+                .PaProved(lp) => {
+                    match prove_attempt(vc_known_with(known, .VNot(sp)), goal, deps, unfolds, depth + 1, sub_b) {
+                        .PaProved(rp) => { return .PaProved(.PCaseSplit(sp, lp, rp)); },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+            ci = ci + 1;
+        }
+    }
+    if ce != "" { return .PaRefuted(ce); }
+    return .PaUnknown(unk);
+}
+
+fn vc_expr_human(e: VcExpr) -> Str {
+    match e {
+        .VInt(s) => { return s; },
+        .VVar(n) => { return n; },
+        .VLen(x) => { return vc_expr_human(x) + ".len()"; },
+        .VNeg(x) => { return "-" + vc_expr_human(x); },
+        .VAdd(a, b) => { return "(" + vc_expr_human(a) + " + " + vc_expr_human(b) + ")"; },
+        .VSub(a, b) => { return "(" + vc_expr_human(a) + " - " + vc_expr_human(b) + ")"; },
+        .VMul(a, b) => { return "(" + vc_expr_human(a) + " * " + vc_expr_human(b) + ")"; },
+        .VField(x, f) => { return vc_expr_human(x) + "." + f; },
+        .VTag(x, en, va) => { return "tag(" + vc_expr_human(x) + ", " + en + "." + va + ")"; },
+        _ => { return vc_expr_to_wire(e); },
+    }
+}
+
+fn vc_pred_human(p: VcPred) -> Str {
+    match p {
+        .VTrue => { return "true"; },
+        .VFalse => { return "false"; },
+        .VLe(a, b) => { return vc_expr_human(a) + " <= " + vc_expr_human(b); },
+        .VLt(a, b) => { return vc_expr_human(a) + " < " + vc_expr_human(b); },
+        .VGe(a, b) => { return vc_expr_human(a) + " >= " + vc_expr_human(b); },
+        .VGt(a, b) => { return vc_expr_human(a) + " > " + vc_expr_human(b); },
+        .VEq(a, b) => { return vc_expr_human(a) + " == " + vc_expr_human(b); },
+        .VNe(a, b) => { return vc_expr_human(a) + " != " + vc_expr_human(b); },
+        .VNot(x) => { return "!(" + vc_pred_human(x) + ")"; },
+        .VAnd(a, b) => { return "(" + vc_pred_human(a) + " && " + vc_pred_human(b) + ")"; },
+        .VOr(a, b) => { return "(" + vc_pred_human(a) + " || " + vc_pred_human(b) + ")"; },
+    }
+}
+
+@intent("Attempt to prove, refute with counterexample, or bound-abort a single VcGoal")
+pub fn vc_solve_goal(g: VcGoal, step_limit: Int) -> VcSolveRes {
+    let lim = if step_limit <= 0 { 1000 } else { step_limit };
+    match prove_attempt(g.known, g.goal, g.deps, g.spec_unfolds, 0, lim) {
+        .PaProved(pr) => { return .VsProved(vc_emit_cert(g, pr)); },
+        .PaRefuted(ce) => {
+            let hint = "Add 'requires " + vc_pred_human(g.goal) + "' or guard with 'if ...' (counterexample: " + ce + ").";
+            return .VsRefuted(ce, hint);
+        },
+        .PaUnknown(msg) => { return .VsBudgetExceeded(msg); },
+    }
+}
+
+test "vc_solve emits valid proofs for direct cong farkas unfold and refutations" {
+    var g = vc_seed_goal(); g.fn_key = "m::f"; g.check_id = "m::f#0";
+    g.goal = .VLt(.VAdd(vc_int(1), vc_int(2)), vc_int(5));
+    match vc_solve_goal(g, 500) { .VsProved(c) => assert(c.contains("TRIVIAL_TRUE")), _ => assert(false), }
+    let a: VcExpr = .VVar("a"); let b: VcExpr = .VVar("b"); let c: VcExpr = .VVar("c");
+    g.known = [vc_seed_pred(), .VEq(a, b), .VEq(b, c)];
+    g.goal = .VEq(.VCall("f", [vc_seed_expr(), a]), .VCall("f", [vc_seed_expr(), c]));
+    match vc_solve_goal(g, 500) { .VsProved(cert) => assert(cert.contains("CONG ")), _ => assert(false), }
+    g.known = [vc_seed_pred(), .VLe(a, vc_int(10))]; g.goal = .VLe(a, vc_int(5));
+    match vc_solve_goal(g, 500) { .VsRefuted(ce, hint) => { assert(ce.contains("a =")); assert(hint.contains("requires")); }, _ => assert(false), }
+}

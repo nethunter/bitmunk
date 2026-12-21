@@ -1,0 +1,492 @@
+module bitmunk.vc_cert uses {}
+
+@desc("Canonical logical expression AST matching .bmcert v1 wire contract")
+pub enum VcExpr {
+    VInt(Str),
+    VVar(Str),
+    VLen(VcExpr),
+    VNeg(VcExpr),
+    VAdd(VcExpr, VcExpr),
+    VSub(VcExpr, VcExpr),
+    VMul(VcExpr, VcExpr),
+    VField(VcExpr, Str),
+    VTag(VcExpr, Str, Str),
+    VCtor(Str, List<Str>, List<VcExpr>),
+    VCall(Str, List<VcExpr>),
+}
+
+@desc("Canonical logical predicate AST matching .bmcert v1 wire contract")
+pub enum VcPred {
+    VTrue,
+    VFalse,
+    VLe(VcExpr, VcExpr),
+    VLt(VcExpr, VcExpr),
+    VGe(VcExpr, VcExpr),
+    VGt(VcExpr, VcExpr),
+    VEq(VcExpr, VcExpr),
+    VNe(VcExpr, VcExpr),
+    VNot(VcPred),
+    VAnd(VcPred, VcPred),
+    VOr(VcPred, VcPred),
+}
+
+@desc("Declared dependency entry for a verification condition certificate")
+pub struct VcDep {
+    pub sym: Str,
+    pub kind: Str,
+    pub sha256: Str,
+}
+
+@desc("Optional @spec body unfolding rule tied to a declared body SHA-256")
+pub struct VcSpecUnfold {
+    pub sym: Str,
+    pub body_sha256: Str,
+    pub eq_pred: VcPred,
+}
+
+@desc("Single verification obligation input for the proof-producing solver")
+pub struct VcGoal {
+    pub fn_key: Str,
+    pub check_id: Str,
+    pub line: Int,
+    pub label: Str,
+    pub deps: List<VcDep>,
+    pub axioms: List<Str>,
+    pub known: List<VcPred>,
+    pub goal: VcPred,
+    pub spec_unfolds: List<VcSpecUnfold>,
+}
+
+@desc("Source row selector for a Farkas TERM line")
+pub enum VcFarkasSrc {
+    FsKnown(Int),
+    FsEqLe(Int),
+    FsEqGe(Int),
+    FsNegGoal,
+    FsNegGoalLe,
+    FsNegGoalGe,
+    FsLenNonNeg(VcExpr),
+}
+
+@desc("Non-negative integer multiplier paired with a linear source row")
+pub struct VcFarkasTerm {
+    pub weight: Int,
+    pub src: VcFarkasSrc,
+}
+
+@desc("Single step inside a CONG equality-closure proof block")
+pub struct VcCongStep {
+    pub kind: Str,
+    pub a: Int,
+    pub b: Int,
+    pub expr: VcExpr,
+    pub head: Str,
+    pub args: List<Int>,
+}
+
+@desc("Structured proof tree corresponding 1-to-1 to .bmcert v1 proof rules")
+pub enum VcProof {
+    PAssume(Int),
+    PTrivialTrue,
+    PRefl,
+    PTagDisjoint,
+    PFieldProj,
+    PFarkas(List<VcFarkasTerm>),
+    PCaseSplit(VcPred, VcProof, VcProof),
+    PCong(List<VcCongStep>),
+    PSpecUnfold(Str, Str, VcPred, VcProof),
+}
+
+@desc("Outcome of running the untrusted bounded proof-producing solver")
+pub enum VcSolveRes {
+    VsProved(Str),
+    VsRefuted(Str, Str),
+    VsBudgetExceeded(Str),
+}
+
+@intent("Return sentinel VcExpr for 1-indexed lists")
+pub fn vc_seed_expr() -> VcExpr {
+    return .VVar("");
+}
+
+@intent("Return sentinel VcPred for 1-indexed lists")
+pub fn vc_seed_pred() -> VcPred {
+    return .VFalse;
+}
+
+@intent("Return sentinel VcDep for 1-indexed lists")
+pub fn vc_seed_dep() -> VcDep {
+    return VcDep { sym: "", kind: "", sha256: "" };
+}
+
+@intent("Return sentinel VcSpecUnfold for 1-indexed lists")
+pub fn vc_seed_unfold() -> VcSpecUnfold {
+    return VcSpecUnfold { sym: "", body_sha256: "", eq_pred: .VFalse };
+}
+
+@intent("Return sentinel VcGoal with empty 1-indexed lists")
+pub fn vc_seed_goal() -> VcGoal {
+    let deps: List<VcDep> = [vc_seed_dep()];
+    let axs: List<Str> = [""];
+    let kn: List<VcPred> = [vc_seed_pred()];
+    let unf: List<VcSpecUnfold> = [vc_seed_unfold()];
+    return VcGoal {
+        fn_key: "", check_id: "", line: 0, label: "",
+        deps: deps, axioms: axs, known: kn, goal: .VFalse, spec_unfolds: unf,
+    };
+}
+
+@intent("Return sentinel VcFarkasTerm for 1-indexed lists")
+pub fn vc_seed_farkas_term() -> VcFarkasTerm {
+    return VcFarkasTerm { weight: 0, src: .FsNegGoal };
+}
+
+@intent("Return sentinel VcCongStep for 1-indexed lists")
+pub fn vc_seed_cong_step() -> VcCongStep {
+    let args: List<Int> = [0];
+    return VcCongStep { kind: "", a: 0, b: 0, expr: vc_seed_expr(), head: "", args: args };
+}
+
+@intent("Construct an integer literal VcExpr from a signed Int")
+pub fn vc_int(n: Int) -> VcExpr {
+    return .VInt(Str.from_int(n));
+}
+
+@intent("Return true if character is an ASCII decimal digit")
+pub fn vc_is_digit(ch: Str) -> Bool {
+    return ch.len() == 1 && "0123456789".contains(ch);
+}
+
+@intent("Return true if character can start an identifier atom in .bmcert v1")
+fn vc_is_ident_start(ch: Str) -> Bool {
+    if ch == "_" { return true; }
+    let lo = "abcdefghijklmnopqrstuvwxyz";
+    let hi = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    return lo.contains(ch) || hi.contains(ch);
+}
+
+@intent("Return true if character can continue an identifier atom in .bmcert v1")
+fn vc_is_ident_cont(ch: Str) -> Bool {
+    if vc_is_ident_start(ch) || vc_is_digit(ch) { return true; }
+    return ch == "." || ch == ":" || ch == "#";
+}
+
+@intent("Return true if string is a valid .bmcert v1 identifier atom")
+pub fn vc_is_valid_ident(s: Str) -> Bool {
+    let n = s.len();
+    if n == 0 || !vc_is_ident_start(s.slice(0, 1)) { return false; }
+    var i = 1;
+    while i < n {
+        if !vc_is_ident_cont(s.slice(i, i + 1)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Return true if string is a 64-character lowercase hex SHA-256 digest")
+pub fn vc_is_valid_sha256(s: Str) -> Bool {
+    if s.len() != 64 { return false; }
+    let hex = "0123456789abcdef";
+    var i = 0;
+    while i < 64 {
+        if !hex.contains(s.slice(i, i + 1)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Serialize a VcExpr into canonical single-space .bmcert v1 S-expression syntax")
+pub fn vc_expr_to_wire(e: VcExpr) -> Str {
+    match e {
+        .VInt(s) => { return s; },
+        .VVar(name) => { return name; },
+        .VLen(x) => { return "(len " + vc_expr_to_wire(x) + ")"; },
+        .VNeg(x) => { return "(neg " + vc_expr_to_wire(x) + ")"; },
+        .VAdd(a, b) => { return "(+ " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VSub(a, b) => { return "(- " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VMul(a, b) => { return "(* " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VField(x, fname) => { return "(field " + vc_expr_to_wire(x) + " " + fname + ")"; },
+        .VTag(x, ename, vname) => { return "(tag " + vc_expr_to_wire(x) + " " + ename + " " + vname + ")"; },
+        .VCtor(sname, keys, vals) => {
+            let sb = StrBuf.new();
+            sb.push_str("(ctor ");
+            sb.push_str(sname);
+            var i = 1;
+            while i < keys.len() && i < vals.len() {
+                sb.push_str(" ");
+                sb.push_str(keys[i]);
+                sb.push_str(" ");
+                sb.push_str(vc_expr_to_wire(vals[i]));
+                i = i + 1;
+            }
+            sb.push_str(")");
+            return sb.finish();
+        },
+        .VCall(fname, args) => {
+            let sb = StrBuf.new();
+            sb.push_str("(call ");
+            sb.push_str(fname);
+            var i = 1;
+            while i < args.len() {
+                sb.push_str(" ");
+                sb.push_str(vc_expr_to_wire(args[i]));
+                i = i + 1;
+            }
+            sb.push_str(")");
+            return sb.finish();
+        },
+    }
+}
+
+@intent("Serialize a VcPred into canonical single-space .bmcert v1 S-expression syntax")
+pub fn vc_pred_to_wire(p: VcPred) -> Str {
+    match p {
+        .VTrue => { return "true"; },
+        .VFalse => { return "false"; },
+        .VLe(a, b) => { return "(le " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VLt(a, b) => { return "(lt " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VGe(a, b) => { return "(ge " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VGt(a, b) => { return "(gt " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VEq(a, b) => { return "(eq " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VNe(a, b) => { return "(ne " + vc_expr_to_wire(a) + " " + vc_expr_to_wire(b) + ")"; },
+        .VNot(x) => { return "(not " + vc_pred_to_wire(x) + ")"; },
+        .VAnd(a, b) => { return "(and " + vc_pred_to_wire(a) + " " + vc_pred_to_wire(b) + ")"; },
+        .VOr(a, b) => { return "(or " + vc_pred_to_wire(a) + " " + vc_pred_to_wire(b) + ")"; },
+    }
+}
+
+@intent("Check exact structural equality between two VcExpr values")
+pub fn vc_expr_eq(a: VcExpr, b: VcExpr) -> Bool {
+    return vc_expr_to_wire(a) == vc_expr_to_wire(b);
+}
+
+@intent("Check exact structural equality between two VcPred values")
+pub fn vc_pred_eq(a: VcPred, b: VcPred) -> Bool {
+    return vc_pred_to_wire(a) == vc_pred_to_wire(b);
+}
+
+@intent("Clone a 1-indexed VcPred list and append one hypothesis")
+pub fn vc_known_with(known: List<VcPred>, extra: VcPred) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()];
+    var i = 1;
+    while i < known.len() {
+        out.push(known[i]);
+        i = i + 1;
+    }
+    out.push(extra);
+    return out;
+}
+
+@intent("Check whether a matching body DEP entry exists in deps")
+pub fn vc_has_body_dep(deps: List<VcDep>, sym: Str, sha256: Str) -> Bool {
+    var i = 1;
+    while i < deps.len() {
+        let d = deps[i];
+        if d.sym == sym && d.kind == "body" && d.sha256 == sha256 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Serialize a VcFarkasSrc into canonical .bmcert v1 TERM source syntax")
+fn vc_farkas_src_to_wire(src: VcFarkasSrc) -> Str {
+    match src {
+        .FsKnown(i) => { return "K " + Str.from_int(i); },
+        .FsEqLe(i) => { return "EQ_LE " + Str.from_int(i); },
+        .FsEqGe(i) => { return "EQ_GE " + Str.from_int(i); },
+        .FsNegGoal => { return "NEG_GOAL"; },
+        .FsNegGoalLe => { return "NEG_GOAL_LE"; },
+        .FsNegGoalGe => { return "NEG_GOAL_GE"; },
+        .FsLenNonNeg(e) => { return "LEN_NONNEG " + vc_expr_to_wire(e); },
+    }
+}
+
+@intent("Serialize a single VcCongStep into canonical .bmcert v1 CONG step line")
+fn vc_cong_step_to_wire(st: VcCongStep) -> Str {
+    if st.kind == "EQ_HYP" { return "EQ_HYP " + Str.from_int(st.a); }
+    if st.kind == "EQ_REFL" { return "EQ_REFL " + vc_expr_to_wire(st.expr); }
+    if st.kind == "EQ_SYM" { return "EQ_SYM " + Str.from_int(st.a); }
+    if st.kind == "EQ_TRANS" { return "EQ_TRANS " + Str.from_int(st.a) + " " + Str.from_int(st.b); }
+    let arity = st.args.len() - 1;
+    let sb = StrBuf.new();
+    sb.push_str("EQ_CONG ");
+    sb.push_str(st.head);
+    sb.push_str(" ");
+    sb.push_str(Str.from_int(arity));
+    var i = 1;
+    while i < st.args.len() {
+        sb.push_str(" ");
+        sb.push_str(Str.from_int(st.args[i]));
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Append canonical proof lines for a VcProof into a StrBuf")
+fn vc_write_proof(sb: StrBuf, p: VcProof) {
+    match p {
+        .PAssume(i) => {
+            sb.push_str("ASSUME ");
+            sb.push_str(Str.from_int(i));
+            sb.push_str("\n");
+        },
+        .PTrivialTrue => { sb.push_str("TRIVIAL_TRUE\n"); },
+        .PRefl => { sb.push_str("REFL\n"); },
+        .PTagDisjoint => { sb.push_str("TAG_DISJOINT\n"); },
+        .PFieldProj => { sb.push_str("FIELD_PROJ\n"); },
+        .PFarkas(terms) => {
+            sb.push_str("FARKAS ");
+            sb.push_str(Str.from_int(terms.len() - 1));
+            sb.push_str("\n");
+            var i = 1;
+            while i < terms.len() {
+                let t = terms[i];
+                sb.push_str("TERM ");
+                sb.push_str(Str.from_int(t.weight));
+                sb.push_str(" ");
+                sb.push_str(vc_farkas_src_to_wire(t.src));
+                sb.push_str("\n");
+                i = i + 1;
+            }
+        },
+        .PCaseSplit(sp, lp, rp) => {
+            sb.push_str("CASE_SPLIT ");
+            sb.push_str(vc_pred_to_wire(sp));
+            sb.push_str("\nLEFT\n");
+            vc_write_proof(sb, lp);
+            sb.push_str("RIGHT\n");
+            vc_write_proof(sb, rp);
+            sb.push_str("END_SPLIT\n");
+        },
+        .PCong(steps) => {
+            sb.push_str("CONG ");
+            sb.push_str(Str.from_int(steps.len() - 1));
+            sb.push_str("\n");
+            var i = 1;
+            while i < steps.len() {
+                sb.push_str(vc_cong_step_to_wire(steps[i]));
+                sb.push_str("\n");
+                i = i + 1;
+            }
+            sb.push_str("END_CONG\n");
+        },
+        .PSpecUnfold(sym, sha, eq_p, sub) => {
+            sb.push_str("SPEC_UNFOLD ");
+            sb.push_str(sym);
+            sb.push_str(" ");
+            sb.push_str(sha);
+            sb.push_str(" ");
+            sb.push_str(vc_pred_to_wire(eq_p));
+            sb.push_str("\n");
+            vc_write_proof(sb, sub);
+            sb.push_str("END_UNFOLD\n");
+        },
+    }
+}
+
+@intent("Serialize a VcProof into canonical .bmcert v1 PROOF body lines")
+pub fn vc_proof_to_wire(p: VcProof) -> Str {
+    let sb = StrBuf.new();
+    vc_write_proof(sb, p);
+    return sb.finish();
+}
+
+@intent("Emit a single canonical BMCERT 1 certificate block ending in newline")
+pub fn vc_emit_cert(g: VcGoal, p: VcProof) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("BMCERT 1\nFN ");
+    sb.push_str(g.fn_key);
+    sb.push_str("\nCHECK ");
+    sb.push_str(g.check_id);
+    sb.push_str("\nDEPS ");
+    sb.push_str(Str.from_int(g.deps.len() - 1));
+    sb.push_str("\n");
+    var i = 1;
+    while i < g.deps.len() {
+        let d = g.deps[i];
+        sb.push_str("DEP ");
+        sb.push_str(d.sym);
+        sb.push_str(" ");
+        sb.push_str(d.kind);
+        sb.push_str(" ");
+        sb.push_str(d.sha256);
+        sb.push_str("\n");
+        i = i + 1;
+    }
+    sb.push_str("AXIOMS ");
+    sb.push_str(Str.from_int(g.axioms.len() - 1));
+    sb.push_str("\n");
+    i = 1;
+    while i < g.axioms.len() {
+        sb.push_str("AXIOM ");
+        sb.push_str(g.axioms[i]);
+        sb.push_str("\n");
+        i = i + 1;
+    }
+    sb.push_str("KNOWN ");
+    sb.push_str(Str.from_int(g.known.len() - 1));
+    sb.push_str("\n");
+    i = 1;
+    while i < g.known.len() {
+        sb.push_str("K ");
+        sb.push_str(Str.from_int(i - 1));
+        sb.push_str(" ");
+        sb.push_str(vc_pred_to_wire(g.known[i]));
+        sb.push_str("\n");
+        i = i + 1;
+    }
+    sb.push_str("GOAL ");
+    sb.push_str(vc_pred_to_wire(g.goal));
+    sb.push_str("\nPROOF_BEGIN\n");
+    vc_write_proof(sb, p);
+    sb.push_str("PROOF_END\n");
+    return sb.finish();
+}
+
+@intent("Concatenate a 1-indexed list of emitted BMCERT 1 blocks into one bundle")
+pub fn vc_emit_bundle(certs: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    var i = 1;
+    while i < certs.len() {
+        if i > 1 { sb.push_str("\n"); }
+        sb.push_str(certs[i]);
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+test "vc_cert serializes canonical wire syntax for expressions preds and proofs" {
+    let x: VcExpr = .VVar("x");
+    let min_i: VcExpr = .VInt("-9223372036854775808");
+    let ctor: VcExpr = .VCtor("Pt", ["", "x", "y"], [vc_seed_expr(), vc_int(1), vc_int(2)]);
+    let fld: VcExpr = .VField(ctor, "x");
+    assert_eq(vc_expr_to_wire(min_i), "-9223372036854775808");
+    assert_eq(vc_expr_to_wire(fld), "(field (ctor Pt x 1 y 2) x)");
+    assert(vc_expr_eq(x, .VVar("x")));
+    assert(vc_pred_eq(.VLe(x, vc_int(0)), .VLe(.VVar("x"), .VInt("0"))));
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    assert(vc_is_valid_sha256(sha));
+    assert(!vc_is_valid_sha256("abc"));
+    assert(vc_is_valid_ident("m::f#0"));
+    assert(!vc_is_valid_ident("0bad"));
+    var g = vc_seed_goal();
+    g.fn_key = "m::f";
+    g.check_id = "m::f#ens:pos";
+    g.deps.push(VcDep { sym: "m::s", kind: "body", sha256: sha });
+    assert(vc_has_body_dep(g.deps, "m::s", sha));
+    g.known.push(.VLe(vc_int(0), x));
+    g.goal = .VLe(vc_int(0), .VAdd(x, vc_int(1)));
+    let terms: List<VcFarkasTerm> = [
+        vc_seed_farkas_term(),
+        VcFarkasTerm { weight: 1, src: .FsKnown(0) },
+        VcFarkasTerm { weight: 1, src: .FsNegGoal },
+    ];
+    let cert = vc_emit_cert(g, .PFarkas(terms));
+    assert(vc_proof_to_wire(.PRefl).contains("REFL"));
+    assert(cert.starts_with("BMCERT 1\nFN m::f\nCHECK m::f#ens:pos\nDEPS 1\nDEP m::s body "));
+    assert(cert.contains("K 0 (le 0 x)\nGOAL (le 0 (+ x 1))\nPROOF_BEGIN\nFARKAS 2\nTERM 1 K 0\nTERM 1 NEG_GOAL\nPROOF_END\n"));
+    let bundle = vc_emit_bundle(["", cert, cert]);
+    assert(bundle.contains("PROOF_END\n\nBMCERT 1\n"));
+}

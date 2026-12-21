@@ -1,0 +1,454 @@
+module bitmunk.sema_contracts uses {}
+
+import ast
+import manifest_scan
+import sema_types
+
+@desc("Single-pass module symbol index for contract purity, cycle, and must-use checks")
+struct ScIndex {
+    aliases: List<BmAliasDecl>,
+    fn_names: List<Str>,
+    fn_rets: List<BmType>,
+    spec_names: List<Str>,
+    spec_fns: List<BmFnDecl>,
+    spec_files: List<Str>,
+    enum_vars: List<Str>,
+}
+
+@desc("Context for contract purity, soundness, hole, and must-use checks")
+struct ScCtx {
+    file: Str,
+    line: Int,
+    idx: ScIndex,
+    issues: List<SemaIssue>,
+    allow_holes: Bool,
+}
+
+@desc("State for 3-color DFS cycle detection across @spec functions")
+struct ScDfsState {
+    idx: ScIndex,
+    done: List<Str>,
+    issues: List<SemaIssue>,
+}
+
+@intent("Append a semantic issue to ScCtx")
+fn sc_err(ctx_in: ScCtx, code: Str, msg: Str) -> ScCtx {
+    var ctx = ctx_in;
+    ctx.issues.push(SemaIssue { code: code, msg: msg, file: ctx.file, line: ctx.line });
+    return ctx;
+}
+
+@intent("Build single-pass index of aliases, functions, @spec helpers, and enum variants")
+fn sc_build_index(all_mods: List<BmModule>) -> ScIndex {
+    var idx = ScIndex {
+        aliases: [ast_seed_alias()], fn_names: [""], fn_rets: [.TyUnit],
+        spec_names: [""], spec_fns: [ast_seed_fn()], spec_files: [""], enum_vars: [""],
+    };
+    var mi = 1;
+    while mi < all_mods.len() {
+        let m = all_mods[mi];
+        var ai = 1;
+        while ai < m.aliases.len() { idx.aliases.push(m.aliases[ai]); ai = ai + 1; }
+        var fi = 1;
+        while fi < m.fns.len() {
+            let fd = m.fns[fi];
+            idx.fn_names.push(fd.name);
+            idx.fn_rets.push(fd.ret_ty);
+            if fd.is_spec { idx.spec_names.push(fd.name); idx.spec_fns.push(fd); idx.spec_files.push(m.file); }
+            fi = fi + 1;
+        }
+        var ei = 1;
+        while ei < m.enums.len() {
+            let en = m.enums[ei]; var vi = 1;
+            while vi < en.variants.len() { idx.enum_vars.push(en.name + "::" + en.variants[vi].name); vi = vi + 1; }
+            ei = ei + 1;
+        }
+        mi = mi + 1;
+    }
+    return idx;
+}
+
+@intent("Look up a function return type in ScIndex or return TyUnit if absent")
+fn sc_lookup_ret_ty(idx: ScIndex, name: Str) -> BmType {
+    var i = 1;
+    while i < idx.fn_names.len() {
+        if idx.fn_names[i] == name { return idx.fn_rets[i]; }
+        i = i + 1;
+    }
+    return .TyUnit;
+}
+
+@intent("Check whether identifier is a forbidden capability namespace in contracts")
+fn sc_is_cap_ns(ns: Str) -> Bool {
+    return ns == "io" || ns == "fs" || ns == "net" || ns == "http" || ns == "env" || ns == "proc" || ns == "crypto" || ns == "secret" || ns == "Secret";
+}
+
+@intent("Check whether direct call name is forbidden as impure in contracts")
+fn sc_is_impure_call(name: Str) -> Bool {
+    return name == "println" || name == "eprintln" || name == "print" || name == "todo" || name == "unimplemented";
+}
+
+@intent("Check whether method name mutates receiver state")
+fn sc_is_mut_meth(meth: Str) -> Bool {
+    return meth == "push" || meth == "insert" || meth == "set" || meth == "pop" || meth == "remove" || meth == "clear" || meth == "append";
+}
+
+@intent("Check whether method name is a pure built-in supported by contract evaluators")
+fn sc_is_pure_meth(meth: Str) -> Bool {
+    return meth == "len" || meth == "is_empty" || meth == "is_some" || meth == "is_none" || meth == "contains" || meth == "starts_with" || meth == "ends_with" || meth == "trim" || meth == "slice";
+}
+
+@intent("Check whether direct call is a pure enum or builtin constructor")
+fn sc_is_pure_ctor(name: Str) -> Bool {
+    return name.starts_with(".") || name == "Ok" || name == "Err" || name == "Some";
+}
+
+@intent("Check contract/where purity and evaluator support on a list of expressions")
+fn sc_check_contract_exprs(ctx_in: ScCtx, es: List<BmExpr>, is_where: Bool) -> ScCtx {
+    var ctx = ctx_in; var i = 1;
+    while i < es.len() { ctx = sc_check_contract_expr(ctx, es[i], is_where); i = i + 1; }
+    return ctx;
+}
+
+@intent("Check method call purity and evaluator support inside a where or contract clause")
+fn sc_check_contract_method(ctx_in: ScCtx, recv: BmExpr, meth: Str, args: List<BmExpr>, is_where: Bool, is_gen: Bool) -> ScCtx {
+    var ctx = ctx_in;
+    let imp = if is_where { "E_IMPURE_WHERE" } else { "E_IMPURE_CONTRACT" };
+    let ns = match recv { .EIdent(n) => n, _ => "" };
+    if sc_is_cap_ns(ns) { ctx = sc_err(ctx, imp, "capability/module call `" + ns + "." + meth + "` is forbidden in contract"); }
+    else if sc_is_mut_meth(meth) { ctx = sc_err(ctx, imp, "mutating method `." + meth + "` is forbidden in contract"); }
+    else if is_gen { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "generic method `." + meth + "` is unsupported in contract"); }
+    else if !is_where && ns != "" && man_str_list_has(ctx.idx.enum_vars, ns + "::" + meth) { return sc_check_contract_exprs(ctx, args, is_where); }
+    else if !sc_is_pure_meth(meth) { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "unsupported method `." + meth + "` in contract"); }
+    return sc_check_contract_exprs(sc_check_contract_expr(ctx, recv, is_where), args, is_where);
+}
+
+@intent("Check direct call purity and evaluator support inside a where or contract clause")
+fn sc_check_contract_call(ctx_in: ScCtx, name: Str, args: List<BmExpr>, is_where: Bool, is_gen: Bool) -> ScCtx {
+    var ctx = ctx_in;
+    let imp = if is_where { "E_IMPURE_WHERE" } else { "E_IMPURE_CONTRACT" };
+    if sc_is_impure_call(name) { ctx = sc_err(ctx, imp, "impure call `" + name + "` is forbidden in contract"); }
+    else if is_gen { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "generic call `" + name + "` is unsupported in contract"); }
+    else if man_str_list_has(ctx.idx.spec_names, name) { return sc_check_contract_exprs(ctx, args, is_where); }
+    else if sc_is_pure_ctor(name) {
+        if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "constructor `" + name + "` is unsupported in where clause"); }
+    } else { ctx = sc_err(ctx, imp, "call to non-@spec function `" + name + "` is forbidden in contract"); }
+    return sc_check_contract_exprs(ctx, args, is_where);
+}
+
+@intent("Check purity and evaluator support of a where, requires, ensures, invariant, or @spec expression")
+fn sc_check_contract_expr(ctx_in: ScCtx, e: BmExpr, is_where: Bool) -> ScCtx {
+    var ctx = ctx_in;
+    let imp = if is_where { "E_IMPURE_WHERE" } else { "E_IMPURE_CONTRACT" };
+    return match e {
+        .ELitInt(_) => ctx, .ELitFloat(_) => ctx, .ELitDec(_) => ctx, .ELitDur(_) => ctx,
+        .ELitStr(_) => ctx, .ELitChar(_) => ctx, .ELitBool(_) => ctx, .EIdent(_) => ctx, .EPath(_, _) => ctx, .ENone => ctx,
+        .EUnary(_, x) => sc_check_contract_expr(ctx, x, is_where),
+        .EBinary(_, l, r) => sc_check_contract_expr(sc_check_contract_expr(ctx, l, is_where), r, is_where),
+        .EField(o, _) => sc_check_contract_expr(ctx, o, is_where),
+        .EMethod(r, m, a) => sc_check_contract_method(ctx, r, m, a, is_where, false),
+        .EMethodGen(r, m, _, a) => sc_check_contract_method(ctx, r, m, a, is_where, true),
+        .ECall(n, a) => sc_check_contract_call(ctx, n, a, is_where, false),
+        .ECallGen(n, _, a) => sc_check_contract_call(ctx, n, a, is_where, true),
+        .EDecide(_, c, q) => sc_check_contract_expr(sc_check_contract_expr(sc_err(ctx, imp, "AI call `decide` is forbidden in contract"), c, is_where), q, is_where),
+        .EAnswer(_, c, p) => sc_check_contract_expr(sc_check_contract_expr(sc_err(ctx, imp, "AI call `answer` is forbidden in contract"), c, is_where), p, is_where),
+        .EPar(_, _, _) => sc_err(ctx, imp, "`par` is forbidden in contract"),
+        .EParMap(_, _, _, _, _, _) => sc_err(ctx, imp, "`par_map` is forbidden in contract"),
+        .ERace(_, _, _) => sc_err(ctx, imp, "`race` is forbidden in contract"),
+        .EIndex(o, ix) => { if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "indexing is unsupported in where clause"); } return sc_check_contract_expr(sc_check_contract_expr(ctx, o, is_where), ix, is_where); },
+        .EStructLit(_, fs) => { if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "struct literal is unsupported in where clause"); } var i = 1; while i < fs.len() { ctx = sc_check_contract_expr(ctx, fs[i].value, is_where); i = i + 1; } return ctx; },
+        .EList(es) => { if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "list literal is unsupported in where clause"); } return sc_check_contract_exprs(ctx, es, is_where); },
+        .EIf(c, th, he, el) => {
+            if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "`if` expression is unsupported in where clause"); }
+            else if !he { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "`if` in contract requires an `else` branch"); }
+            ctx = sc_check_spec_stmts(sc_check_contract_expr(ctx, c, is_where), th); if he { ctx = sc_check_spec_stmts(ctx, el); } return ctx;
+        },
+        .EMatch(sc, arms) => {
+            if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "`match` expression is unsupported in where clause"); }
+            ctx = sc_check_contract_expr(ctx, sc, is_where); var i = 1; while i < arms.len() { ctx = sc_check_contract_expr(ctx, arms[i].body, is_where); i = i + 1; } return ctx;
+        },
+        .EBlock(ss) => { if is_where { ctx = sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "block expression is unsupported in where clause"); } return sc_check_spec_stmts(ctx, ss); },
+        .EHole(nm) => if !ctx.allow_holes { sc_err(ctx, "E_UNSOLVED_HOLE", "unsolved hole '?" + nm + "' in contract") } else { sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "hole expression is unsupported in contract") },
+        .EProbe(_) => sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "probe expression is unsupported in contract"),
+        .ETry(_) => sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "try operator '?' is unsupported in contract"),
+        .ETaggedStr(_, _) => sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "tagged string is unsupported in contract"),
+        .EClosure(_, _, _, _) => sc_err(ctx, "E_UNSUPPORTED_CONTRACT_EXPR", "closure is unsupported in contract"),
+    };
+}
+
+@intent("Check statements inside a @spec function body or contract block for purity")
+fn sc_check_spec_stmts(ctx_in: ScCtx, ss: List<BmStmt>) -> ScCtx {
+    var ctx = ctx_in; var i = 1;
+    while i < ss.len() {
+        match ss[i] {
+            .SLet(_, _, _, _, val) => { ctx = sc_check_contract_expr(ctx, val, false); },
+            .SAssign(_, val) => { ctx = sc_check_contract_expr(sc_err(ctx, "E_IMPURE_CONTRACT", "assignment is forbidden in @spec/contract"), val, false); },
+            .SReturn(has_v, v) => { if has_v { ctx = sc_check_contract_expr(ctx, v, false); } },
+            .SYield(v) => { ctx = sc_check_contract_expr(ctx, v, false); },
+            .SWhile(c, invs, body) => { ctx = sc_check_spec_stmts(sc_check_contract_exprs(sc_check_contract_expr(sc_err(ctx, "E_IMPURE_CONTRACT", "loop `while` is forbidden in @spec/contract"), c, false), invs, false), body); },
+            .SFor(_, it, body) => { ctx = sc_check_spec_stmts(sc_check_contract_expr(sc_err(ctx, "E_IMPURE_CONTRACT", "loop `for` is forbidden in @spec/contract"), it, false), body); },
+            .SDefer(body) => { ctx = sc_check_spec_stmts(sc_err(ctx, "E_IMPURE_CONTRACT", "`defer` is forbidden in @spec/contract"), body); },
+            .SExpr(ex, _) => { ctx = sc_check_contract_expr(ctx, ex, false); },
+            .SBreak => { ctx = sc_err(ctx, "E_IMPURE_CONTRACT", "`break` is forbidden in @spec/contract"); },
+            .SContinue => { ctx = sc_err(ctx, "E_IMPURE_CONTRACT", "`continue` is forbidden in @spec/contract"); },
+        }
+        i = i + 1;
+    }
+    return ctx;
+}
+
+@intent("Append unique @spec call target to list")
+fn sc_push_uniq_spec(out_in: List<Str>, specs: List<Str>, name: Str) -> List<Str> {
+    var out = out_in;
+    if man_str_list_has(specs, name) && !man_str_list_has(out, name) { out.push(name); }
+    return out;
+}
+
+@intent("Collect @spec call targets inside an expression list")
+fn sc_calls_in_exprs(out_in: List<Str>, specs: List<Str>, es: List<BmExpr>) -> List<Str> {
+    var out = out_in; var i = 1;
+    while i < es.len() { out = sc_calls_in_expr(out, specs, es[i]); i = i + 1; }
+    return out;
+}
+
+@intent("Collect @spec call targets inside an expression")
+fn sc_calls_in_expr(out_in: List<Str>, specs: List<Str>, e: BmExpr) -> List<Str> {
+    var out = out_in;
+    match e {
+        .ECall(n, args) => { out = sc_calls_in_exprs(sc_push_uniq_spec(out, specs, n), specs, args); },
+        .ECallGen(n, _, args) => { out = sc_calls_in_exprs(sc_push_uniq_spec(out, specs, n), specs, args); },
+        .EMethod(r, _, args) => { out = sc_calls_in_exprs(sc_calls_in_expr(out, specs, r), specs, args); },
+        .EMethodGen(r, _, _, args) => { out = sc_calls_in_exprs(sc_calls_in_expr(out, specs, r), specs, args); },
+        .EUnary(_, x) => { out = sc_calls_in_expr(out, specs, x); },
+        .EBinary(_, l, r) => { out = sc_calls_in_expr(sc_calls_in_expr(out, specs, l), specs, r); },
+        .EField(o, _) => { out = sc_calls_in_expr(out, specs, o); },
+        .EIndex(o, ix) => { out = sc_calls_in_expr(sc_calls_in_expr(out, specs, o), specs, ix); },
+        .EStructLit(_, fs) => { var i = 1; while i < fs.len() { out = sc_calls_in_expr(out, specs, fs[i].value); i = i + 1; } },
+        .EList(es) => { out = sc_calls_in_exprs(out, specs, es); },
+        .EIf(c, th, he, el) => { out = sc_calls_in_stmts(sc_calls_in_expr(out, specs, c), specs, th); if he { out = sc_calls_in_stmts(out, specs, el); } },
+        .EMatch(sc, arms) => { out = sc_calls_in_expr(out, specs, sc); var i = 1; while i < arms.len() { out = sc_calls_in_expr(out, specs, arms[i].body); i = i + 1; } },
+        .EBlock(ss) => { out = sc_calls_in_stmts(out, specs, ss); },
+        .EProbe(x) => { out = sc_calls_in_expr(out, specs, x); },
+        _ => {},
+    }
+    return out;
+}
+
+@intent("Collect @spec call targets inside a statement list")
+fn sc_calls_in_stmts(out_in: List<Str>, specs: List<Str>, ss: List<BmStmt>) -> List<Str> {
+    var out = out_in; var i = 1;
+    while i < ss.len() {
+        match ss[i] {
+            .SLet(_, _, _, _, v) => { out = sc_calls_in_expr(out, specs, v); },
+            .SAssign(_, v) => { out = sc_calls_in_expr(out, specs, v); },
+            .SReturn(h, v) => { if h { out = sc_calls_in_expr(out, specs, v); } },
+            .SYield(v) => { out = sc_calls_in_expr(out, specs, v); },
+            .SWhile(c, invs, b) => { out = sc_calls_in_stmts(sc_calls_in_exprs(sc_calls_in_expr(out, specs, c), specs, invs), specs, b); },
+            .SFor(_, it, b) => { out = sc_calls_in_stmts(sc_calls_in_expr(out, specs, it), specs, b); },
+            .SDefer(b) => { out = sc_calls_in_stmts(out, specs, b); },
+            .SExpr(ex, _) => { out = sc_calls_in_expr(out, specs, ex); },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Copy a 1-indexed Str list appending one item for immutable DFS stacks")
+fn sc_copy_push_str(xs: List<Str>, item: Str) -> List<Str> {
+    var out: List<Str> = [""]; var i = 1;
+    while i < xs.len() { out.push(xs[i]); i = i + 1; }
+    out.push(item); return out;
+}
+
+@intent("Find index of a @spec function in ScIndex or 0 if absent")
+fn sc_spec_idx(names: List<Str>, target: Str) -> Int {
+    var i = 1;
+    while i < names.len() { if names[i] == target { return i; } i = i + 1; }
+    return 0;
+}
+
+@intent("Run 3-color DFS from a @spec function to reject direct or mutual recursion cycles")
+fn sc_dfs_spec(st_in: ScDfsState, idx: Int, visiting: List<Str>) -> ScDfsState {
+    var st = st_in;
+    let name = st.idx.spec_names[idx];
+    if man_str_list_has(st.done, name) { return st; }
+    let next_vis = sc_copy_push_str(visiting, name);
+    let fd = st.idx.spec_fns[idx];
+    var callees = sc_calls_in_stmts([""], st.idx.spec_names, fd.body);
+    var ri = 1; while ri < fd.requires_clauses.len() { callees = sc_calls_in_expr(callees, st.idx.spec_names, fd.requires_clauses[ri].expr); ri = ri + 1; }
+    var ei = 1; while ei < fd.ensures_clauses.len() { callees = sc_calls_in_expr(callees, st.idx.spec_names, fd.ensures_clauses[ei].expr); ei = ei + 1; }
+    var ci = 1;
+    while ci < callees.len() {
+        let tgt = callees[ci];
+        if man_str_list_has(next_vis, tgt) {
+            st.issues.push(SemaIssue { code: "E_CYCLIC_SPEC", msg: "cyclic @spec recursion: `" + name + "` calls `" + tgt + "`", file: st.idx.spec_files[idx], line: fd.start_line });
+        } else if !man_str_list_has(st.done, tgt) {
+            let tidx = sc_spec_idx(st.idx.spec_names, tgt);
+            if tidx >= 1 { st = sc_dfs_spec(st, tidx, next_vis); }
+        }
+        ci = ci + 1;
+    }
+    if !man_str_list_has(st.done, name) { st.done.push(name); }
+    return st;
+}
+
+@intent("Check whether a BmType unwraps through aliases to Result or Decision")
+fn sc_is_must_use_ty(aliases: List<BmAliasDecl>, ty: BmType) -> Bool {
+    return match st_peel_alias(aliases, ty) { .TyResult(_, _) => true, .TyDecision(_) => true, _ => false };
+}
+
+@intent("Check whether an expression produces a must-use Result or Decision value")
+fn sc_expr_is_must_use(ctx: ScCtx, e: BmExpr) -> Bool {
+    return match e {
+        .EDecide(_, _, _) => true, .EAnswer(_, _, _) => true,
+        .ECall(name, _) => name == "Ok" || name == "Err" || name == ".Ok" || name == ".Err" || sc_is_must_use_ty(ctx.idx.aliases, sc_lookup_ret_ty(ctx.idx, name)),
+        .ECallGen(name, _, _) => sc_is_must_use_ty(ctx.idx.aliases, sc_lookup_ret_ty(ctx.idx, name)),
+        .EMethodGen(recv, meth, _, _) => { let ns = match recv { .EIdent(n) => n, _ => "" }; return (ns == "Json" || ns == "json") && meth == "decode_validated"; },
+        .EMethod(recv, meth, _) => { let ns = match recv { .EIdent(n) => n, _ => "" }; return ns == "Untrusted" && meth == "validate"; },
+        .EIf(_, th, he, el) => he && th.len() == 2 && el.len() == 2 && (match th[1] { .SExpr(x, _) => sc_expr_is_must_use(ctx, x), _ => false }) && (match el[1] { .SExpr(x, _) => sc_expr_is_must_use(ctx, x), _ => false }),
+        _ => false,
+    };
+}
+
+@intent("Check whether an expression is a control-flow container rather than a bare value call")
+fn sc_is_ctrl_expr(e: BmExpr) -> Bool {
+    return match e { .EIf(_, _, _, _) => true, .EMatch(_, _) => true, .EBlock(_) => true, _ => false };
+}
+
+@intent("Walk a 1-indexed expression list inside fn or test bodies")
+fn sc_walk_body_exprs(ctx_in: ScCtx, es: List<BmExpr>) -> ScCtx {
+    var ctx = ctx_in; var i = 1;
+    while i < es.len() { ctx = sc_walk_body_expr(ctx, es[i]); i = i + 1; }
+    return ctx;
+}
+
+@intent("Walk an expression for unsolved holes and nested body invariants or must-use statements")
+fn sc_walk_body_expr(ctx_in: ScCtx, e: BmExpr) -> ScCtx {
+    var ctx = ctx_in;
+    return match e {
+        .EHole(nm) => if !ctx.allow_holes { sc_err(ctx, "E_UNSOLVED_HOLE", "unsolved hole '?" + nm + "' cannot remain when holes are disallowed") } else { ctx },
+        .EProbe(x) => sc_walk_body_expr(ctx, x), .EUnary(_, x) => sc_walk_body_expr(ctx, x),
+        .EBinary(_, l, r) => sc_walk_body_expr(sc_walk_body_expr(ctx, l), r), .ETry(x) => sc_walk_body_expr(ctx, x),
+        .EField(o, _) => sc_walk_body_expr(ctx, o), .EIndex(o, ix) => sc_walk_body_expr(sc_walk_body_expr(ctx, o), ix),
+        .ECall(_, args) => sc_walk_body_exprs(ctx, args), .ECallGen(_, _, args) => sc_walk_body_exprs(ctx, args),
+        .EMethod(r, _, args) => sc_walk_body_exprs(sc_walk_body_expr(ctx, r), args),
+        .EMethodGen(r, _, _, args) => sc_walk_body_exprs(sc_walk_body_expr(ctx, r), args),
+        .EStructLit(_, fs) => { var i = 1; while i < fs.len() { ctx = sc_walk_body_expr(ctx, fs[i].value); i = i + 1; } return ctx; },
+        .EList(es) => sc_walk_body_exprs(ctx, es),
+        .ETaggedStr(_, parts) => { var i = 1; while i < parts.len() { if parts[i].is_expr { ctx = sc_walk_body_expr(ctx, parts[i].expr); } i = i + 1; } return ctx; },
+        .EClosure(_, _, _, body) => sc_walk_body_expr(ctx, body),
+        .EPar(fs, hto, to) => { var i = 1; while i < fs.len() { ctx = sc_walk_body_expr(ctx, fs[i].expr); i = i + 1; } if hto { ctx = sc_walk_body_expr(ctx, to); } return ctx; },
+        .EParMap(ls, hl, lm, ht, to, mp) => { ctx = sc_walk_body_expr(ctx, ls); if hl { ctx = sc_walk_body_expr(ctx, lm); } if ht { ctx = sc_walk_body_expr(ctx, to); } return sc_walk_body_expr(ctx, mp); },
+        .ERace(bs, ht, to) => { ctx = sc_walk_body_exprs(ctx, bs); if ht { ctx = sc_walk_body_expr(ctx, to); } return ctx; },
+        .EIf(c, th, he, el) => { ctx = sc_walk_body_stmts(sc_walk_body_expr(ctx, c), th, true); if he { ctx = sc_walk_body_stmts(ctx, el, true); } return ctx; },
+        .EMatch(sc, arms) => { ctx = sc_walk_body_expr(ctx, sc); var i = 1; while i < arms.len() { ctx = sc_walk_body_expr(ctx, arms[i].body); i = i + 1; } return ctx; },
+        .EDecide(_, c, q) => sc_walk_body_expr(sc_walk_body_expr(ctx, c), q),
+        .EAnswer(_, c, p) => sc_walk_body_expr(sc_walk_body_expr(ctx, c), p),
+        .EBlock(ss) => sc_walk_body_stmts(ctx, ss, true),
+        _ => ctx,
+    };
+}
+
+@intent("Walk fn/test statements checking loop invariants, unsolved holes, and unused must-use values")
+fn sc_walk_body_stmts(ctx_in: ScCtx, ss: List<BmStmt>, in_val_pos: Bool) -> ScCtx {
+    var ctx = ctx_in; var i = 1;
+    while i < ss.len() {
+        match ss[i] {
+            .SLet(_, _, _, _, v) => { ctx = sc_walk_body_expr(ctx, v); },
+            .SAssign(l, r) => { ctx = sc_walk_body_expr(sc_walk_body_expr(ctx, l), r); },
+            .SReturn(h, v) => { if h { ctx = sc_walk_body_expr(ctx, v); } },
+            .SYield(v) => { ctx = sc_walk_body_expr(ctx, v); },
+            .SWhile(c, invs, b) => { ctx = sc_walk_body_stmts(sc_check_contract_exprs(sc_walk_body_expr(ctx, c), invs, false), b, false); },
+            .SFor(_, it, b) => { ctx = sc_walk_body_stmts(sc_walk_body_expr(ctx, it), b, false); },
+            .SDefer(b) => { ctx = sc_walk_body_stmts(ctx, b, false); },
+            .SExpr(ex, semi) => {
+                let is_val_tail = in_val_pos && ss.len() == 2 && !semi;
+                if !is_val_tail && (semi || (!in_val_pos && !sc_is_ctrl_expr(ex))) && sc_expr_is_must_use(ctx, ex) {
+                    ctx = sc_err(ctx, "E_UNUSED_MUST_USE", "unused Result or Decision value; handle it, propagate with '?', or bind with 'let _ = ...'");
+                }
+                ctx = sc_walk_body_expr(ctx, ex);
+            },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    return ctx;
+}
+
+@intent("Check all where clauses, contracts, @spec cycles, unsolved holes, and must-use values in a module")
+pub fn sc_check_module_contracts(m: BmModule, all_mods: List<BmModule>, allow_holes: Bool) -> List<SemaIssue> {
+    let idx = sc_build_index(all_mods);
+    var ctx = ScCtx { file: m.file, line: 1, idx: idx, issues: [st_seed_issue()], allow_holes: allow_holes };
+    var ai = 1; while ai < m.aliases.len() { let al = m.aliases[ai]; ctx.line = al.line; if al.has_where { ctx = sc_check_contract_expr(ctx, al.where_expr, true); } ai = ai + 1; }
+    var si = 1; while si < m.structs.len() { let sd = m.structs[si]; ctx.line = sd.line; if sd.has_where { ctx = sc_check_contract_expr(ctx, sd.where_expr, true); } si = si + 1; }
+    var fi = 1;
+    while fi < m.fns.len() {
+        let fd = m.fns[fi]; ctx.line = fd.start_line;
+        var ri = 1; while ri < fd.requires_clauses.len() { ctx.line = fd.requires_clauses[ri].line; ctx = sc_check_contract_expr(ctx, fd.requires_clauses[ri].expr, false); ri = ri + 1; }
+        var ei = 1; while ei < fd.ensures_clauses.len() { ctx.line = fd.ensures_clauses[ei].line; ctx = sc_check_contract_expr(ctx, fd.ensures_clauses[ei].expr, false); ei = ei + 1; }
+        ctx.line = fd.start_line;
+        if fd.is_spec { ctx = sc_check_spec_stmts(ctx, fd.body); }
+        else { ctx = sc_walk_body_stmts(ctx, fd.body, false); }
+        fi = fi + 1;
+    }
+    var ti = 1;
+    while ti < m.tests.len() {
+        let td = m.tests[ti]; ctx.line = td.line;
+        var ki = 1; while ki < td.mocks.len() { ctx = sc_walk_body_expr(ctx, td.mocks[ki].expr); ki = ki + 1; }
+        ctx = sc_walk_body_stmts(ctx, td.body, false); ti = ti + 1;
+    }
+    var dfs = ScDfsState { idx: idx, done: [""], issues: ctx.issues };
+    var di = 1;
+    while di < idx.spec_names.len() {
+        if idx.spec_files[di] == m.file && !man_str_list_has(dfs.done, idx.spec_names[di]) { dfs = sc_dfs_spec(dfs, di, [""]); }
+        di = di + 1;
+    }
+    return dfs.issues;
+}
+
+@intent("Join issue diagnostic codes with pipe separators for inline contract tests")
+fn sc_codes(iss: List<SemaIssue>) -> Str {
+    let sb = StrBuf.new(); var i = 1;
+    while i < iss.len() { sb.push(iss[i].code + "|"); i = i + 1; }
+    return sb.finish();
+}
+
+test "sema_contracts checks purity and unsupported expressions in where and contracts" {
+    var m = ast_empty_module("sc_pure", "sc_pure.bm");
+    m.aliases.push(BmAliasDecl { name: "OkEmail", target: .TyNamed("Str"), has_where: true, where_expr: .EMethod(.EIdent("self"), "contains", [.ENone, .ELitStr("@")]), line: 1 });
+    m.aliases.push(BmAliasDecl { name: "OkSpec", target: .TyNamed("Int"), has_where: true, where_expr: .ECall("is_pos", [.ENone, .EIdent("self")]), line: 2 });
+    m.aliases.push(BmAliasDecl { name: "BadImp", target: .TyNamed("Str"), has_where: true, where_expr: .ECall("println", [.ENone, .EIdent("self")]), line: 3 });
+    m.aliases.push(BmAliasDecl { name: "BadUnsup", target: .TyNamed("Int"), has_where: true, where_expr: .EIndex(.EIdent("xs"), .ELitInt(0)), line: 4 });
+    var sf = ast_seed_fn(); sf.name = "is_pos"; sf.is_spec = true; sf.start_line = 5; sf.ret_ty = .TyNamed("Bool");
+    sf.params.push(BmParam { name: "x", ty: .TyNamed("Int") }); sf.body.push(.SReturn(true, .EBinary(.Gt, .EIdent("x"), .ELitInt(0)))); m.fns.push(sf);
+    var gf = ast_seed_fn(); gf.name = "good_fn"; gf.start_line = 10; gf.ret_ty = .TyNamed("Int"); gf.params.push(BmParam { name: "x", ty: .TyNamed("Int") });
+    gf.requires_clauses.push(BmContractClause { label: "r1", expr: .ECall("is_pos", [.ENone, .EIdent("x")]), line: 10 }); gf.body.push(.SReturn(true, .EIdent("x"))); m.fns.push(gf);
+    var bf = ast_seed_fn(); bf.name = "bad_fn"; bf.start_line = 15; bf.ret_ty = .TyNamed("Int");
+    bf.requires_clauses.push(BmContractClause { label: "r_fs", expr: .EMethod(.EIdent("fs"), "read_to_str", [.ENone, .ELitStr("a")]), line: 15 });
+    bf.ensures_clauses.push(BmContractClause { label: "e_m", expr: .EMethod(.EIdent("x"), "bogus", [.ENone]), line: 16 });
+    bf.body.push(.SWhile(.ELitBool(false), [.ENone, .ECall("good_fn", [.ENone, .ELitInt(1)])], [.SBreak])); bf.body.push(.SReturn(true, .ELitInt(0))); m.fns.push(bf);
+    let codes = sc_codes(sc_check_module_contracts(m, [ast_empty_module("", ""), m], false));
+    assert(codes.contains("E_IMPURE_WHERE") && codes.contains("E_UNSUPPORTED_CONTRACT_EXPR") && codes.contains("E_IMPURE_CONTRACT"), "purity & unsupported");
+}
+
+test "sema_contracts detects cyclic specs unsolved holes and unused must-use values" {
+    var m = ast_empty_module("sc_snd", "sc_snd.bm");
+    var a = ast_seed_fn(); a.name = "spec_a"; a.is_spec = true; a.start_line = 1; a.ret_ty = .TyNamed("Bool"); a.body.push(.SReturn(true, .ECall("spec_b", [.ENone]))); m.fns.push(a);
+    var b = ast_seed_fn(); b.name = "spec_b"; b.is_spec = true; b.start_line = 4; b.ret_ty = .TyNamed("Bool"); b.body.push(.SReturn(true, .ECall("spec_a", [.ENone]))); m.fns.push(b);
+    var rf = ast_seed_fn(); rf.name = "fallible"; rf.start_line = 8; rf.ret_ty = .TyResult(.TyNamed("Int"), .TyNamed("Str")); rf.body.push(.SReturn(true, .ECall("Ok", [.ENone, .ELitInt(1)]))); m.fns.push(rf);
+    var u = ast_seed_fn(); u.name = "use_bad"; u.start_line = 12; u.ret_ty = .TyUnit;
+    u.body.push(.SExpr(.ECall("fallible", [.ENone]), true));
+    u.body.push(.SExpr(.EDecide(.TyNamed("Bool"), .ELitStr("c"), .ELitStr("q")), true));
+    u.body.push(.SLet(false, "_", false, .TyUnit, .ECall("fallible", [.ENone])));
+    u.body.push(.SLet(false, "h", false, .TyNamed("Int"), .EHole("todo_x")));
+    m.fns.push(u);
+    let strict_codes = sc_codes(sc_check_module_contracts(m, [ast_empty_module("", ""), m], false));
+    assert(strict_codes.contains("E_CYCLIC_SPEC") && strict_codes.contains("E_UNSOLVED_HOLE") && strict_codes.contains("E_UNUSED_MUST_USE"), "soundness checks");
+    assert(!sc_codes(sc_check_module_contracts(m, [ast_empty_module("", ""), m], true)).contains("E_UNSOLVED_HOLE"), "allow_holes permits holes");
+    var ok_m = ast_empty_module("sc_ok", "sc_ok.bm");
+    var ok_f = ast_seed_fn(); ok_f.name = "ok_res"; ok_f.start_line = 1; ok_f.ret_ty = .TyResult(.TyNamed("Int"), .TyNamed("Str"));
+    ok_f.body.push(.SReturn(true, .EIf(.ELitBool(true), [.SBreak, .SExpr(.ECall("Ok", [.ENone, .ELitInt(1)]), false)], true, [.SBreak, .SExpr(.ECall("Err", [.ENone, .ELitStr("e")]), false)])));
+    ok_m.fns.push(ok_f);
+    assert_eq(sc_codes(sc_check_module_contracts(ok_m, [ast_empty_module("", ""), ok_m], false)), "");
+}

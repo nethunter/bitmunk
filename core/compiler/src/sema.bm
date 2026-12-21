@@ -7,6 +7,9 @@ import manifest
 import sema_types
 import sema_flow
 import sema_arch
+import sema_contracts
+import typecheck
+import mir_lower
 
 @desc("Structured compiler diagnostic serialized deterministically to JSON")
 pub struct Diag {
@@ -43,6 +46,11 @@ pub fn sema_seed_diag() -> Diag {
 @intent("Construct an error diagnostic record")
 pub fn sema_err(code: Str, msg: Str, file: Str, line: Int, col: Int) -> Diag {
     return Diag { severity: "error", code: code, message: msg, file: file, line: line, col: col };
+}
+
+@intent("Construct an informational diagnostic record")
+pub fn sema_info(code: Str, msg: Str, file: Str, line: Int, col: Int) -> Diag {
+    return Diag { severity: "info", code: code, message: msg, file: file, line: line, col: col };
 }
 
 @intent("Append SemaIssue items into a 1-indexed Diag list")
@@ -91,13 +99,16 @@ pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_line
         if tr.uses_ai { uses_ai = true; }
         diags = sema_append_issues(diags, tr.issues);
         diags = sema_append_issues(diags, sf_check_module_flow(m, mods));
+        diags = sema_append_issues(diags, sc_check_module_contracts(m, mods, false));
+        diags = sema_append_issues(diags, tc_check_module(m, mods));
+        let _mir = mir_lower_module(m, mods);
         mi = mi + 1;
     }
     return SemaResult { ok: diags.len() == 1, uses_ai: uses_ai, diags: diags };
 }
 
-@intent("Run full project-level semantic, flow, arch, security, symbol-map, and liveness analysis")
-pub fn sema_check_project(
+@intent("Run full project-level semantic, flow, arch, security, symbol-map, and liveness analysis with hole policy")
+pub fn sema_check_project_opts(
     proj_dir: Str,
     root_mods: List<BmModule>,
     dep_mods: List<BmModule>,
@@ -105,6 +116,7 @@ pub fn sema_check_project(
     m: AcornManifest,
     allow_untested: Bool,
     is_lib: Bool,
+    allow_holes: Bool,
 ) -> SemaProjRes {
     var all_mods: List<BmModule> = [ast_empty_module("", "")];
     var ri = 1;
@@ -119,6 +131,9 @@ pub fn sema_check_project(
         if tr.uses_ai { uses_ai = true; }
         diags = sema_append_issues(diags, tr.issues);
         diags = sema_append_issues(diags, sf_check_module_flow(all_mods[mi], all_mods));
+        diags = sema_append_issues(diags, sc_check_module_contracts(all_mods[mi], all_mods, allow_holes));
+        diags = sema_append_issues(diags, tc_check_module(all_mods[mi], all_mods));
+        let _mir = mir_lower_module(all_mods[mi], all_mods);
         mi = mi + 1;
     }
     let arch_issues = sema_check_arch(proj_dir, root_mods, dep_mods, dep_names, m, allow_untested, is_lib);
@@ -134,6 +149,19 @@ pub fn sema_check_project(
         cov_sites: cov_sites,
         symbol_map_json: smap_json,
     };
+}
+
+@intent("Run full project-level semantic analysis with holes disallowed")
+pub fn sema_check_project(
+    proj_dir: Str,
+    root_mods: List<BmModule>,
+    dep_mods: List<BmModule>,
+    dep_names: List<Str>,
+    m: AcornManifest,
+    allow_untested: Bool,
+    is_lib: Bool,
+) -> SemaProjRes {
+    return sema_check_project_opts(proj_dir, root_mods, dep_mods, dep_names, m, allow_untested, is_lib, false);
 }
 
 @intent("Escape a string for valid JSON output")
@@ -184,6 +212,18 @@ pub fn sema_fix_hint(code: Str, msg: Str) -> Str {
         "E_TAINT_VIOLATION" => "Validate Untrusted<T> via Untrusted.validate(x)? or Json.decode_validated<T>(x)? first.",
         "E_SECRET_LEAK" => "Redact secrets or unwrap only inside Secret.expose(s, fn(raw: Str) -> R { ... }).",
         "E_TAUTOLOGICAL_TEST" => "Add real assertions comparing computed outputs to expected values.",
+        "E_IMPURE_WHERE" => "Remove I/O, AI, concurrency, mutation, and non-@spec calls from 'where' clauses.",
+        "E_IMPURE_CONTRACT" => "Keep requires/ensures/invariant/@spec pure: remove I/O, AI, concurrency, mutation, loops, assignments, and non-@spec calls.",
+        "E_UNSUPPORTED_CONTRACT_EXPR" => "Use only supported pure expressions and built-in methods (.len, .is_empty, .is_some, .is_none, .contains, .starts_with, .ends_with, .trim, .slice) in contracts and 'where' clauses.",
+        "E_CYCLIC_SPEC" => "Break the recursion cycle between @spec functions so every @spec helper forms a DAG.",
+        "E_UNSOLVED_HOLE" => "Replace the '?' hole with a concrete expression, or pass '--allow-holes' during development.",
+        "I_HOLE" => "Replace the '?' hole with a concrete expression, or keep '--allow-holes' during development.",
+        "E_VERIFICATION_FAILED" => msg,
+        "E_VERIFICATION_BUDGET" => "Simplify contracts, factor helper @spec lemmas, or raise '--step-limit <N>'.",
+        "E_CERT_INVALID" => "Re-run with '--no-cache' to regenerate certificates; if this persists, report a verifier mismatch.",
+        "E_VERIFIER_MISSING" => "Build bitmunk-core ('bin/bitmunk build core/verifier -o bin/bitmunk-core') or add it to PATH.",
+        "E_UNUSED_MUST_USE" => "Handle the Result or Decision value, propagate it with '?', or explicitly discard it with 'let _ = ...'.",
+        "E_NON_EXHAUSTIVE_MATCH" => "Add the missing match arms to cover every variant/value, or add a catch-all '_ => ...' arm.",
         _ => "Run 'bitmunk check --json' after addressing the diagnostic.",
     };
 }

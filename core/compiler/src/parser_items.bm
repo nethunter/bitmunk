@@ -169,8 +169,20 @@ fn p_parse_alias(p_in: Parser, line: Int) -> PAliasRes {
     return PAliasRes { p: p, al: BmAliasDecl { name: nr.val, target: tr.ty, has_where: has_where, where_expr: where_expr, line: line } };
 }
 
-@intent("Parse a function declaration rejecting mut parameters")
-fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, allow_untested: Bool, start_line: Int) -> PFnRes {
+@intent("Check whether parenthesized identifier after requires/ensures is a clause label rather than an expression")
+fn p_is_contract_label(p: Parser) -> Bool {
+    if !p_at(p, .LParen) || p_peek_at(p, 1).kind != .Ident || p_peek_at(p, 2).kind != .RParen { return false; }
+    let nxt = p_peek_at(p, 3).kind;
+    if nxt == .LBrace || nxt == .KwRequires || nxt == .KwEnsures || nxt == .Eof { return false; }
+    if nxt == .Dot || nxt == .LBracket || nxt == .LParen || nxt == .Question { return false; }
+    if nxt == .AndAnd || nxt == .OrOr || nxt == .EqEq || nxt == .BangEq { return false; }
+    if nxt == .Lt || nxt == .LtEq || nxt == .Gt || nxt == .GtEq { return false; }
+    if nxt == .Plus || nxt == .Minus || nxt == .Star || nxt == .Slash || nxt == .Percent { return false; }
+    return true;
+}
+
+@intent("Parse a function declaration with contracts and attributes while rejecting mut parameters")
+fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, attrs: PAttrInfo, start_line: Int) -> PFnRes {
     var p = p_bump(p_in);
     let nr = p_expect_name(p, "function name");
     p = p_skip_type_params(nr.p);
@@ -193,14 +205,29 @@ fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, allow_untested: Bool, s
         p = rr.p;
         ret_ty = rr.ty;
     }
+    var reqs: List<BmContractClause> = [ast_seed_contract_clause()];
+    var enss: List<BmContractClause> = [ast_seed_contract_clause()];
     while p.ok && (p_at(p, .KwRequires) || p_at(p, .KwEnsures)) {
-        let cr = p_parse_expr_no_struct(p_bump(p));
+        let kw = p_peek(p);
+        let is_req = kw.kind == .KwRequires;
+        p = p_bump(p);
+        var lbl = "";
+        if p_is_contract_label(p) {
+            let lr = p_expect_name(p_bump(p), "contract label");
+            lbl = lr.val;
+            p = p_expect(lr.p, .RParen, "`)`");
+        } else if is_req { lbl = "req_" + Str.from_int(reqs.len()); }
+        else { lbl = "ens_" + Str.from_int(enss.len()); }
+        let cr = p_parse_expr_no_struct(p);
         p = cr.p;
+        let cl = BmContractClause { label: lbl, expr: cr.expr, line: kw.line };
+        if is_req { reqs.push(cl); } else { enss.push(cl); }
     }
     let br = p_parse_block(p);
     let end_line = p_peek_at(br.p, 0 - 1).line;
     let decl = BmFnDecl {
-        name: nr.val, module_name: mod_name, is_pub: is_pub, allow_untested: allow_untested,
+        name: nr.val, module_name: mod_name, is_pub: is_pub, allow_untested: attrs.allow_untested,
+        requires_clauses: reqs, ensures_clauses: enss, is_verified: attrs.is_verified, is_spec: attrs.is_spec,
         params: params, ret_ty: ret_ty, body: br.stmts,
         start_line: start_line, end_line: end_line,
     };
@@ -297,7 +324,7 @@ pub fn parse_source(src: Str, file_label: Str) -> ParseModResult {
             let alr = p_parse_alias(p, t.line);
             p = alr.p; m.aliases.push(alr.al);
         } else if t.kind == .KwFn {
-            let fr = p_parse_fn(p, m.name, is_pub, ar.allow_untested, t.line);
+            let fr = p_parse_fn(p, m.name, is_pub, ar, t.line);
             p = fr.p; m.fns.push(fr.fd);
         } else if t.kind == .KwTest {
             let tr = p_parse_test(p, m.name, ar.is_live_ai, t.line);
@@ -331,6 +358,15 @@ test "parse_source parses dot headers dot variants mocks and rejects Rust top it
     assert(!res.mod_val.tests[1].mocks[1].is_answer, "first mock is decide");
     assert(res.mod_val.tests[1].mocks[2].is_answer, "second mock is answer");
     assert(res.mod_val.tests[2].is_live_ai, "live_ai test flag preserved");
+    let csrc = "module c uses {}\n@verified @spec fn pos(x: Int) -> Int requires (nz) x > 0 requires x < 10 ensures (ge) x >= 1 ensures x > 0 { return x; }\nfn b(ok: Bool) -> Bool requires (ok) { return ok; }\nfn d(ok: Bool) -> Bool requires (ok) && true { return ok; }";
+    let cres = parse_source(csrc, "c.bm");
+    assert(cres.ok && cres.mod_val.fns[1].is_verified && cres.mod_val.fns[1].is_spec, "verified and spec flags");
+    assert_eq(cres.mod_val.fns[1].requires_clauses[1].label, "nz");
+    assert_eq(cres.mod_val.fns[1].requires_clauses[2].label, "req_2");
+    assert_eq(cres.mod_val.fns[1].ensures_clauses[1].label, "ge");
+    assert_eq(cres.mod_val.fns[1].ensures_clauses[2].label, "ens_2");
+    assert_eq(cres.mod_val.fns[2].requires_clauses[1].label, "req_1");
+    assert_eq(cres.mod_val.fns[3].requires_clauses[1].label, "req_1");
     assert_eq(parse_source("module a::b uses {}", "bad.bm").err_code, "E_RUST_SYNTAX");
     assert_eq(parse_source("module a uses {}\nimport b::c;", "bad2.bm").err_code, "E_RUST_SYNTAX");
     assert_eq(parse_source("module a uses {}\ntrait Show { }", "bad3.bm").err_code, "E_RUST_SYNTAX");

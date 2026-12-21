@@ -1,9 +1,10 @@
-.PHONY: all core bootstrap selfhost runtime runtime-musl stage0 acorn tools test test-core test-selfhost test-acorn test-packages test-tools test-apps test-examples test-runtime test-stage0 clean
+.PHONY: all core bootstrap selfhost runtime runtime-musl stage0 acorn verifier tools test test-core test-selfhost test-acorn test-verifier test-packages test-tools test-apps test-examples test-runtime test-stage0 clean
 
 ROOT := $(CURDIR)
 BOOTSTRAP_DIR := $(ROOT)/target/bootstrap
 COMPILER_DIR := $(ROOT)/core/compiler
 ACORN_DIR := $(ROOT)/core/acorn
+VERIFIER_DIR := $(ROOT)/core/verifier
 RUNTIME_DIR := $(ROOT)/core/runtime
 STAGE0_DIR := $(ROOT)/core/stage0
 
@@ -49,13 +50,17 @@ acorn:
 	rm -f $(ROOT)/bin/acorn
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(ACORN_DIR)" --release -o $(ROOT)/bin/acorn --emit-c $(BOOTSTRAP_DIR)/acorn.c
 
+verifier:
+	@mkdir -p $(ROOT)/bin $(BOOTSTRAP_DIR)
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build "$(VERIFIER_DIR)" --release -o $(ROOT)/bin/bitmunk-core --emit-c $(BOOTSTRAP_DIR)/bitmunk-core.c
+
 tools:
 	@mkdir -p $(ROOT)/bin
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk build tools/bmdock --release -o $(ROOT)/bin/bmdock
 
 test: test-core test-packages test-tools test-apps test-examples
 
-test-core: test-runtime test-stage0 test-selfhost test-acorn
+test-core: test-runtime test-stage0 test-selfhost test-acorn test-verifier
 
 test-selfhost:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(COMPILER_DIR)" --json
@@ -64,6 +69,11 @@ test-selfhost:
 test-acorn:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(ACORN_DIR)" --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test "$(ACORN_DIR)"
+
+test-verifier:
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk check "$(VERIFIER_DIR)" --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test "$(VERIFIER_DIR)" --json
+	$(ROOT)/bin/bitmunk-core version
 
 test-packages:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_web_kit --json
@@ -81,6 +91,7 @@ test-examples:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/web_primitives_poc --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/web_primitives_poc --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/ai_triage_engine --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test examples/verified_triage_core --json
 
 test-runtime:
 	cargo test --manifest-path $(RUNTIME_DIR)/Cargo.toml
@@ -89,4 +100,4 @@ test-stage0:
 	cargo test --manifest-path $(STAGE0_DIR)/Cargo.toml
 
 clean:
-	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target
+	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(VERIFIER_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target

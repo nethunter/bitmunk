@@ -1,0 +1,387 @@
+module verifier.arith
+
+@desc("Arbitrary-precision signed integer in base 10^9 little-endian limbs (1-indexed sentinel at index 0)")
+pub struct BigInt {
+    pub neg: Bool,
+    pub limbs: List<Int>,
+}
+
+@intent("Return base 1000000000 so limb products stay below 10^18 < INT64_MAX")
+fn bi_base() -> Int {
+    return 1000000000;
+}
+
+@intent("Return a sentinel-only zero BigInt")
+pub fn bi_zero() -> BigInt {
+    let limbs: List<Int> = [0];
+    return BigInt { neg: false, limbs: limbs };
+}
+
+@intent("Return BigInt equal to 1")
+pub fn bi_one() -> BigInt {
+    let limbs: List<Int> = [0, 1];
+    return BigInt { neg: false, limbs: limbs };
+}
+
+@intent("Trim trailing zero limbs and canonicalize negative zero to positive zero")
+fn bi_norm(neg: Bool, limbs: List<Int>) -> BigInt {
+    var top = limbs.len() - 1;
+    while top >= 1 && limbs[top] == 0 {
+        top = top - 1;
+    }
+    if top < 1 {
+        return bi_zero();
+    }
+    var out: List<Int> = [0];
+    var i = 1;
+    while i <= top {
+        out.push(limbs[i]);
+        i = i + 1;
+    }
+    return BigInt { neg: neg, limbs: out };
+}
+
+@intent("Return true if BigInt represents zero")
+pub fn bi_is_zero(a: BigInt) -> Bool {
+    return a.limbs.len() <= 1;
+}
+
+@intent("Return true if BigInt is strictly negative")
+pub fn bi_is_neg(a: BigInt) -> Bool {
+    return a.neg && a.limbs.len() > 1;
+}
+
+@intent("Return true if BigInt is strictly positive")
+pub fn bi_is_pos(a: BigInt) -> Bool {
+    return !a.neg && a.limbs.len() > 1;
+}
+
+@intent("Negate a BigInt, preserving canonical zero")
+pub fn bi_neg(a: BigInt) -> BigInt {
+    if bi_is_zero(a) {
+        return bi_zero();
+    }
+    return BigInt { neg: !a.neg, limbs: a.limbs };
+}
+
+@intent("Return absolute value of a BigInt")
+pub fn bi_abs(a: BigInt) -> BigInt {
+    return BigInt { neg: false, limbs: a.limbs };
+}
+
+@intent("Convert a signed 64-bit Int to BigInt safely including INT64_MIN")
+pub fn bi_from_int(n: Int) -> BigInt {
+    if n == 0 {
+        return bi_zero();
+    }
+    let base = bi_base();
+    let is_neg = n < 0;
+    var cur = n;
+    var limbs: List<Int> = [0];
+    while cur != 0 {
+        let q = cur / base;
+        var r = cur % base;
+        if r < 0 {
+            r = -r;
+        }
+        limbs.push(r);
+        cur = q;
+    }
+    return bi_norm(is_neg, limbs);
+}
+
+@intent("Convert a single ASCII digit string to 0..9 or -1")
+pub fn ascii_digit_val(ch: Str) -> Int {
+    if ch == "0" { return 0; }
+    if ch == "1" { return 1; }
+    if ch == "2" { return 2; }
+    if ch == "3" { return 3; }
+    if ch == "4" { return 4; }
+    if ch == "5" { return 5; }
+    if ch == "6" { return 6; }
+    if ch == "7" { return 7; }
+    if ch == "8" { return 8; }
+    if ch == "9" { return 9; }
+    return -1;
+}
+
+@intent("Parse a base-10 signed integer literal strictly into BigInt")
+pub fn bi_parse(s: Str) -> Result<BigInt, Str> {
+    let n = s.len();
+    if n == 0 {
+        return .Err("empty integer literal");
+    }
+    var pos = 0;
+    var neg = false;
+    if s.slice(0, 1) == "-" {
+        neg = true;
+        pos = 1;
+    }
+    if pos >= n {
+        return .Err("missing digits in integer literal");
+    }
+    var i = pos;
+    while i < n {
+        if ascii_digit_val(s.slice(i, i + 1)) < 0 {
+            return .Err("invalid digit in integer literal");
+        }
+        i = i + 1;
+    }
+    var limbs: List<Int> = [0];
+    var end = n;
+    while end > pos {
+        var start = end - 9;
+        if start < pos {
+            start = pos;
+        }
+        var acc = 0;
+        var j = start;
+        while j < end {
+            acc = acc * 10 + ascii_digit_val(s.slice(j, j + 1));
+            j = j + 1;
+        }
+        limbs.push(acc);
+        end = start;
+    }
+    return .Ok(bi_norm(neg, limbs));
+}
+
+@intent("Left-pad a non-negative limb string with zeroes to width 9")
+fn pad9(v: Int) -> Str {
+    let raw = Str.from_int(v);
+    var pad = 9 - raw.len();
+    let sb = StrBuf.new();
+    while pad > 0 {
+        sb.push_str("0");
+        pad = pad - 1;
+    }
+    sb.push_str(raw);
+    return sb.finish();
+}
+
+@intent("Format a BigInt as canonical base-10 string")
+pub fn bi_to_str(a: BigInt) -> Str {
+    if bi_is_zero(a) {
+        return "0";
+    }
+    let sb = StrBuf.new();
+    if a.neg {
+        sb.push_str("-");
+    }
+    let top = a.limbs.len() - 1;
+    sb.push_str(Str.from_int(a.limbs[top]));
+    var i = top - 1;
+    while i >= 1 {
+        sb.push_str(pad9(a.limbs[i]));
+        i = i - 1;
+    }
+    return sb.finish();
+}
+
+@intent("Compare magnitudes of two BigInts returning -1, 0, or 1")
+pub fn bi_cmp_abs(a: BigInt, b: BigInt) -> Int {
+    let la = a.limbs.len();
+    let lb = b.limbs.len();
+    if la < lb { return -1; }
+    if la > lb { return 1; }
+    var i = la - 1;
+    while i >= 1 {
+        let va = a.limbs[i];
+        let vb = b.limbs[i];
+        if va < vb { return -1; }
+        if va > vb { return 1; }
+        i = i - 1;
+    }
+    return 0;
+}
+
+@intent("Compare two signed BigInts returning -1, 0, or 1")
+pub fn bi_cmp(a: BigInt, b: BigInt) -> Int {
+    let az = bi_is_zero(a);
+    let bz = bi_is_zero(b);
+    if az && bz { return 0; }
+    if a.neg && !b.neg { return -1; }
+    if !a.neg && b.neg { return 1; }
+    let mag = bi_cmp_abs(a, b);
+    if a.neg {
+        return -mag;
+    }
+    return mag;
+}
+
+@intent("Return true if two BigInts are numerically equal")
+pub fn bi_eq(a: BigInt, b: BigInt) -> Bool {
+    return bi_cmp(a, b) == 0;
+}
+
+@intent("Add magnitudes of two BigInts ignoring signs")
+fn bi_add_abs(a: BigInt, b: BigInt) -> BigInt {
+    let base = bi_base();
+    let la = a.limbs.len();
+    let lb = b.limbs.len();
+    var maxl = la;
+    if lb > maxl { maxl = lb; }
+    var out: List<Int> = [0];
+    var carry = 0;
+    var i = 1;
+    while i < maxl || carry != 0 {
+        var sum = carry;
+        if i < la { sum = sum + a.limbs[i]; }
+        if i < lb { sum = sum + b.limbs[i]; }
+        if sum >= base {
+            out.push(sum - base);
+            carry = 1;
+        } else {
+            out.push(sum);
+            carry = 0;
+        }
+        i = i + 1;
+    }
+    return bi_norm(false, out);
+}
+
+@intent("Subtract magnitude b from magnitude a assuming |a| >= |b|")
+fn bi_sub_abs(a: BigInt, b: BigInt) -> BigInt {
+    let base = bi_base();
+    let la = a.limbs.len();
+    let lb = b.limbs.len();
+    var out: List<Int> = [0];
+    var borrow = 0;
+    var i = 1;
+    while i < la {
+        var diff = a.limbs[i] - borrow;
+        if i < lb { diff = diff - b.limbs[i]; }
+        if diff < 0 {
+            out.push(diff + base);
+            borrow = 1;
+        } else {
+            out.push(diff);
+            borrow = 0;
+        }
+        i = i + 1;
+    }
+    return bi_norm(false, out);
+}
+
+@intent("Add two signed BigInts exactly")
+pub fn bi_add(a: BigInt, b: BigInt) -> BigInt {
+    if bi_is_zero(a) { return b; }
+    if bi_is_zero(b) { return a; }
+    if a.neg == b.neg {
+        let mag = bi_add_abs(a, b);
+        return BigInt { neg: a.neg, limbs: mag.limbs };
+    }
+    let cmp = bi_cmp_abs(a, b);
+    if cmp == 0 {
+        return bi_zero();
+    }
+    if cmp > 0 {
+        let mag = bi_sub_abs(a, b);
+        return BigInt { neg: a.neg, limbs: mag.limbs };
+    }
+    let mag = bi_sub_abs(b, a);
+    return BigInt { neg: b.neg, limbs: mag.limbs };
+}
+
+@intent("Subtract b from a exactly")
+pub fn bi_sub(a: BigInt, b: BigInt) -> BigInt {
+    return bi_add(a, bi_neg(b));
+}
+
+@intent("Multiply non-negative BigInt magnitude a by one limb and shift left by shift limbs")
+fn bi_mul_limb_shift(a: BigInt, factor: Int, shift: Int) -> BigInt {
+    if factor == 0 || bi_is_zero(a) {
+        return bi_zero();
+    }
+    let base = bi_base();
+    var out: List<Int> = [0];
+    var s = 0;
+    while s < shift {
+        out.push(0);
+        s = s + 1;
+    }
+    var carry = 0;
+    var i = 1;
+    let la = a.limbs.len();
+    while i < la || carry != 0 {
+        var prod = carry;
+        if i < la {
+            prod = prod + a.limbs[i] * factor;
+        }
+        let digit = prod % base;
+        carry = prod / base;
+        out.push(digit);
+        i = i + 1;
+    }
+    return bi_norm(false, out);
+}
+
+@intent("Multiply two signed BigInts exactly without 64-bit overflow")
+pub fn bi_mul(a: BigInt, b: BigInt) -> BigInt {
+    if bi_is_zero(a) || bi_is_zero(b) {
+        return bi_zero();
+    }
+    let neg = a.neg != b.neg;
+    var acc = bi_zero();
+    var j = 1;
+    let lb = b.limbs.len();
+    while j < lb {
+        let part = bi_mul_limb_shift(a, b.limbs[j], j - 1);
+        acc = bi_add_abs(acc, part);
+        j = j + 1;
+    }
+    return bi_norm(neg, acc.limbs);
+}
+
+@intent("Unwrap a bi_parse result in inline tests")
+fn test_must_bi(s: Str) -> BigInt {
+    match bi_parse(s) {
+        .Ok(v) => { return v; },
+        .Err(e) => {
+            assert(false);
+            return bi_zero();
+        },
+    }
+}
+
+test "bigint basics parse format sign and int64 edges" {
+    let z = bi_zero();
+    assert(bi_is_zero(z));
+    assert(!bi_is_neg(z));
+    assert(!bi_is_pos(z));
+    assert_eq(bi_to_str(z), "0");
+    assert_eq(bi_to_str(bi_neg(z)), "0");
+    assert_eq(bi_to_str(bi_one()), "1");
+    assert_eq(bi_to_str(bi_abs(test_must_bi("-42"))), "42");
+    assert(bi_is_neg(test_must_bi("-1")));
+    assert(bi_is_pos(test_must_bi("1")));
+    assert_eq(bi_to_str(test_must_bi("-0")), "0");
+    assert_eq(bi_to_str(bi_from_int(0)), "0");
+    assert_eq(bi_to_str(bi_from_int(9223372036854775807)), "9223372036854775807");
+    let min_i = -9223372036854775807 - 1;
+    assert_eq(bi_to_str(bi_from_int(min_i)), "-9223372036854775808");
+    match bi_parse("") { .Ok(_) => assert(false), .Err(e) => assert(e.len() > 0) }
+    match bi_parse("-") { .Ok(_) => assert(false), .Err(e) => assert(e.len() > 0) }
+    match bi_parse("+5") { .Ok(_) => assert(false), .Err(e) => assert(e.len() > 0) }
+    match bi_parse("12a") { .Ok(_) => assert(false), .Err(e) => assert(e.len() > 0) }
+}
+
+test "bigint exact add sub mul cmp beyond 128 and 200 bits" {
+    let a = test_must_bi("340282366920938463463374607431768211455");
+    let b = test_must_bi("1");
+    let s = bi_add(a, b);
+    assert_eq(bi_to_str(s), "340282366920938463463374607431768211456");
+    assert_eq(bi_to_str(bi_sub(s, b)), bi_to_str(a));
+    assert(bi_eq(bi_add(a, bi_neg(a)), bi_zero()));
+    assert_eq(bi_cmp(bi_neg(s), a), -1);
+    assert_eq(bi_cmp(s, a), 1);
+    assert_eq(bi_cmp(bi_neg(a), bi_neg(s)), 1);
+    let p = test_must_bi("123456789012345678901234567890");
+    let q = test_must_bi("-987654321098765432109876543210");
+    let prod = bi_mul(p, q);
+    assert_eq(bi_to_str(prod), "-121932631137021795226185032733622923332237463801111263526900");
+    assert_eq(bi_to_str(bi_mul(p, bi_zero())), "0");
+    assert_eq(bi_to_str(bi_mul(bi_neg(p), bi_neg(p))), "15241578753238836750495351562536198787501905199875019052100");
+    let big = test_must_bi("1000000000000000000000000000000000000000000000000000000000000");
+    assert_eq(bi_to_str(bi_sub(big, bi_one())), "999999999999999999999999999999999999999999999999999999999999");
+}

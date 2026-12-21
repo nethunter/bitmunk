@@ -8,6 +8,7 @@ import emit_c_ops
 import emit_c_stdlib_ext
 import emit_c_stdlib
 import emit_c_hoist
+import emit_c_contracts
 
 @intent("Emit a hoisted closure call capturing active locals and binding param 0 to arg_code")
 fn ec_emit_hoisted_closure(ce_in: CEmit, pfx: Str, arg_ty: BmType, arg_code: Str, ps: List<BmParam>, hr: Bool, rt: BmType, body: BmExpr, def_ret: BmType) -> EVal {
@@ -89,10 +90,7 @@ fn ec_emit_struct_lit(ce_in: CEmit, sname: Str, fs: List<BmFieldInit>) -> EVal {
     let tr = ec_fresh_tmp(ce_in, "st"); var ce = tr.ce; let cn = ec_mangle(sname);
     ce.sb.push("    " + cn + " " + tr.name + " = {0};\n"); var i = 1;
     while i < fs.len() { let fv = ec_expr_exp(ce, fs[i].value, ec_lookup_field_ty(ce.tab, sname, fs[i].name)); ce = fv.ce; ce.sb.push("    " + tr.name + "." + ec_mangle(fs[i].name) + " = " + fv.code + ";\n"); i = i + 1; }
-    if ec_struct_has_where(ce.tab, sname) {
-        let afn = match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
-        ce.sb.push("    BmStr " + tr.name + "_we = {0};\n    " + afn + "(__bm_validate_" + cn + "(&" + tr.name + ", &" + tr.name + "_we), \"where clause failed\", __FILE__, __LINE__);\n");
-    }
+    ec_emit_where_check_ce(ce, tr.name, .TyNamed(sname), 0);
     return EVal { ce: ce, code: tr.name, ty: .TyNamed(sname) };
 }
 
@@ -236,6 +234,13 @@ fn ec_emit_race(ce_in: CEmit, bs: List<BmExpr>, ht: Bool, to_expr: BmExpr) -> EV
     return ec_hoist_emit_race_call(ce, cap.hid, cap.env_var, bs.len() - 1, res_ty, dur_code);
 }
 
+@intent("Emit runtime invariant assertions at the top of a while loop when invs is non-empty")
+fn ec_emit_while_invs(ce_in: CEmit, invs: List<BmExpr>) -> CEmit {
+    var ce = ce_in; var i = 1;
+    while i < invs.len() { let cid = ec_cur_fn_key(ce) + "#inv:" + ec_cur_line_str(ce) + ":" + Str.from_int(i - 1); if ec_cur_fn_key(ce) == "" || !ec_is_proved(ce, cid) { let iv = ec_expr_exp(ce, invs[i], .TyNamed("Bool")); ce = iv.ce; ec_emit_contract_assert(ce, iv.code, "while invariant failed: " + cid, 0); } i = i + 1; }
+    return ce;
+}
+
 @intent("Emit a single statement into CEmit with LIFO defer unwinding and typed empty lists")
 fn ec_emit_stmt(ce_in: CEmit, st: BmStmt) -> CEmit {
     return match st {
@@ -246,10 +251,11 @@ fn ec_emit_stmt(ce_in: CEmit, st: BmStmt) -> CEmit {
             let vty = match has_ty { true => ty, false => vv.ty };
             let tr = ec_fresh_tmp(vv.ce, "v_" + ec_mangle(name));
             tr.ce.sb.push("    " + ec_c_type_st(tr.ce.tab, vty) + " " + tr.name + " = " + vv.code + ";\n");
+            if has_ty { ec_emit_where_check_ce(tr.ce, tr.name, ty, 0); }
             if name == "_" { tr.ce.sb.push("    (void)" + tr.name + ";\n"); }
             yield ec_bind_var(tr.ce, name, tr.name, vty);
         },
-        .SAssign(lhs, rhs) => { let lv = ec_hoist_lvalue(ce_in, lhs); let rv = ec_expr_exp(ce_in, rhs, ec_lvalue_ty(ce_in, lhs)); rv.ce.sb.push("    " + lv + " = " + rv.code + ";\n"); yield rv.ce; },
+        .SAssign(lhs, rhs) => { let lty = ec_lvalue_ty(ce_in, lhs); let lv = ec_hoist_lvalue(ce_in, lhs); let rv = ec_expr_exp(ce_in, rhs, lty); rv.ce.sb.push("    " + lv + " = " + rv.code + ";\n"); ec_emit_assign_val_checks(rv.ce, lhs, lv, lty); yield rv.ce; },
         .SReturn(has_v, val) => {
             if !has_v { ec_emit_defers_down_to(ce_in, 1); ce_in.sb.push("    return BM_UNIT;\n"); return ce_in; }
             let rv = ec_expr_exp(ce_in, val, ce_in.cur_ret);
@@ -272,11 +278,13 @@ fn ec_emit_stmt(ce_in: CEmit, st: BmStmt) -> CEmit {
             yce.sb.push("    goto __bm_yend_" + bname + ";\n");
             yield yce;
         },
-        .SWhile(cond, body) => {
+        .SWhile(cond, invs, body) => {
             let csb = StrBuf.new(); let cv = ec_expr(ec_with_sb(ce_in, csb), cond);
             let ce0 = ec_with_sb(cv.ce, ce_in.sb); let saved = ce0.var_names.len();
-            ce0.sb.push("    while (1) {\n" + csb.finish() + "    if (!(" + cv.code + ")) break;\n");
-            let ce1 = ec_emit_block(ec_push_loop_mark(ce0), body, false).ce;
+            ce0.sb.push("    while (1) {\n");
+            let cei = ec_emit_while_invs(ce0, invs);
+            cei.sb.push(csb.finish() + "    if (!(" + cv.code + ")) break;\n");
+            let ce1 = ec_emit_block(ec_push_loop_mark(cei), body, false).ce;
             ce1.sb.push("    }\n"); yield ec_restore_scope(ce1, saved);
         },
         .SFor(vname, iter_e, body) => {
@@ -340,8 +348,13 @@ pub fn ec_emit_block_exp(ce_in: CEmit, stmts: List<BmStmt>, want_val: Bool, exp_
 }
 
 @intent("Emit a 1-indexed statement list block without expected type hint")
-pub fn ec_emit_block(ce_in: CEmit, stmts: List<BmStmt>, want_val: Bool) -> EVal {
-    return ec_emit_block_exp(ce_in, stmts, want_val, .TyUnit);
+pub fn ec_emit_block(ce_in: CEmit, stmts: List<BmStmt>, want_val: Bool) -> EVal { return ec_emit_block_exp(ce_in, stmts, want_val, .TyUnit); }
+@intent("Emit a function body tracking MIR-aligned top-level line numbers")
+pub fn ec_emit_fn_body(ce_in: CEmit, stmts: List<BmStmt>, start_line: Int) -> CEmit {
+    let saved = ce_in.var_names.len(); var ce = ec_set_line_str(ce_in, Str.from_int(if stmts.len() > 1 { start_line + 1 } else { start_line })); var i = 1;
+    while i < stmts.len() { if i > 1 { ce = ec_set_line_str(ce, Str.from_int(start_line + i)); } ce = ec_emit_stmt(ce, stmts[i]); i = i + 1; }
+    let ended = match stmts.len() > 1 { true => match stmts[stmts.len() - 1] { .SReturn(_, _) => true, .SYield(_) => true, .SBreak => true, .SContinue => true, _ => false }, false => false };
+    if !ended { ec_emit_defers_down_to(ce, saved); } return ec_restore_scope(ce, saved);
 }
 
 @intent("Emit an f-string as BmStr or tagged interpolated string as BmInterp")
@@ -441,14 +454,14 @@ pub fn ec_expr_exp(ce_in: CEmit, e: BmExpr, exp_ty: BmType) -> EVal {
         .EDecide(ty, ctx, q) => { let cv = ec_expr(ce_in, ctx); let qv = ec_expr(cv.ce, q); var ivs: List<EVal> = [ec_seed_eval(qv.ce)]; ivs.push(cv); yield ec_emit_decide(qv.ce, ty, qv, ivs, [""]); },
         .EAnswer(ty, ctx, p) => { let cv = ec_expr(ce_in, ctx); let pv = ec_expr(cv.ce, p); var ivs: List<EVal> = [ec_seed_eval(pv.ce)]; ivs.push(cv); yield ec_emit_answer(pv.ce, ty, pv, ivs, [""]); },
         .EBlock(ss) => ec_emit_block_exp(ce_in, ss, true, exp_ty),
+        .EHole(name) => ec_emit_hole_trap(ce_in, name, exp_ty),
+        .EProbe(inner) => ec_expr_exp(ce_in, inner, exp_ty),
         .ENone => EVal { ce: ce_in, code: "BM_UNIT", ty: .TyUnit },
     };
 }
 
 @intent("Emit C11 code for any BmExpr without contextual expected type")
-pub fn ec_expr(ce_in: CEmit, e: BmExpr) -> EVal {
-    return ec_expr_exp(ce_in, e, .TyUnit);
-}
+pub fn ec_expr(ce_in: CEmit, e: BmExpr) -> EVal { return ec_expr_exp(ce_in, e, .TyUnit); }
 
 test "emit_c_expr emits if-expr yield-block f-str dot-variant ok-unit typed list defer and try" {
     var m = ast_empty_module("q", "q.bm");

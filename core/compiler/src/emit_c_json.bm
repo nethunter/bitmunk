@@ -340,7 +340,7 @@ test "emit_c_json emits codecs decode_validated and alias validation" {
     cargs.push(.ELitStr("{}"));
     var body: List<BmStmt> = [.SBreak];
     body.push(.SExpr(.EMethodGen(.EIdent("Json"), "decode_validated", targs, cargs), false));
-    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
+    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, requires_clauses: [ast_seed_contract_clause()], ensures_clauses: [ast_seed_contract_clause()], is_verified: false, is_spec: false, params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
     var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(m);
     let st = ec_build_symtab(mods);

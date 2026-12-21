@@ -114,7 +114,7 @@ fn wr_scan_stmts(reg_in: WrapReg, st: SymTab, ss: List<BmStmt>) -> WrapReg {
             .SAssign(t, v) => wr_scan_expr(wr_scan_expr(reg, st, t), st, v),
             .SReturn(hv, v) => match hv { true => wr_scan_expr(reg, st, v), false => reg },
             .SYield(v) => wr_scan_expr(reg, st, v),
-            .SWhile(c, b) => wr_scan_stmts(wr_scan_expr(reg, st, c), st, b),
+            .SWhile(c, _, b) => wr_scan_stmts(wr_scan_expr(reg, st, c), st, b),
             .SFor(_, it, b) => wr_scan_stmts(wr_scan_expr(reg, st, it), st, b),
             .SDefer(b) => wr_scan_stmts(reg, st, b),
             .SExpr(ex, _) => wr_scan_expr(reg, st, ex),

@@ -1,0 +1,296 @@
+module bitmunk.vc_cache uses { fs, proc, crypto }
+
+import vc_cert
+
+@desc("Result of looking up a function verification record in .bitmunk/cache")
+pub struct VcCacheEntry {
+    pub hit: Bool,
+    pub status: Str,
+    pub certs: List<Str>,
+    pub checks: List<Str>,
+    pub deps: List<VcDep>,
+}
+
+@intent("Return a miss sentinel VcCacheEntry with 1-indexed lists")
+pub fn vcc_seed_entry() -> VcCacheEntry {
+    return VcCacheEntry { hit: false, status: "", certs: [""], checks: [""], deps: [vc_seed_dep()] };
+}
+
+@intent("Return the project verification cache directory path")
+pub fn vcc_cache_dir(proj_dir: Str) -> Str {
+    return proj_dir + "/.bitmunk/cache";
+}
+
+@intent("Return the cache file path for a function key and verifier kernel hash")
+pub fn vcc_cache_path(proj_dir: Str, fn_key: Str, kernel_sha: Str) -> Str {
+    return vcc_cache_dir(proj_dir) + "/" + crypto.sha256_hex(fn_key + ":" + kernel_sha) + ".bmcache";
+}
+
+@intent("Extract the first whitespace-separated token from a string")
+fn vcc_first_tok(s: Str) -> Str {
+    let t = s.trim();
+    var i = 0;
+    while i < t.len() {
+        let ch = t.slice(i, i + 1);
+        if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" { return t.slice(0, i); }
+        i = i + 1;
+    }
+    return t;
+}
+
+@intent("Compute SHA-256 of the bitmunk-core binary with mtime fallback")
+pub fn vcc_kernel_sha256(bin_path: Str) -> Str {
+    if bin_path == "" || !fs.exists(bin_path) { return "missing"; }
+    let args: List<Str> = [bin_path];
+    match proc.run("sha256sum", args) {
+        .Ok(out) => {
+            let tok = vcc_first_tok(out);
+            if vc_is_valid_sha256(tok) { return tok; }
+        },
+        .Err(e) => { let _d = e.len(); },
+    }
+    return crypto.sha256_hex("mtime:" + bin_path + ":" + Str.from_int(fs.mtime_ms(bin_path)));
+}
+
+@intent("Split a string on newline into a 1-indexed list")
+fn vcc_split_lines(s: Str) -> List<Str> {
+    var out: List<Str> = [""];
+    var start = 0;
+    var i = 0;
+    while i < s.len() {
+        if s.slice(i, i + 1) == "\n" {
+            out.push(s.slice(start, i));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    if start < s.len() { out.push(s.slice(start, s.len())); }
+    return out;
+}
+
+@intent("Split a single space-separated line into a 1-indexed token list")
+fn vcc_split_ws(line: Str) -> List<Str> {
+    var out: List<Str> = [""];
+    var i = 0;
+    let n = line.len();
+    while i < n {
+        while i < n && (line.slice(i, i + 1) == " " || line.slice(i, i + 1) == "\t") { i = i + 1; }
+        let start = i;
+        while i < n && line.slice(i, i + 1) != " " && line.slice(i, i + 1) != "\t" { i = i + 1; }
+        if i > start { out.push(line.slice(start, i)); }
+    }
+    return out;
+}
+
+@intent("Look up a symbol SHA-256 value in parallel 1-indexed key/value lists")
+fn vcc_find_hash(syms: List<Str>, hashes: List<Str>, target: Str) -> Str {
+    var i = 1;
+    while i < syms.len() && i < hashes.len() {
+        if syms[i] == target { return hashes[i]; }
+        i = i + 1;
+    }
+    return "";
+}
+
+@intent("Validate all recorded DEP entries against current project interface/body hashes")
+fn vcc_deps_valid(deps: List<VcDep>, cur_syms: List<Str>, cur_ifaces: List<Str>, cur_bodies: List<Str>) -> Bool {
+    var i = 1;
+    while i < deps.len() {
+        let d = deps[i];
+        var cur = "";
+        if d.kind == "interface" { cur = vcc_find_hash(cur_syms, cur_ifaces, d.sym); }
+        else if d.kind == "body" { cur = vcc_find_hash(cur_syms, cur_bodies, d.sym); }
+        else { return false; }
+        if cur == "" || cur != d.sha256 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Split a cert bundle text into individual BMCERT 1 blocks")
+pub fn vcc_split_certs(bundle: Str) -> List<Str> {
+    var out: List<Str> = [""];
+    let lines = vcc_split_lines(bundle);
+    var sb = StrBuf.new();
+    var in_blk = false;
+    var i = 1;
+    while i < lines.len() {
+        let ln = lines[i];
+        if ln == "BMCERT 1" {
+            if in_blk { out.push(sb.finish()); }
+            sb = StrBuf.new();
+            in_blk = true;
+            sb.push_str(ln + "\n");
+        } else if in_blk {
+            sb.push_str(ln + "\n");
+            if ln == "PROOF_END" {
+                out.push(sb.finish());
+                in_blk = false;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Parse a serialized BMCACHE 1 record and verify header, self hashes, and DEP trace")
+pub fn vcc_parse_and_validate(
+    raw: Str,
+    kernel_sha: Str,
+    iface_sha: Str,
+    body_sha: Str,
+    cur_syms: List<Str>,
+    cur_ifaces: List<Str>,
+    cur_bodies: List<Str>,
+) -> VcCacheEntry {
+    let lines = vcc_split_lines(raw);
+    if lines.len() < 6 || lines[1] != "BMCACHE 1" { return vcc_seed_entry(); }
+    var rk = ""; var ri = ""; var rb = ""; var status = "";
+    var deps: List<VcDep> = [vc_seed_dep()];
+    var checks: List<Str> = [""];
+    let cert_sb = StrBuf.new();
+    var in_cert = false; var saw_cert_end = false;
+    var i = 2;
+    while i < lines.len() {
+        let ln = lines[i];
+        if in_cert {
+            if ln == "CERT_END" { in_cert = false; saw_cert_end = true; }
+            else { cert_sb.push_str(ln + "\n"); }
+        } else if ln == "CERT_BEGIN" {
+            in_cert = true;
+        } else if ln.starts_with("KERNEL ") {
+            rk = ln.slice(7, ln.len()).trim();
+        } else if ln.starts_with("IFACE ") {
+            ri = ln.slice(6, ln.len()).trim();
+        } else if ln.starts_with("BODY ") {
+            rb = ln.slice(5, ln.len()).trim();
+        } else if ln.starts_with("STATUS ") {
+            status = ln.slice(7, ln.len()).trim();
+        } else if ln.starts_with("DEP ") {
+            let ps = vcc_split_ws(ln);
+            if ps.len() != 5 { return vcc_seed_entry(); }
+            deps.push(VcDep { sym: ps[2], kind: ps[3], sha256: ps[4] });
+        } else if ln.starts_with("CHECK ") {
+            checks.push(ln.slice(6, ln.len()).trim());
+        }
+        i = i + 1;
+    }
+    if in_cert || !saw_cert_end { return vcc_seed_entry(); }
+    if rk != kernel_sha || ri != iface_sha || rb != body_sha { return vcc_seed_entry(); }
+    if status != "proved" && status != "refuted" && status != "budget" { return vcc_seed_entry(); }
+    if !vcc_deps_valid(deps, cur_syms, cur_ifaces, cur_bodies) { return vcc_seed_entry(); }
+    let certs = vcc_split_certs(cert_sb.finish());
+    return VcCacheEntry { hit: true, status: status, certs: certs, checks: checks, deps: deps };
+}
+
+@intent("Look up a cached function verification record with full read-trace validation")
+pub fn vcc_lookup(
+    proj_dir: Str,
+    fn_key: Str,
+    kernel_sha: Str,
+    iface_sha: Str,
+    body_sha: Str,
+    cur_syms: List<Str>,
+    cur_ifaces: List<Str>,
+    cur_bodies: List<Str>,
+) -> VcCacheEntry {
+    if kernel_sha == "" || kernel_sha == "missing" { return vcc_seed_entry(); }
+    let path = vcc_cache_path(proj_dir, fn_key, kernel_sha);
+    if !fs.exists(path) { return vcc_seed_entry(); }
+    var raw = "";
+    match fs.read_to_str(path) {
+        .Ok(s) => { raw = s; },
+        .Err(e) => { let _d = e.len(); return vcc_seed_entry(); },
+    }
+    return vcc_parse_and_validate(raw, kernel_sha, iface_sha, body_sha, cur_syms, cur_ifaces, cur_bodies);
+}
+
+@intent("Atomically serialize and write a BMCACHE 1 record into .bitmunk/cache")
+pub fn vcc_store(
+    proj_dir: Str,
+    fn_key: Str,
+    kernel_sha: Str,
+    iface_sha: Str,
+    body_sha: Str,
+    status: Str,
+    deps: List<VcDep>,
+    checks: List<Str>,
+    cert_bundle: Str,
+) -> Bool {
+    if kernel_sha == "" || kernel_sha == "missing" { return false; }
+    let dir = vcc_cache_dir(proj_dir);
+    match fs.mkdir_all(dir) { .Ok(_) => {}, .Err(e) => { let _d = e.len(); return false; }, }
+    let sb = StrBuf.new();
+    sb.push_str("BMCACHE 1\n");
+    sb.push_str("KERNEL " + kernel_sha + "\n");
+    sb.push_str("IFACE " + iface_sha + "\n");
+    sb.push_str("BODY " + body_sha + "\n");
+    sb.push_str("STATUS " + status + "\n");
+    sb.push_str("DEPS " + Str.from_int(deps.len() - 1) + "\n");
+    var di = 1;
+    while di < deps.len() {
+        let d = deps[di];
+        sb.push_str("DEP " + d.sym + " " + d.kind + " " + d.sha256 + "\n");
+        di = di + 1;
+    }
+    sb.push_str("CHECKS " + Str.from_int(checks.len() - 1) + "\n");
+    var ci = 1;
+    while ci < checks.len() {
+        sb.push_str("CHECK " + checks[ci] + "\n");
+        ci = ci + 1;
+    }
+    sb.push_str("CERT_BEGIN\n");
+    if cert_bundle != "" {
+        sb.push_str(cert_bundle);
+        if !cert_bundle.ends_with("\n") { sb.push_str("\n"); }
+    }
+    sb.push_str("CERT_END\n");
+    let dst = vcc_cache_path(proj_dir, fn_key, kernel_sha);
+    let tmp = dst + ".tmp." + crypto.sha256_hex(fn_key + ":" + body_sha + ":" + status).slice(0, 8);
+    match fs.write_str(tmp, sb.finish()) {
+        .Ok(_) => {},
+        .Err(e) => { let _d = e.len(); return false; },
+    }
+    var mv_args: List<Str> = ["-f"];
+    mv_args.push(tmp);
+    mv_args.push(dst);
+    match proc.run("mv", mv_args) {
+        .Ok(_) => { return true; },
+        .Err(e) => {
+            let _d = e.len();
+            match fs.remove_file(tmp) { .Ok(_) => {}, .Err(e2) => { let _d2 = e2.len(); }, }
+            return false;
+        },
+    }
+}
+
+test "vc_cache validates hit early cutoff interface invalidation spec body and kernel sha" {
+    let dir = "/tmp/bm_vcc_test_dir";
+    let k1 = crypto.sha256_hex("kernel1");
+    let k2 = crypto.sha256_hex("kernel2");
+    let fi = crypto.sha256_hex("caller_iface");
+    let fb = crypto.sha256_hex("caller_body");
+    let ci1 = crypto.sha256_hex("callee_iface_1");
+    let ci2 = crypto.sha256_hex("callee_iface_2");
+    let sb1 = crypto.sha256_hex("spec_body_1");
+    let sb2 = crypto.sha256_hex("spec_body_2");
+    let deps: List<VcDep> = [
+        vc_seed_dep(),
+        VcDep { sym: "m::callee", kind: "interface", sha256: ci1 },
+        VcDep { sym: "m::spec", kind: "body", sha256: sb1 },
+    ];
+    let cert = "BMCERT 1\nFN m::caller\nCHECK m::caller#ens:ok\nDEPS 0\nAXIOMS 0\nKNOWN 0\nGOAL true\nPROOF_BEGIN\nTRIVIAL_TRUE\nPROOF_END\n";
+    let ok = vcc_store(dir, "m::caller", k1, fi, fb, "proved", deps, ["", "m::caller#ens:ok"], cert);
+    assert(ok, "cache store succeeds");
+    let syms: List<Str> = ["", "m::callee", "m::spec"];
+    let h_hit = vcc_lookup(dir, "m::caller", k1, fi, fb, syms, ["", ci1, crypto.sha256_hex("spec_i")], ["", crypto.sha256_hex("callee_body_changed"), sb1]);
+    assert(h_hit.hit && h_hit.status == "proved" && h_hit.checks.len() == 2 && h_hit.certs.len() == 2, "early cutoff hit when non-spec callee body changes");
+    let h_iface = vcc_lookup(dir, "m::caller", k1, fi, fb, syms, ["", ci2, crypto.sha256_hex("spec_i")], ["", crypto.sha256_hex("callee_body_changed"), sb1]);
+    assert(!h_iface.hit, "interface change invalidates cache");
+    let h_spec = vcc_lookup(dir, "m::caller", k1, fi, fb, syms, ["", ci1, crypto.sha256_hex("spec_i")], ["", crypto.sha256_hex("callee_body_changed"), sb2]);
+    assert(!h_spec.hit, "spec body change invalidates cache");
+    let h_kern = vcc_lookup(dir, "m::caller", k2, fi, fb, syms, ["", ci1, crypto.sha256_hex("spec_i")], ["", crypto.sha256_hex("callee_body_changed"), sb1]);
+    assert(!h_kern.hit, "kernel sha change invalidates cache");
+    assert_eq(vcc_kernel_sha256("/tmp/no_such_bitmunk_core_xyz"), "missing");
+    let _rm = proc.run("rm", ["-rf", dir]);
+}

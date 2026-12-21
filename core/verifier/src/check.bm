@@ -1,0 +1,458 @@
+module verifier.check
+
+import arith
+import expr
+import expr_ops
+import wire
+import linear
+import cong
+
+@intent("Maximum CASE_SPLIT and SPEC_UNFOLD nesting depth")
+pub fn max_split_depth() -> Int {
+    return 64;
+}
+
+@intent("Check whether goal is reflexive equality or weak inequality")
+fn is_refl_goal(goal: CertPred) -> Bool {
+    match goal {
+        .PrEq(a, b) => { return expr_eq(a, b); },
+        .PrLe(a, b) => { return expr_eq(a, b); },
+        .PrGe(a, b) => { return expr_eq(a, b); },
+        _ => { return false; },
+    }
+}
+
+@intent("Check whether two tag expressions denote distinct variants of the same enum and value")
+fn is_tag_disjoint_pair(a: CertExpr, b: CertExpr) -> Bool {
+    match a {
+        .ExTag(ea, ena, va) => {
+            match b {
+                .ExTag(eb, enb, vb) => {
+                    return expr_eq(ea, eb) && ena == enb && va != vb;
+                },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+@intent("Check whether goal is a valid TAG_DISJOINT predicate")
+fn is_tag_disjoint_goal(goal: CertPred) -> Bool {
+    match goal {
+        .PrNe(a, b) => { return is_tag_disjoint_pair(a, b); },
+        .PrNot(inner) => {
+            match inner {
+                .PrEq(a, b) => { return is_tag_disjoint_pair(a, b); },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+@intent("Check whether goal is a valid FIELD_PROJ equality over a struct ctor")
+fn is_field_proj_goal(goal: CertPred) -> Bool {
+    match goal {
+        .PrEq(lhs, rhs) => {
+            match lhs {
+                .ExField(base, target_k) => {
+                    match base {
+                        .ExCtor(_, keys, vals) => {
+                            var i = 1;
+                            while i < keys.len() && i < vals.len() {
+                                if keys[i] == target_k {
+                                    return expr_eq(vals[i], rhs);
+                                }
+                                i = i + 1;
+                            }
+                            return false;
+                        },
+                        _ => { return false; },
+                    }
+                },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+@intent("Resolve one Farkas TERM source into a normalized linear inequality <= 0")
+fn resolve_farkas_src(src: Str, known: List<CertPred>, goal: CertPred) -> Result<LinRow, VerifErr> {
+    if src == "NEG_GOAL" {
+        return neg_pred_to_lin(goal);
+    }
+    if src == "NEG_GOAL_LE" {
+        return neg_ne_goal_to_lin(goal, false);
+    }
+    if src == "NEG_GOAL_GE" {
+        return neg_ne_goal_to_lin(goal, true);
+    }
+    if src.starts_with("LEN_NONNEG ") {
+        let es = src.slice(11, src.len());
+        match parse_expr_full(es) {
+            .Ok(e) => {
+                let len_expr: CertExpr = .ExLen(e);
+                let neg_len: CertExpr = .ExNeg(len_expr);
+                return expr_to_lin(neg_len);
+            },
+            .Err(err) => { return .Err(err); },
+        }
+    }
+    let ps = split_single_spaces(src);
+    if ps.len() != 3 {
+        return .Err(verif_err(1, "invalid Farkas TERM source: " + src));
+    }
+    let kind = ps[1];
+    var kidx = 0;
+    match parse_bounded_int(ps[2], known.len(), 1) {
+        .Ok(v) => { kidx = v; },
+        .Err(e) => { return .Err(e); },
+    }
+    if kidx >= known.len() - 1 {
+        return .Err(verif_err(1, "Farkas hypothesis index out of range"));
+    }
+    let hyp = known[kidx + 1];
+    if kind == "K" { return pred_to_lin(hyp); }
+    if kind == "EQ_LE" { return eq_pred_to_lin(hyp, false); }
+    if kind == "EQ_GE" { return eq_pred_to_lin(hyp, true); }
+    return .Err(verif_err(1, "unknown Farkas source kind: " + kind));
+}
+
+@intent("Verify a FARKAS <n> block with exact BigInt weights cancelling all variables to c > 0")
+fn check_farkas(lines: List<Str>, start_idx: Int, known: List<CertPred>, goal: CertPred) -> Result<Int, VerifErr> {
+    let hdr = split_single_spaces(lines[start_idx]);
+    if hdr.len() != 3 || hdr[1] != "FARKAS" {
+        return .Err(verif_err(1, "malformed FARKAS header"));
+    }
+    var nterms = 0;
+    match parse_bounded_int(hdr[2], max_lin_terms(), 3) {
+        .Ok(v) => { nterms = v; },
+        .Err(e) => { return .Err(e); },
+    }
+    if nterms < 1 {
+        return .Err(verif_err(1, "FARKAS requires at least 1 term"));
+    }
+    var acc = lin_zero();
+    var has_pos = false;
+    var i = 0;
+    while i < nterms {
+        let li = start_idx + 1 + i;
+        if li >= lines.len() {
+            return .Err(verif_err(1, "unexpected EOF inside FARKAS block"));
+        }
+        let ln = lines[li];
+        if !ln.starts_with("TERM ") {
+            return .Err(verif_err(1, "expected TERM line inside FARKAS block"));
+        }
+        var sp = 5;
+        while sp < ln.len() && ln.slice(sp, sp + 1) != " " {
+            sp = sp + 1;
+        }
+        if sp >= ln.len() {
+            return .Err(verif_err(1, "missing source after TERM weight"));
+        }
+        var w = bi_zero();
+        match bi_parse(ln.slice(5, sp)) {
+            .Ok(bi) => { w = bi; },
+            .Err(msg) => { return .Err(verif_err(1, msg)); },
+        }
+        if bi_is_neg(w) {
+            return .Err(verif_err(1, "FARKAS weight must be non-negative"));
+        }
+        if bi_is_pos(w) {
+            has_pos = true;
+        }
+        let src = ln.slice(sp + 1, ln.len());
+        var row = lin_zero();
+        match resolve_farkas_src(src, known, goal) {
+            .Ok(r) => { row = r; },
+            .Err(e) => { return .Err(e); },
+        }
+        let scaled = lin_scale(row, w);
+        match lin_add(acc, scaled) {
+            .Ok(nr) => { acc = nr; },
+            .Err(e) => { return .Err(e); },
+        }
+        i = i + 1;
+    }
+    if !has_pos {
+        return .Err(verif_err(1, "FARKAS requires at least one strictly positive weight"));
+    }
+    if acc.terms.len() > 1 {
+        return .Err(verif_err(1, "FARKAS coefficients did not cancel to zero"));
+    }
+    if !bi_is_pos(acc.const_term) {
+        return .Err(verif_err(1, "FARKAS constant sum must be strictly positive"));
+    }
+    return .Ok(start_idx + 1 + nterms);
+}
+
+@intent("Clone a 1-indexed CertPred list and append one additional hypothesis")
+fn known_with(known: List<CertPred>, extra: CertPred) -> List<CertPred> {
+    var out: List<CertPred> = [seed_pred()];
+    var i = 1;
+    while i < known.len() {
+        out.push(known[i]);
+        i = i + 1;
+    }
+    out.push(extra);
+    return out;
+}
+
+@intent("Check whether a body DEP matching sym and sha256 is declared in DEPS")
+fn has_body_dep(deps: List<CertDep>, sym: Str, sha: Str) -> Bool {
+    var i = 1;
+    while i < deps.len() {
+        let d = deps[i];
+        if d.sym == sym && d.kind == "body" && d.sha256 == sha {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Check whether an unfold predicate has shape (eq (call <sym> ...) ...)")
+fn is_valid_unfold_pred(sym: Str, p: CertPred) -> Bool {
+    match p {
+        .PrEq(lhs, _) => {
+            match lhs {
+                .ExCall(fn_name, _) => { return fn_name == sym; },
+                _ => { return false; },
+            }
+        },
+        _ => { return false; },
+    }
+}
+
+@intent("Verify one proof step starting at idx and return the next unconsumed line index")
+fn check_proof_at(lines: List<Str>, idx: Int, known: List<CertPred>, goal: CertPred, deps: List<CertDep>, depth: Int) -> Result<Int, VerifErr> {
+    if idx >= lines.len() {
+        return .Err(verif_err(1, "unexpected EOF waiting for proof rule"));
+    }
+    let ln = lines[idx];
+    if ln == "TRIVIAL_TRUE" {
+        match eval_const_pred(goal) {
+            .Some(b) => {
+                if b { return .Ok(idx + 1); }
+                return .Err(verif_err(1, "TRIVIAL_TRUE failed: goal evaluates to false"));
+            },
+            .None => { return .Err(verif_err(1, "TRIVIAL_TRUE failed: goal is not constant true")); },
+        }
+    }
+    if ln == "REFL" {
+        if is_refl_goal(goal) { return .Ok(idx + 1); }
+        return .Err(verif_err(1, "REFL failed: goal is not reflexive"));
+    }
+    if ln == "TAG_DISJOINT" {
+        if is_tag_disjoint_goal(goal) { return .Ok(idx + 1); }
+        return .Err(verif_err(1, "TAG_DISJOINT failed: goal is not distinct tags"));
+    }
+    if ln == "FIELD_PROJ" {
+        if is_field_proj_goal(goal) { return .Ok(idx + 1); }
+        return .Err(verif_err(1, "FIELD_PROJ failed: goal does not match constructor field"));
+    }
+    if ln.starts_with("ASSUME ") {
+        let ps = split_single_spaces(ln);
+        if ps.len() != 3 { return .Err(verif_err(1, "malformed ASSUME")); }
+        var kidx = 0;
+        match parse_bounded_int(ps[2], known.len(), 1) {
+            .Ok(v) => { kidx = v; },
+            .Err(e) => { return .Err(e); },
+        }
+        if kidx >= known.len() - 1 {
+            return .Err(verif_err(1, "ASSUME index out of range"));
+        }
+        let hyp = known[kidx + 1];
+        if pred_eq(hyp, goal) || pred_eq(hyp, .PrFalse) {
+            return .Ok(idx + 1);
+        }
+        return .Err(verif_err(1, "ASSUME hypothesis does not match goal"));
+    }
+    if ln.starts_with("FARKAS ") {
+        return check_farkas(lines, idx, known, goal);
+    }
+    if ln.starts_with("CONG ") {
+        match check_cong_block(lines, idx, known) {
+            .Ok(res) => {
+                let derived: CertPred = .PrEq(res.final_eq.lhs, res.final_eq.rhs);
+                if !pred_eq(derived, goal) {
+                    return .Err(verif_err(1, "CONG derived equality does not match goal"));
+                }
+                return .Ok(res.next_idx);
+            },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    if ln.starts_with("CASE_SPLIT ") {
+        return check_case_split(lines, idx, known, goal, deps, depth);
+    }
+    if ln.starts_with("SPEC_UNFOLD ") {
+        return check_spec_unfold(lines, idx, known, goal, deps, depth);
+    }
+    return .Err(verif_err(1, "unknown proof rule: " + ln));
+}
+
+@intent("Verify a CASE_SPLIT <pred> / LEFT / ... / RIGHT / ... / END_SPLIT block")
+fn check_case_split(lines: List<Str>, idx: Int, known: List<CertPred>, goal: CertPred, deps: List<CertDep>, depth: Int) -> Result<Int, VerifErr> {
+    if depth >= max_split_depth() {
+        return .Err(verif_err(3, "CASE_SPLIT depth limit exceeded"));
+    }
+    var split_p = seed_pred();
+    match parse_pred_full(lines[idx].slice(11, lines[idx].len())) {
+        .Ok(p) => { split_p = p; },
+        .Err(e) => { return .Err(e); },
+    }
+    if idx + 1 >= lines.len() || lines[idx + 1] != "LEFT" {
+        return .Err(verif_err(1, "expected LEFT after CASE_SPLIT"));
+    }
+    var cur = idx + 2;
+    match check_proof_at(lines, cur, known_with(known, split_p), goal, deps, depth + 1) {
+        .Ok(ni) => { cur = ni; },
+        .Err(e) => { return .Err(e); },
+    }
+    if cur >= lines.len() || lines[cur] != "RIGHT" {
+        return .Err(verif_err(1, "expected RIGHT after LEFT branch"));
+    }
+    match check_proof_at(lines, cur + 1, known_with(known, .PrNot(split_p)), goal, deps, depth + 1) {
+        .Ok(ni) => { cur = ni; },
+        .Err(e) => { return .Err(e); },
+    }
+    if cur >= lines.len() || lines[cur] != "END_SPLIT" {
+        return .Err(verif_err(1, "expected END_SPLIT after RIGHT branch"));
+    }
+    return .Ok(cur + 1);
+}
+
+@intent("Verify a SPEC_UNFOLD <sym> <sha256> <eq_pred> ... END_UNFOLD block")
+fn check_spec_unfold(lines: List<Str>, idx: Int, known: List<CertPred>, goal: CertPred, deps: List<CertDep>, depth: Int) -> Result<Int, VerifErr> {
+    if depth >= max_split_depth() {
+        return .Err(verif_err(3, "SPEC_UNFOLD nesting depth limit exceeded"));
+    }
+    let ln = lines[idx];
+    var sp1 = 12;
+    while sp1 < ln.len() && ln.slice(sp1, sp1 + 1) != " " { sp1 = sp1 + 1; }
+    var sp2 = sp1 + 1;
+    while sp2 < ln.len() && ln.slice(sp2, sp2 + 1) != " " { sp2 = sp2 + 1; }
+    if sp2 >= ln.len() {
+        return .Err(verif_err(1, "malformed SPEC_UNFOLD header"));
+    }
+    let sym = ln.slice(12, sp1);
+    let sha = ln.slice(sp1 + 1, sp2);
+    if !is_valid_ident(sym) || !is_valid_sha256(sha) {
+        return .Err(verif_err(1, "invalid sym or sha256 in SPEC_UNFOLD"));
+    }
+    if !has_body_dep(deps, sym, sha) {
+        return .Err(verif_err(1, "SPEC_UNFOLD body sha256 not declared in DEPS"));
+    }
+    var eq_p = seed_pred();
+    match parse_pred_full(ln.slice(sp2 + 1, ln.len())) {
+        .Ok(p) => { eq_p = p; },
+        .Err(e) => { return .Err(e); },
+    }
+    if !is_valid_unfold_pred(sym, eq_p) {
+        return .Err(verif_err(1, "SPEC_UNFOLD predicate must have form (eq (call <sym> ...) ...)"));
+    }
+    var cur = idx + 1;
+    match check_proof_at(lines, cur, known_with(known, eq_p), goal, deps, depth + 1) {
+        .Ok(ni) => { cur = ni; },
+        .Err(e) => { return .Err(e); },
+    }
+    if cur >= lines.len() || lines[cur] != "END_UNFOLD" {
+        return .Err(verif_err(1, "expected END_UNFOLD"));
+    }
+    return .Ok(cur + 1);
+}
+
+@intent("Verify a full CertBlock ensuring no trailing unused proof lines remain")
+pub fn check_cert_block(b: CertBlock) -> Result<Int, VerifErr> {
+    if b.proof_lines.len() <= 1 {
+        return .Err(verif_err(1, "empty PROOF block"));
+    }
+    match check_proof_at(b.proof_lines, 1, b.known, b.goal, b.deps, 0) {
+        .Ok(ni) => {
+            if ni != b.proof_lines.len() {
+                return .Err(verif_err(1, "trailing unused lines in PROOF block"));
+            }
+            return .Ok(b.proof_lines.len() - 1);
+        },
+        .Err(e) => { return .Err(e); },
+    }
+}
+
+@intent("Collect SPEC_UNFOLD entries referenced inside a CertBlock for show reporting")
+pub fn collect_unfolds(b: CertBlock) -> List<Str> {
+    var out: List<Str> = [""];
+    var i = 1;
+    while i < b.proof_lines.len() {
+        let ln = b.proof_lines[i];
+        if ln.starts_with("SPEC_UNFOLD ") {
+            var sp1 = 12;
+            while sp1 < ln.len() && ln.slice(sp1, sp1 + 1) != " " { sp1 = sp1 + 1; }
+            var sp2 = sp1 + 1;
+            while sp2 < ln.len() && ln.slice(sp2, sp2 + 1) != " " { sp2 = sp2 + 1; }
+            if sp2 < ln.len() {
+                out.push("unfold:" + ln.slice(12, sp1) + ":" + ln.slice(sp1 + 1, sp2));
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+test "check verifies valid proofs across rules and rejects tampered ones" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let ok_farkas = "BMCERT 1\nFN m::f\nCHECK c0\nDEPS 0\nAXIOMS 0\nKNOWN 1\nK 0 (le 0 x)\nGOAL (le 0 (+ x 1))\nPROOF_BEGIN\nFARKAS 2\nTERM 1 K 0\nTERM 1 NEG_GOAL\nPROOF_END\n";
+    match parse_cert_bundle(ok_farkas) {
+        .Ok(bs) => {
+            match check_cert_block(bs[1]) {
+                .Ok(n) => assert_eq(n, 3),
+                .Err(_) => assert(false),
+            }
+        },
+        .Err(_) => assert(false),
+    }
+    let big_w = "1234567890123456789012345678901234567890123456789012345678901";
+    let ok_big = "BMCERT 1\nFN m::big\nCHECK c1\nDEPS 0\nAXIOMS 0\nKNOWN 1\nK 0 (lt x y)\nGOAL (le x y)\nPROOF_BEGIN\nFARKAS 2\nTERM " + big_w + " K 0\nTERM " + big_w + " NEG_GOAL\nPROOF_END\n";
+    match parse_cert_bundle(ok_big) {
+        .Ok(bs) => {
+            match check_cert_block(bs[1]) {
+                .Ok(_) => assert_eq(collect_unfolds(bs[1]).len(), 1),
+                .Err(_) => assert(false),
+            }
+        },
+        .Err(_) => assert(false),
+    }
+    let bad_farkas_neg = "BMCERT 1\nFN m::b\nCHECK c2\nDEPS 0\nAXIOMS 0\nKNOWN 1\nK 0 (le 0 x)\nGOAL (le 0 x)\nPROOF_BEGIN\nFARKAS 2\nTERM -1 K 0\nTERM 1 NEG_GOAL\nPROOF_END\n";
+    match parse_cert_bundle(bad_farkas_neg) {
+        .Ok(bs) => {
+            match check_cert_block(bs[1]) {
+                .Ok(_) => assert(false),
+                .Err(e) => assert_eq(e.code, 1),
+            }
+        },
+        .Err(_) => assert(false),
+    }
+    let bad_farkas_nc = "BMCERT 1\nFN m::b\nCHECK c3\nDEPS 0\nAXIOMS 0\nKNOWN 1\nK 0 (le 0 x)\nGOAL (le 0 y)\nPROOF_BEGIN\nFARKAS 2\nTERM 1 K 0\nTERM 1 NEG_GOAL\nPROOF_END\n";
+    match parse_cert_bundle(bad_farkas_nc) {
+        .Ok(bs) => {
+            match check_cert_block(bs[1]) {
+                .Ok(_) => assert(false),
+                .Err(e) => assert_eq(e.code, 1),
+            }
+        },
+        .Err(_) => assert(false),
+    }
+    let ok_unfold = "BMCERT 1\nFN m::u\nCHECK c4\nDEPS 1\nDEP m::s body " + sha + "\nAXIOMS 0\nKNOWN 0\nGOAL (eq (call m::s 1) 2)\nPROOF_BEGIN\nSPEC_UNFOLD m::s " + sha + " (eq (call m::s 1) 2)\nASSUME 0\nEND_UNFOLD\nPROOF_END\n";
+    match parse_cert_bundle(ok_unfold) {
+        .Ok(bs) => {
+            match check_cert_block(bs[1]) {
+                .Ok(_) => assert_eq(collect_unfolds(bs[1]).len(), 2),
+                .Err(_) => assert(false),
+            }
+        },
+        .Err(_) => assert(false),
+    }
+}

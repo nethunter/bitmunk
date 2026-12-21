@@ -259,7 +259,20 @@ fn p_parse_primary(p_in: Parser, allow_struct: Bool) -> PExprRes {
     if t.kind == .TaggedStr { return p_parse_tagged_str(p_in, t.lexeme); }
     if t.kind == .LParen { return p_parse_paren_expr(p_in); }
     if t.kind == .LBracket { return p_parse_list_lit(p_in); }
-    if t.kind == .LBrace { let br = p_parse_block(p_in); return PExprRes { p: br.p, expr: .EBlock(br.stmts) }; }
+    if t.kind == .LBrace {
+        if p_peek_at(p_in, 1).kind == .Bang {
+            let er = p_parse_expr(p_bump(p_bump(p_in)));
+            let p = p_expect(p_expect(er.p, .Bang, "`!`"), .RBrace, "`}`");
+            return PExprRes { p: p, expr: .EProbe(er.expr) };
+        }
+        let br = p_parse_block(p_in);
+        return PExprRes { p: br.p, expr: .EBlock(br.stmts) };
+    }
+    if t.kind == .Question {
+        var p = p_bump(p_in); var hname = "";
+        if p_at(p, .Ident) { hname = p_peek(p).lexeme; p = p_bump(p); }
+        return PExprRes { p: p, expr: .EHole(hname) };
+    }
     if t.kind == .KwIf { return p_parse_if(p_in); }
     if t.kind == .KwMatch { return p_parse_match(p_in); }
     if t.kind == .KwFn { return p_parse_closure(p_in); }
@@ -380,7 +393,18 @@ fn p_parse_stmt(p_in: Parser) -> PStmtRes {
         return PStmtRes { p: p_eat(vr.p, .Semi), stmt: .SReturn(true, vr.expr) };
     }
     if k == .KwYield { let vr = p_parse_expr(p_bump(p_in)); return PStmtRes { p: p_eat(vr.p, .Semi), stmt: .SYield(vr.expr) }; }
-    if k == .KwWhile { let cr = p_parse_expr_no_struct(p_bump(p_in)); let br = p_parse_block(cr.p); return PStmtRes { p: br.p, stmt: .SWhile(cr.expr, br.stmts) }; }
+    if k == .KwWhile {
+        let cr = p_parse_expr_no_struct(p_bump(p_in));
+        var p = cr.p;
+        var invs: List<BmExpr> = [.ENone];
+        while p.ok && p_at(p, .Ident) && p_peek(p).lexeme == "invariant" {
+            let ir = p_parse_expr_no_struct(p_bump(p));
+            p = ir.p;
+            invs.push(ir.expr);
+        }
+        let br = p_parse_block(p);
+        return PStmtRes { p: br.p, stmt: .SWhile(cr.expr, invs, br.stmts) };
+    }
     if k == .KwFor {
         let nr = p_expect_name(p_bump(p_in), "loop variable");
         let ir = p_parse_expr_no_struct(p_expect(nr.p, .KwIn, "`in`"));
@@ -421,6 +445,17 @@ test "parser_expr parses dot variants var par race yield and rejects Rust idioms
     assert(p_parse_expr(p_new(lex_source("Json.decode_validated<OrderRequest>(raw)").tokens)).p.ok, "generic method");
     assert(p_parse_expr(p_new(lex_source("decode<Int>(x)").tokens)).p.ok, "generic call");
     assert(p_parse_expr(p_new(lex_source("f\"hi {id}\"").tokens)).p.ok, "f-string");
+    let h1 = p_parse_expr(p_new(lex_source("?").tokens));
+    assert(h1.p.ok && match h1.expr { .EHole(n) => n == "", _ => false }, "anon hole");
+    let h2 = p_parse_expr(p_new(lex_source("?goal").tokens));
+    assert(h2.p.ok && match h2.expr { .EHole(n) => n == "goal", _ => false }, "named hole");
+    let pr = p_parse_expr(p_new(lex_source("{! x + 1 !}").tokens));
+    assert(pr.p.ok && match pr.expr { .EProbe(_) => true, _ => false }, "probe expr");
+    assert(!p_parse_expr(p_new(lex_source("{! x + 1 }").tokens)).p.ok, "probe requires closing !}");
+    let tr = p_parse_expr(p_new(lex_source("foo()?").tokens));
+    assert(tr.p.ok && match tr.expr { .ETry(_) => true, _ => false }, "postfix try intact");
+    let wb = p_parse_block(p_new(lex_source("{ while i < n invariant i >= 0 invariant i <= n { i = i + 1; } }").tokens));
+    assert(wb.p.ok && match wb.stmts[1] { .SWhile(_, invs, _) => invs.len() == 3, _ => false }, "while invariants");
     assert_eq(p_parse_block(p_new(lex_source("{ let mut x = 1; }").tokens)).p.err_code, "E_RUST_SYNTAX");
     assert_eq(p_parse_expr(p_new(lex_source("Queue::Billing").tokens)).p.err_code, "E_RUST_SYNTAX");
     assert_eq(p_parse_expr(p_new(lex_source("println!(\"hi\")").tokens)).p.err_code, "E_RUST_SYNTAX");

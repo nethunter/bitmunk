@@ -1,0 +1,270 @@
+module verifier.cong
+
+import arith
+import expr
+import expr_ops
+import wire
+
+@desc("Derived equality lhs == rhs inside a CONG block")
+pub struct EqPair {
+    pub lhs: CertExpr,
+    pub rhs: CertExpr,
+}
+
+@desc("Result of checking a CONG block: final equality and next proof line index")
+pub struct CongRes {
+    pub final_eq: EqPair,
+    pub next_idx: Int,
+}
+
+@intent("Return sentinel EqPair for 1-indexed lists")
+fn seed_eq_pair() -> EqPair {
+    return EqPair { lhs: seed_expr(), rhs: seed_expr() };
+}
+
+@intent("Split a string on a single-character separator preserving empty segments")
+fn split_sep(s: Str, sep: Str) -> List<Str> {
+    var out: List<Str> = [""];
+    var start = 0;
+    var i = 0;
+    while i < s.len() {
+        if s.slice(i, i + 1) == sep {
+            out.push(s.slice(start, i));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    out.push(s.slice(start, s.len()));
+    return out;
+}
+
+@intent("Apply a congruence head constructor to parallel LHS/RHS argument lists")
+fn apply_cong_head(head: Str, arity: Int, ls: List<CertExpr>, rs: List<CertExpr>) -> Result<EqPair, VerifErr> {
+    if head == "len" && arity == 1 {
+        return .Ok(EqPair { lhs: .ExLen(ls[1]), rhs: .ExLen(rs[1]) });
+    }
+    if head == "neg" && arity == 1 {
+        return .Ok(EqPair { lhs: .ExNeg(ls[1]), rhs: .ExNeg(rs[1]) });
+    }
+    if head == "+" && arity == 2 {
+        return .Ok(EqPair { lhs: .ExAdd(ls[1], ls[2]), rhs: .ExAdd(rs[1], rs[2]) });
+    }
+    if head == "-" && arity == 2 {
+        return .Ok(EqPair { lhs: .ExSub(ls[1], ls[2]), rhs: .ExSub(rs[1], rs[2]) });
+    }
+    if head == "*" && arity == 2 {
+        return .Ok(EqPair { lhs: .ExMul(ls[1], ls[2]), rhs: .ExMul(rs[1], rs[2]) });
+    }
+    if head.starts_with("field:") && arity == 1 {
+        let fname = head.slice(6, head.len());
+        if !is_valid_ident(fname) {
+            return .Err(verif_err(1, "invalid field name in EQ_CONG"));
+        }
+        return .Ok(EqPair { lhs: .ExField(ls[1], fname), rhs: .ExField(rs[1], fname) });
+    }
+    if head.starts_with("tag:") && arity == 1 {
+        let rest = head.slice(4, head.len());
+        let ps = split_sep(rest, ":");
+        if ps.len() != 3 || !is_valid_ident(ps[1]) || !is_valid_ident(ps[2]) {
+            return .Err(verif_err(1, "invalid tag head in EQ_CONG"));
+        }
+        return .Ok(EqPair { lhs: .ExTag(ls[1], ps[1], ps[2]), rhs: .ExTag(rs[1], ps[1], ps[2]) });
+    }
+    if head.starts_with("call:") {
+        let fname = head.slice(5, head.len());
+        if !is_valid_ident(fname) {
+            return .Err(verif_err(1, "invalid call head in EQ_CONG"));
+        }
+        return .Ok(EqPair { lhs: .ExCall(fname, ls), rhs: .ExCall(fname, rs) });
+    }
+    if head.starts_with("ctor:") {
+        let rest = head.slice(5, head.len());
+        let ps = split_sep(rest, ":");
+        if ps.len() != 3 || !is_valid_ident(ps[1]) {
+            return .Err(verif_err(1, "invalid ctor head in EQ_CONG"));
+        }
+        var keys: List<Str> = [""];
+        if ps[2] != "" {
+            let ks = split_sep(ps[2], ",");
+            var ki = 1;
+            while ki < ks.len() {
+                if !is_valid_ident(ks[ki]) {
+                    return .Err(verif_err(1, "invalid ctor field key in EQ_CONG"));
+                }
+                var di = 1;
+                while di < keys.len() {
+                    if keys[di] == ks[ki] {
+                        return .Err(verif_err(1, "duplicate ctor field key in EQ_CONG"));
+                    }
+                    di = di + 1;
+                }
+                keys.push(ks[ki]);
+                ki = ki + 1;
+            }
+        }
+        if keys.len() - 1 != arity {
+            return .Err(verif_err(1, "ctor field count does not match EQ_CONG arity"));
+        }
+        return .Ok(EqPair { lhs: .ExCtor(ps[1], keys, ls), rhs: .ExCtor(ps[1], keys, rs) });
+    }
+    return .Err(verif_err(1, "unsupported EQ_CONG head or arity: " + head));
+}
+
+@intent("Parse and validate one EQ_CONG step line")
+fn step_eq_cong(line: Str, eqs: List<EqPair>) -> Result<EqPair, VerifErr> {
+    let parts = split_single_spaces(line);
+    if parts.len() < 4 {
+        return .Err(verif_err(1, "malformed EQ_CONG step"));
+    }
+    let head = parts[2];
+    var arity = 0;
+    match parse_bounded_int(parts[3], 256, 3) {
+        .Ok(v) => { arity = v; },
+        .Err(e) => { return .Err(e); },
+    }
+    if parts.len() != 4 + arity {
+        return .Err(verif_err(1, "EQ_CONG id count does not match arity"));
+    }
+    var ls: List<CertExpr> = [seed_expr()];
+    var rs: List<CertExpr> = [seed_expr()];
+    let max_id = eqs.len() - 1;
+    var i = 0;
+    while i < arity {
+        var eid = 0;
+        match parse_bounded_int(parts[4 + i], max_id, 1) {
+            .Ok(v) => { eid = v; },
+            .Err(e) => { return .Err(e); },
+        }
+        if eid >= max_id {
+            return .Err(verif_err(1, "EQ_CONG step id out of range"));
+        }
+        let ep = eqs[eid + 1];
+        ls.push(ep.lhs);
+        rs.push(ep.rhs);
+        i = i + 1;
+    }
+    return apply_cong_head(head, arity, ls, rs);
+}
+
+@intent("Parse and check a single step inside a CONG block")
+fn check_cong_step(line: Str, known: List<CertPred>, eqs: List<EqPair>) -> Result<EqPair, VerifErr> {
+    let max_id = eqs.len() - 1;
+    if line.starts_with("EQ_HYP ") {
+        let parts = split_single_spaces(line);
+        if parts.len() != 3 { return .Err(verif_err(1, "malformed EQ_HYP")); }
+        var kidx = 0;
+        match parse_bounded_int(parts[2], known.len(), 1) {
+            .Ok(v) => { kidx = v; },
+            .Err(e) => { return .Err(e); },
+        }
+        if kidx >= known.len() - 1 {
+            return .Err(verif_err(1, "EQ_HYP index out of range"));
+        }
+        match known[kidx + 1] {
+            .PrEq(a, b) => { return .Ok(EqPair { lhs: a, rhs: b }); },
+            _ => { return .Err(verif_err(1, "EQ_HYP hypothesis is not an equality")); },
+        }
+    }
+    if line.starts_with("EQ_REFL ") {
+        match parse_expr_full(line.slice(8, line.len())) {
+            .Ok(e) => { return .Ok(EqPair { lhs: e, rhs: e }); },
+            .Err(e) => { return .Err(e); },
+        }
+    }
+    if line.starts_with("EQ_SYM ") {
+        let parts = split_single_spaces(line);
+        if parts.len() != 3 { return .Err(verif_err(1, "malformed EQ_SYM")); }
+        var id = 0;
+        match parse_bounded_int(parts[2], max_id, 1) {
+            .Ok(v) => { id = v; },
+            .Err(e) => { return .Err(e); },
+        }
+        if id >= max_id { return .Err(verif_err(1, "EQ_SYM id out of range")); }
+        let p = eqs[id + 1];
+        return .Ok(EqPair { lhs: p.rhs, rhs: p.lhs });
+    }
+    if line.starts_with("EQ_TRANS ") {
+        let parts = split_single_spaces(line);
+        if parts.len() != 4 { return .Err(verif_err(1, "malformed EQ_TRANS")); }
+        var id1 = 0; var id2 = 0;
+        match parse_bounded_int(parts[2], max_id, 1) { .Ok(v) => { id1 = v; }, .Err(e) => { return .Err(e) ; }}
+        match parse_bounded_int(parts[3], max_id, 1) { .Ok(v) => { id2 = v; }, .Err(e) => { return .Err(e) ; }}
+        if id1 >= max_id || id2 >= max_id {
+            return .Err(verif_err(1, "EQ_TRANS id out of range"));
+        }
+        let p1 = eqs[id1 + 1];
+        let p2 = eqs[id2 + 1];
+        if !expr_eq(p1.rhs, p2.lhs) {
+            return .Err(verif_err(1, "EQ_TRANS middle terms do not match"));
+        }
+        return .Ok(EqPair { lhs: p1.lhs, rhs: p2.rhs });
+    }
+    if line.starts_with("EQ_CONG ") {
+        return step_eq_cong(line, eqs);
+    }
+    return .Err(verif_err(1, "unknown CONG step: " + line));
+}
+
+@intent("Verify a CONG <n> ... END_CONG block and return its final derived equality")
+pub fn check_cong_block(lines: List<Str>, start_idx: Int, known: List<CertPred>) -> Result<CongRes, VerifErr> {
+    let hdr = split_single_spaces(lines[start_idx]);
+    if hdr.len() != 3 || hdr[1] != "CONG" {
+        return .Err(verif_err(1, "malformed CONG header"));
+    }
+    var steps = 0;
+    match parse_bounded_int(hdr[2], 4096, 3) {
+        .Ok(v) => { steps = v; },
+        .Err(e) => { return .Err(e); },
+    }
+    if steps < 1 {
+        return .Err(verif_err(1, "CONG block must have at least 1 step"));
+    }
+    var eqs: List<EqPair> = [seed_eq_pair()];
+    var i = 0;
+    while i < steps {
+        let li = start_idx + 1 + i;
+        if li >= lines.len() {
+            return .Err(verif_err(1, "unexpected EOF inside CONG block"));
+        }
+        match check_cong_step(lines[li], known, eqs) {
+            .Ok(ep) => eqs.push(ep),
+            .Err(e) => { return .Err(e); },
+        }
+        i = i + 1;
+    }
+    let end_idx = start_idx + 1 + steps;
+    if end_idx >= lines.len() || lines[end_idx] != "END_CONG" {
+        return .Err(verif_err(1, "expected END_CONG"));
+    }
+    return .Ok(CongRes { final_eq: eqs[eqs.len() - 1], next_idx: end_idx + 1 });
+}
+
+test "cong checks hyp sym trans and congruence over call/field/ctor" {
+    let p0 = parse_pred_full("(eq a b)");
+    let p1 = parse_pred_full("(eq b c)");
+    var known: List<CertPred> = [seed_pred()];
+    match p0 { .Ok(v) => known.push(v), .Err(_) => assert(false) }
+    match p1 { .Ok(v) => known.push(v), .Err(_) => assert(false) }
+    let lines = [
+        "",
+        "CONG 4",
+        "EQ_HYP 0",
+        "EQ_HYP 1",
+        "EQ_TRANS 0 1",
+        "EQ_CONG call:f 1 2",
+        "END_CONG",
+    ];
+    match check_cong_block(lines, 1, known) {
+        .Ok(res) => {
+            assert_eq(expr_to_str(res.final_eq.lhs), "(call f a)");
+            assert_eq(expr_to_str(res.final_eq.rhs), "(call f c)");
+            assert_eq(res.next_idx, 7);
+        },
+        .Err(_) => assert(false),
+    }
+    let bad_lines = ["", "CONG 2", "EQ_HYP 0", "EQ_TRANS 0 0", "END_CONG"];
+    match check_cong_block(bad_lines, 1, known) {
+        .Ok(_) => assert(false),
+        .Err(e) => assert_eq(e.code, 1),
+    }
+}

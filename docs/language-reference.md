@@ -190,3 +190,72 @@ Bitmunk intentionally keeps full web frameworks out of the core compiler while p
 6. **LIFO `defer`** for deterministic DB transaction rollback and connection pool release.
 7. **Backend-ready stdlib types** (`Decimal`, `Uuid`, `Duration`/`Instant`, `Json`, SHA-256, HMAC, Argon2id).
 8. **Event-loop networking (`http.get`, `http.post_json`, `http.serve`)** built directly into `libbitmunk_rt.a`.
+
+---
+
+## 9. Verification Contracts (`@verified`, `@spec`), Holes & Probes
+
+Bitmunk layers optional, modular formal verification directly on top of pure functions and `where` refinements. All contracts are checked by the compiler's bounded solver, emitted as `.bmcert` v1 certificates, and independently verified by `bitmunk-core` before any runtime check is erased (see [`docs/THREAT_MODEL.md`](./THREAT_MODEL.md)).
+
+### `@verified` and `@spec` Attributes
+
+- **`@verified`**: Marks a function whose safety obligations (`requires`, `ensures`, `while` invariants, checked `Int` overflow, `INT64_MIN / -1` division safety, `List` bounds, and `where` checks) must be statically discharged with zero unverified failures (`E_VERIFICATION_FAILED` / exit `1`, or `E_VERIFICATION_BUDGET` / exit `3`).
+- **`@spec`**: Marks a pure, acyclic (`E_CYCLIC_SPEC`) helper function callable inside `requires`, `ensures`, `invariant`, and `where` clauses. Unlike normal functions (which are **opaque** to callers and expose only their `requires`/`ensures` interface), `@spec` functions may be unfolded by the solver with a recorded `SPEC_UNFOLD` body hash dependency.
+
+```bm
+@spec
+fn in_sla_window(mins: Int) -> Bool {
+    return mins >= 0 && mins <= 1440;
+}
+
+@verified
+pub fn clamp_budget(requested: Int, ceiling: Int) -> Int
+    requires(bounds) requested >= 0 && requested <= 1000000 && ceiling >= 0 && ceiling <= 1000000
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= ceiling
+{
+    if requested > ceiling {
+        return ceiling;
+    }
+    return requested;
+}
+```
+
+### Labeled & Unlabeled `requires` and `ensures`
+
+- Both `requires` and `ensures` accept optional labels in parentheses: `requires(label) <expr>` / `ensures(label) <expr>`, or unlabeled `requires <expr>` / `ensures <expr>`.
+- Labels produce stable deterministic check IDs (`mod::fn#req:<label>`, `mod::fn#ens:<label>`).
+- Multiple `requires` and `ensures` clauses are allowed on a single function; `result` refers to the return value inside `ensures`.
+
+### Contextual `while ... invariant <expr>`
+
+Loop invariants appear directly between the `while` condition and body (multiple invariants may be chained):
+
+```bm
+@verified
+pub fn count_up(n: Int) -> Int
+    requires(n_range) n >= 0 && n <= 1000
+    ensures(exact) result >= n
+{
+    var i = 0;
+    while i < n invariant i >= 0 && i <= n {
+        i = i + 1;
+    }
+    return i;
+}
+```
+
+Each invariant generates both an entry obligation (`mod::fn#inv:<line>:<idx>`) and a preservation obligation (`mod::fn#inv:<line>:<idx>:pres`). Both must pass `bitmunk-core` before the runtime invariant check is erased.
+
+### Strict Pure `where` Restrictions
+
+- **Zero silent `true` fallbacks**: Unsupported operators, methods, or expressions in `where` or contract clauses are hard compile errors (`E_UNSUPPORTED_CONTRACT_EXPR`), and runtime emission fails closed rather than silently returning `true`.
+- **Allowed pure subset**: Scalars, arithmetic/comparison/boolean ops, field access, enum paths, `@spec` calls (DAG-only), and pure built-in methods (`.len`, `.is_empty`, `.is_some`, `.is_none`, `.contains`, `.starts_with`, `.ends_with`, `.trim`, `.slice`). `requires`/`ensures`/`invariant`/`@spec` also allow pure `if`/`else`, `match`, indexing, struct/list literals, and constructors; `where` restricts those further to keep generated validators predictable.
+- **Forbidden (`E_IMPURE_WHERE` / `E_IMPURE_CONTRACT`)**: Capability/module calls (`io`, `fs`, `net`, `http`, `env`, `proc`, `crypto`, `secret`, `Secret`), `println`/`eprintln`/`print`/`todo`/`unimplemented`, `decide`/`answer`, `par`/`par_map`/`race`, mutating methods (`push`, `insert`, `set`, `pop`, `remove`, `clear`, `append`), assignments, loops, `defer`, `break`, `continue`, and non-`@spec` calls.
+- **Field-level enforcement**: Struct literals (even without an outer struct `where` clause), typed `let`/`var` bindings, and field mutations validate every `Score<MIN, MAX>`, refined alias, and nested `where` field—and re-validate enclosing refined structs on mutation.
+
+### Holes (`?`, `?name`) & Probes (`{! expr !}`)
+
+- **Holes (`?`, `?name`)**: Typed placeholders for incremental verified authoring. Rejected in final builds and normal checks (`E_UNSOLVED_HOLE`). Pass `--allow-holes` with `--only <fn>` during iteration (`bitmunk check <path> --only <fn> --allow-holes --json`) to inspect remaining holes (`I_HOLE`) without blocking solver feedback. Unsolved holes always set `trust.clean: false`.
+- **Probes (`{! expr !}`)**: Inline evaluation probes that evaluate `expr` transparently at runtime (never allowed inside pure contract clauses, `E_UNSUPPORTED_CONTRACT_EXPR`) to inspect intermediate values while iterating on verified functions.
+

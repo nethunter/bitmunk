@@ -183,6 +183,21 @@ Commands (standalone `acorn` binary built from `core/acorn/`):
 3. **Verify**: Run `bitmunk test <path> --json` (and `--live-ai` when touching AI prompts/types), plus `acorn verify --json` when dependencies change.
 4. **Build & audit liveness**: Run `bitmunk build <path>` (optional `--emit-llvm` / `--emit-asm`), execute the binary so `.bitmunk/liveness.json` records runtime hits, then run `bitmunk deadcode <path> --json` to prune `never_called_at_runtime` code.
 
+### Verified-Coding Agent Inner Loop (`@verified` & `@spec`)
+
+When authoring or modifying `@verified` pure logic (see `docs/THREAT_MODEL.md` and `examples/verified_triage_core/`):
+
+1. **Specs first & strict `World` split**: Write `requires`/`ensures`/`where` contracts and pure `@spec` helpers *before* implementing function bodies. Keep `@verified` pure business logic separate from `decide<T>`, `answer<T>`, and capability I/O `World` edges.
+2. **Fast targeted inner loop**: Iterate with:
+   ```bash
+   bitmunk check <path> --only <fn> --allow-holes --json
+   ```
+   Use `?name` holes for unfinished sub-expressions, `{! expr !}` probes to inspect runtime intermediates (never inside contracts), and solver counterexamples (`E_VERIFICATION_FAILED`) to fix missing preconditions, loop invariants (`while cond invariant <expr>`), or implementation bugs. Exit code `3` (`E_VERIFICATION_BUDGET`) means the bounded solver hit its limit—simplify the obligation or split helpers (or tune `--step-limit <N>`).
+3. **Anti-reward-hacking rule**: **NEVER** weaken `ensures`, strengthen `requires`, delete `where`, replace contracts with tautologies, or remove `@verified` just to make a check pass. Fix the code, supply a missing valid loop invariant, or stop and ask the user if the spec itself is genuinely wrong.
+4. **Clean sign-off & mutation testing**:
+   - Finish with `bitmunk report <path> --no-cache --json` and verify `"ok": true` and `"trust": { "clean": true }` (`cached_certs: 0`, `holes: 0`, `core_kernel_present: true`).
+   - Run **mutation testing**: temporarily break a `@verified` body or tighten a postcondition, confirm `bitmunk check <path> --no-cache --json` refuses with exit `1` (`E_VERIFICATION_FAILED`), then revert and re-verify `bitmunk test <path> --json`.
+
 ## 7. Generic Laravel-Enabling Web Primitives
 
 - **Zero-macro DTO reflection**: Compile-time `BmTypeInfo` metadata enables `Json.decode_validated<T>(raw)` and JSON Schema emission with `where` enforcement.

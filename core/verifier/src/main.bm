@@ -1,0 +1,269 @@
+module verifier.main uses { env, io, fs }
+
+import arith
+import expr
+import expr_ops
+import wire
+import linear
+import cong
+import check
+
+@intent("Escape a string for safe JSON string literal emission")
+fn json_esc(s: Str) -> Str {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        if ch == "\"" { sb.push_str("\\\""); }
+        else if ch == "\\" { sb.push_str("\\\\"); }
+        else if ch == "\n" { sb.push_str("\\n"); }
+        else if ch == "\r" { sb.push_str("\\r"); }
+        else if ch == "\t" { sb.push_str("\\t"); }
+        else { sb.push_str(ch); }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Format a quoted JSON string literal")
+fn json_str(s: Str) -> Str {
+    return "\"" + json_esc(s) + "\"";
+}
+
+@intent("Print usage summary for bitmunk-core")
+fn usage() -> Int {
+    println("bitmunk-core 0.1.0 (pure-Bitmunk proof certificate checker)");
+    println("usage:");
+    println("  bitmunk-core check <cert-file> [--json]");
+    println("  bitmunk-core show <cert-file> [--symbol <name>] [--json]");
+    println("  bitmunk-core --version | -V | version");
+    return 0;
+}
+
+@intent("Emit a check failure in plain text or JSON format")
+fn emit_check_err(file: Str, fn_key: Str, check_id: Str, err: VerifErr, json: Bool) -> Int {
+    if json {
+        println("{\"ok\":false,\"file\":" + json_str(file) + ",\"fn_key\":" + json_str(fn_key) + ",\"check_id\":" + json_str(check_id) + ",\"exit_code\":" + Str.from_int(err.code) + ",\"error\":" + json_str(err.msg) + "}");
+    } else {
+        eprintln("error[" + Str.from_int(err.code) + "] " + file + " (" + fn_key + ":" + check_id + "): " + err.msg);
+    }
+    return err.code;
+}
+
+@intent("Execute bitmunk-core check <cert-file> [--json]")
+fn cmd_check(file: Str, json: Bool) -> Int {
+    if !fs.exists(file) {
+        return emit_check_err(file, "", "", verif_err(1, "certificate file not found"), json);
+    }
+    var raw = "";
+    match fs.read_to_str(file) {
+        .Ok(s) => { raw = s; },
+        .Err(e) => { return emit_check_err(file, "", "", verif_err(1, e), json); },
+    }
+    var blocks: List<CertBlock> = [seed_cert()];
+    match parse_cert_bundle(raw) {
+        .Ok(bs) => { blocks = bs; },
+        .Err(err) => { return emit_check_err(file, "", "", err, json); },
+    }
+    var i = 1;
+    let total = blocks.len() - 1;
+    while i <= total {
+        let b = blocks[i];
+        match check_cert_block(b) {
+            .Ok(_) => { i = i + 1; },
+            .Err(err) => { return emit_check_err(file, b.fn_key, b.check_id, err, json); },
+        }
+    }
+    if json {
+        println("{\"ok\":true,\"file\":" + json_str(file) + ",\"checked\":" + Str.from_int(total) + "}");
+    } else {
+        println("ok: " + Str.from_int(total) + " certificate(s) verified in " + file);
+    }
+    return 0;
+}
+
+@intent("Render a single CertBlock summary as JSON")
+fn cert_show_json(b: CertBlock) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"fn_key\":");
+    sb.push_str(json_str(b.fn_key));
+    sb.push_str(",\"check_id\":");
+    sb.push_str(json_str(b.check_id));
+    sb.push_str(",\"goal\":");
+    sb.push_str(json_str(pred_to_str(b.goal)));
+    sb.push_str(",\"deps\":[");
+    var di = 1;
+    while di < b.deps.len() {
+        if di > 1 { sb.push_str(","); }
+        let d = b.deps[di];
+        sb.push_str("{\"sym\":");
+        sb.push_str(json_str(d.sym));
+        sb.push_str(",\"kind\":");
+        sb.push_str(json_str(d.kind));
+        sb.push_str(",\"sha256\":");
+        sb.push_str(json_str(d.sha256));
+        sb.push_str("}");
+        di = di + 1;
+    }
+    sb.push_str("],\"axioms\":[");
+    var ai = 1;
+    var first_ax = true;
+    while ai < b.axioms.len() {
+        if !first_ax { sb.push_str(","); }
+        sb.push_str(json_str(b.axioms[ai]));
+        first_ax = false;
+        ai = ai + 1;
+    }
+    let unfolds = collect_unfolds(b);
+    var ui = 1;
+    while ui < unfolds.len() {
+        if !first_ax { sb.push_str(","); }
+        sb.push_str(json_str(unfolds[ui]));
+        first_ax = false;
+        ui = ui + 1;
+    }
+    sb.push_str("]}");
+    return sb.finish();
+}
+
+@intent("Render a single CertBlock summary as plain text")
+fn cert_show_text(b: CertBlock) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("fn: " + b.fn_key + "  check: " + b.check_id + "\n");
+    sb.push_str("  goal: " + pred_to_str(b.goal) + "\n");
+    var di = 1;
+    while di < b.deps.len() {
+        let d = b.deps[di];
+        sb.push_str("  dep: " + d.sym + " " + d.kind + " " + d.sha256 + "\n");
+        di = di + 1;
+    }
+    var ai = 1;
+    while ai < b.axioms.len() {
+        sb.push_str("  axiom: " + b.axioms[ai] + "\n");
+        ai = ai + 1;
+    }
+    let unfolds = collect_unfolds(b);
+    var ui = 1;
+    while ui < unfolds.len() {
+        sb.push_str("  axiom: " + unfolds[ui] + "\n");
+        ui = ui + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Execute bitmunk-core show <cert-file> [--symbol <name>] [--json]")
+fn cmd_show(file: Str, symbol: Str, json: Bool) -> Int {
+    if !fs.exists(file) {
+        return emit_check_err(file, "", "", verif_err(1, "certificate file not found"), json);
+    }
+    var raw = "";
+    match fs.read_to_str(file) {
+        .Ok(s) => { raw = s; },
+        .Err(e) => { return emit_check_err(file, "", "", verif_err(1, e), json); },
+    }
+    var blocks: List<CertBlock> = [seed_cert()];
+    match parse_cert_bundle(raw) {
+        .Ok(bs) => { blocks = bs; },
+        .Err(err) => { return emit_check_err(file, "", "", err, json); },
+    }
+    let sb = StrBuf.new();
+    if json { sb.push_str("["); }
+    var shown = 0;
+    var i = 1;
+    while i < blocks.len() {
+        let b = blocks[i];
+        if symbol == "" || b.fn_key == symbol {
+            if json {
+                if shown > 0 { sb.push_str(","); }
+                sb.push_str(cert_show_json(b));
+            } else {
+                sb.push_str(cert_show_text(b));
+            }
+            shown = shown + 1;
+        }
+        i = i + 1;
+    }
+    if json {
+        sb.push_str("]");
+        println(sb.finish());
+    } else {
+        let out = sb.finish();
+        if out.len() > 0 {
+            println(out.trim());
+        }
+    }
+    return 0;
+}
+
+@intent("Dispatch bitmunk-core CLI arguments")
+pub fn core_main(args: List<Str>) -> Int {
+    if args.len() <= 1 {
+        eprintln("error[2]: missing subcommand");
+        let _ = usage();
+        return 2;
+    }
+    let cmd = args[1];
+    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+        println("bitmunk-core 0.1.0");
+        return 0;
+    }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        return usage();
+    }
+    if cmd != "check" && cmd != "show" {
+        eprintln("error[2]: unknown command '" + cmd + "'");
+        return 2;
+    }
+    var file = "";
+    var symbol = "";
+    var json = false;
+    var i = 2;
+    while i < args.len() {
+        let a = args[i];
+        if a == "--json" { json = true; i = i + 1; }
+        else if a == "--symbol" && cmd == "show" && i + 1 < args.len() {
+            symbol = args[i + 1];
+            i = i + 2;
+        } else if a.starts_with("-") {
+            eprintln("error[2]: unknown or incomplete flag '" + a + "'");
+            return 2;
+        } else if file == "" {
+            file = a;
+            i = i + 1;
+        } else {
+            eprintln("error[2]: unexpected extra argument '" + a + "'");
+            return 2;
+        }
+    }
+    if file == "" {
+        eprintln("error[2]: missing <cert-file>");
+        return 2;
+    }
+    if cmd == "check" {
+        return cmd_check(file, json);
+    }
+    return cmd_show(file, symbol, json);
+}
+
+@intent("Entrypoint for standalone bitmunk-core verifier binary")
+pub fn main() -> Int {
+    return core_main(env.args());
+}
+
+test "cli dispatches version help error codes and show formatting" {
+    assert_eq(core_main(["bitmunk-core", "--version"]), 0);
+    assert_eq(core_main(["bitmunk-core", "--help"]), 0);
+    assert_eq(core_main(["bitmunk-core"]), 2);
+    assert_eq(core_main(["bitmunk-core", "bogus"]), 2);
+    assert_eq(core_main(["bitmunk-core", "check"]), 2);
+    assert_eq(core_main(["bitmunk-core", "check", "/tmp/nonexistent-bmcert-xyz.bmcert"]), 1);
+    assert_eq(core_main(["bitmunk-core", "show", "/tmp/nonexistent-bmcert-xyz.bmcert", "--json"]), 1);
+    let cert = "BMCERT 1\nFN m::f\nCHECK c0\nDEPS 0\nAXIOMS 1\nAXIOM test_ax\nKNOWN 0\nGOAL true\nPROOF_BEGIN\nTRIVIAL_TRUE\nPROOF_END\n";
+    match parse_cert_bundle(cert) {
+        .Ok(bs) => {
+            assert(cert_show_json(bs[1]).contains("\"fn_key\":\"m::f\""));
+            assert(cert_show_text(bs[1]).contains("axiom: test_ax"));
+        },
+        .Err(_) => assert(false),
+    }
+}

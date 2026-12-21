@@ -1,0 +1,499 @@
+module bitmunk.vc_gen_expr uses { crypto }
+
+import ast
+import vc_cert
+@desc("Result of translating a BmExpr into a canonical VcExpr")
+pub struct VcOptExpr { pub ok: Bool, pub val: VcExpr }
+@desc("Result of translating a BmExpr into a canonical VcPred")
+pub struct VcOptPred { pub ok: Bool, pub val: VcPred }
+fn vcg_no_expr() -> VcOptExpr { return VcOptExpr { ok: false, val: vc_seed_expr() }; }
+fn vcg_no_pred() -> VcOptPred { return VcOptPred { ok: false, val: vc_seed_pred() }; }
+
+@intent("Serialize a BmType canonically into a StrBuf for hashing")
+fn vcg_canon_type(sb: StrBuf, ty: BmType) {
+    match ty {
+        .TyNamed(n) => { sb.push_str("N(" + n + ")"); },
+        .TyList(a) => { sb.push_str("L("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TyMap(k, v) => { sb.push_str("M("); vcg_canon_type(sb, k); sb.push_str(","); vcg_canon_type(sb, v); sb.push_str(")"); },
+        .TySet(a) => { sb.push_str("S("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TyOption(a) => { sb.push_str("O("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TyResult(ok, er) => { sb.push_str("R("); vcg_canon_type(sb, ok); sb.push_str(","); vcg_canon_type(sb, er); sb.push_str(")"); },
+        .TyUntrusted(a) => { sb.push_str("U("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TySecret(a) => { sb.push_str("Sec("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TyScore(lo, hi) => { sb.push_str("Sc(" + Str.from_int(lo) + "," + Str.from_int(hi) + ")"); },
+        .TyDecision(a) => { sb.push_str("Dec("); vcg_canon_type(sb, a); sb.push_str(")"); },
+        .TyFn(ps, ret) => {
+            sb.push_str("Fn("); var i = 1;
+            while i < ps.len() { if i > 1 { sb.push_str(","); } vcg_canon_type(sb, ps[i]); i = i + 1; }
+            sb.push_str("->"); vcg_canon_type(sb, ret); sb.push_str(")");
+        },
+        .TyStrBuf => { sb.push_str("SB"); },
+        .TyByteBuf => { sb.push_str("BB"); },
+        .TyUnit => { sb.push_str("Unit"); },
+    }
+}
+
+@intent("Serialize a 1-indexed list of BmExpr canonically into a StrBuf")
+fn vcg_canon_exprs(sb: StrBuf, es: List<BmExpr>) {
+    var i = 1;
+    while i < es.len() { if i > 1 { sb.push_str(","); } vcg_canon_expr(sb, es[i]); i = i + 1; }
+}
+
+@intent("Serialize a 1-indexed list of BmStmt canonically into a StrBuf")
+fn vcg_canon_stmts(sb: StrBuf, ss: List<BmStmt>) {
+    var i = 1;
+    while i < ss.len() { if i > 1 { sb.push_str(";"); } vcg_canon_stmt(sb, ss[i]); i = i + 1; }
+}
+
+@intent("Serialize a BmExpr canonically into a StrBuf for SHA-256 hashing")
+fn vcg_canon_expr(sb: StrBuf, e: BmExpr) {
+    match e {
+        .ELitInt(n) => { sb.push_str("i:" + Str.from_int(n)); },
+        .ELitFloat(s) => { sb.push_str("f:" + s); },
+        .ELitDec(s) => { sb.push_str("d:" + s); },
+        .ELitDur(n) => { sb.push_str("du:" + Str.from_int(n)); },
+        .ELitStr(s) => { sb.push_str("s:" + Str.from_int(s.len()) + ":" + s); },
+        .ELitChar(s) => { sb.push_str("c:" + s); },
+        .ELitBool(b) => { sb.push_str(if b { "b:1" } else { "b:0" }); },
+        .EIdent(n) => { sb.push_str("id:" + n); },
+        .EPath(a, b) => { sb.push_str("pa:" + a + "." + b); },
+        .EUnary(op, x) => { sb.push_str("u(" + ast_unop_sym(op) + ","); vcg_canon_expr(sb, x); sb.push_str(")"); },
+        .EBinary(op, l, r) => { sb.push_str("bi(" + ast_binop_sym(op) + ","); vcg_canon_expr(sb, l); sb.push_str(","); vcg_canon_expr(sb, r); sb.push_str(")"); },
+        .ECall(nm, args) => { sb.push_str("ca(" + nm + ":"); vcg_canon_exprs(sb, args); sb.push_str(")"); },
+        .EMethod(r, m, args) => { sb.push_str("me("); vcg_canon_expr(sb, r); sb.push_str("." + m + ":"); vcg_canon_exprs(sb, args); sb.push_str(")"); },
+        .ECallGen(nm, ts, args) => {
+            sb.push_str("cg(" + nm + "["); var i = 1;
+            while i < ts.len() { vcg_canon_type(sb, ts[i]); sb.push_str(","); i = i + 1; }
+            sb.push_str("]"); vcg_canon_exprs(sb, args); sb.push_str(")");
+        },
+        .EMethodGen(r, m, ts, args) => {
+            sb.push_str("mg("); vcg_canon_expr(sb, r); sb.push_str("." + m + "["); var i = 1;
+            while i < ts.len() { vcg_canon_type(sb, ts[i]); sb.push_str(","); i = i + 1; }
+            sb.push_str("]"); vcg_canon_exprs(sb, args); sb.push_str(")");
+        },
+        .EField(o, f) => { sb.push_str("fl("); vcg_canon_expr(sb, o); sb.push_str("." + f + ")"); },
+        .EIndex(o, ix) => { sb.push_str("ix("); vcg_canon_expr(sb, o); sb.push_str(","); vcg_canon_expr(sb, ix); sb.push_str(")"); },
+        .ETry(x) => { sb.push_str("tr("); vcg_canon_expr(sb, x); sb.push_str(")"); },
+        .EStructLit(sn, fs) => {
+            sb.push_str("st(" + sn + "{"); var i = 1;
+            while i < fs.len() { sb.push_str(fs[i].name + ":"); vcg_canon_expr(sb, fs[i].value); sb.push_str(","); i = i + 1; }
+            sb.push_str("})");
+        },
+        .EList(es) => { sb.push_str("li["); vcg_canon_exprs(sb, es); sb.push_str("]"); },
+        .ETaggedStr(tag, ps) => {
+            sb.push_str("ts(" + tag + ":"); var i = 1;
+            while i < ps.len() {
+                if ps[i].is_expr { sb.push_str("${"); vcg_canon_expr(sb, ps[i].expr); sb.push_str("}"); }
+                else { sb.push_str(ps[i].text); }
+                i = i + 1;
+            }
+            sb.push_str(")");
+        },
+        .EClosure(ps, hr, rty, b) => {
+            sb.push_str("cl("); var i = 1;
+            while i < ps.len() { sb.push_str(ps[i].name + ":"); vcg_canon_type(sb, ps[i].ty); sb.push_str(","); i = i + 1; }
+            if hr { vcg_canon_type(sb, rty); }
+            sb.push_str("=>"); vcg_canon_expr(sb, b); sb.push_str(")");
+        },
+        .EIf(c, th, he, el) => {
+            sb.push_str("if("); vcg_canon_expr(sb, c); sb.push_str("{"); vcg_canon_stmts(sb, th); sb.push_str("}");
+            if he { sb.push_str("else{"); vcg_canon_stmts(sb, el); sb.push_str("}"); }
+            sb.push_str(")");
+        },
+        .EMatch(sc, arms) => {
+            sb.push_str("ma("); vcg_canon_expr(sb, sc); sb.push_str("{"); var i = 1;
+            while i < arms.len() { sb.push_str(arms[i].pat.kind + ":" + arms[i].pat.name + "=>"); vcg_canon_expr(sb, arms[i].body); sb.push_str(","); i = i + 1; }
+            sb.push_str("})");
+        },
+        .EDecide(ty, c, q) => { sb.push_str("dec("); vcg_canon_type(sb, ty); sb.push_str(","); vcg_canon_expr(sb, c); sb.push_str(","); vcg_canon_expr(sb, q); sb.push_str(")"); },
+        .EAnswer(ty, c, p) => { sb.push_str("ans("); vcg_canon_type(sb, ty); sb.push_str(","); vcg_canon_expr(sb, c); sb.push_str(","); vcg_canon_expr(sb, p); sb.push_str(")"); },
+        .EBlock(ss) => { sb.push_str("bk{"); vcg_canon_stmts(sb, ss); sb.push_str("}"); },
+        .EProbe(x) => { sb.push_str("pr("); vcg_canon_expr(sb, x); sb.push_str(")"); },
+        .EHole(n) => { sb.push_str("ho:" + n); },
+        .EPar(_, _, _) => { sb.push_str("par"); },
+        .EParMap(_, _, _, _, _, _) => { sb.push_str("pmap"); },
+        .ERace(_, _, _) => { sb.push_str("race"); },
+        .ENone => { sb.push_str("none"); },
+    }
+}
+
+@intent("Serialize a BmStmt canonically into a StrBuf for SHA-256 hashing")
+fn vcg_canon_stmt(sb: StrBuf, s: BmStmt) {
+    match s {
+        .SLet(im, nm, ht, ty, v) => {
+            sb.push_str(if im { "var " } else { "let " }); sb.push_str(nm);
+            if ht { sb.push_str(":"); vcg_canon_type(sb, ty); }
+            sb.push_str("="); vcg_canon_expr(sb, v);
+        },
+        .SAssign(l, v) => { sb.push_str("as("); vcg_canon_expr(sb, l); sb.push_str("="); vcg_canon_expr(sb, v); sb.push_str(")"); },
+        .SReturn(hv, v) => { sb.push_str("ret("); if hv { vcg_canon_expr(sb, v); } sb.push_str(")"); },
+        .SYield(v) => { sb.push_str("yld("); vcg_canon_expr(sb, v); sb.push_str(")"); },
+        .SWhile(c, invs, b) => {
+            sb.push_str("wh("); vcg_canon_expr(sb, c); sb.push_str("["); vcg_canon_exprs(sb, invs);
+            sb.push_str("]{"); vcg_canon_stmts(sb, b); sb.push_str("})");
+        },
+        .SFor(nm, it, b) => { sb.push_str("for(" + nm + " in "); vcg_canon_expr(sb, it); sb.push_str("{"); vcg_canon_stmts(sb, b); sb.push_str("})"); },
+        .SBreak => { sb.push_str("brk"); },
+        .SContinue => { sb.push_str("cnt"); },
+        .SDefer(b) => { sb.push_str("def{"); vcg_canon_stmts(sb, b); sb.push_str("}"); },
+        .SExpr(e, hs) => { sb.push_str("ex("); vcg_canon_expr(sb, e); if hs { sb.push_str(";"); } sb.push_str(")"); },
+    }
+}
+
+@intent("Serialize a 1-indexed contract clause list canonically without line numbers")
+fn vcg_canon_clauses(sb: StrBuf, cs: List<BmContractClause>) {
+    var i = 1;
+    while i < cs.len() { sb.push_str(cs[i].label + ":"); vcg_canon_expr(sb, cs[i].expr); sb.push_str("|"); i = i + 1; }
+}
+
+@intent("Compute canonical SHA-256 of a function interface independent of its body")
+pub fn vcg_hash_interface(fd: BmFnDecl) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("IFACE1|" + fd.module_name + "::" + fd.name);
+    sb.push_str(if fd.is_pub { "|pub" } else { "|priv" });
+    sb.push_str(if fd.is_verified { "|ver" } else { "|nover" });
+    sb.push_str(if fd.is_spec { "|spec" } else { "|nospec" });
+    sb.push_str("|P("); var i = 1;
+    while i < fd.params.len() {
+        if i > 1 { sb.push_str(","); }
+        sb.push_str(fd.params[i].name + ":"); vcg_canon_type(sb, fd.params[i].ty); i = i + 1;
+    }
+    sb.push_str(")|R("); vcg_canon_type(sb, fd.ret_ty);
+    sb.push_str(")|REQ("); vcg_canon_clauses(sb, fd.requires_clauses);
+    sb.push_str(")|ENS("); vcg_canon_clauses(sb, fd.ensures_clauses); sb.push_str(")");
+    return crypto.sha256_hex(sb.finish());
+}
+
+@intent("Compute canonical SHA-256 of a function interface plus body statements")
+pub fn vcg_hash_body(fd: BmFnDecl) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("BODY1|" + vcg_hash_interface(fd) + "|B{");
+    vcg_canon_stmts(sb, fd.body); sb.push_str("}");
+    return crypto.sha256_hex(sb.finish());
+}
+
+@intent("Translate a pure BmExpr into a canonical VcExpr, returning ok=false if unsupported")
+pub fn vcg_expr_to_vc(e: BmExpr) -> VcOptExpr {
+    match e {
+        .ELitInt(n) => { return VcOptExpr { ok: true, val: vc_int(n) }; },
+        .EIdent(name) => {
+            if !vc_is_valid_ident(name) { return vcg_no_expr(); }
+            return VcOptExpr { ok: true, val: .VVar(name) };
+        },
+        .EPath(en, vn) => {
+            if !vc_is_valid_ident(en) || !vc_is_valid_ident(vn) { return vcg_no_expr(); }
+            return VcOptExpr { ok: true, val: .VTag(.VVar(en), en, vn) };
+        },
+        .EUnary(op, inner) => {
+            match op {
+                .Neg => {
+                    let r = vcg_expr_to_vc(inner);
+                    if !r.ok { return r; }
+                    return VcOptExpr { ok: true, val: .VNeg(r.val) };
+                },
+                .Not => { return vcg_no_expr(); },
+            }
+        },
+        .EBinary(op, l, r) => {
+            let vl = vcg_expr_to_vc(l); let vr = vcg_expr_to_vc(r);
+            if !vl.ok || !vr.ok { return vcg_no_expr(); }
+            return match op {
+                .Add => VcOptExpr { ok: true, val: .VAdd(vl.val, vr.val) },
+                .Sub => VcOptExpr { ok: true, val: .VSub(vl.val, vr.val) },
+                .Mul => VcOptExpr { ok: true, val: .VMul(vl.val, vr.val) },
+                _ => vcg_no_expr(),
+            };
+        },
+        .EField(obj, fname) => {
+            if !vc_is_valid_ident(fname) { return vcg_no_expr(); }
+            let vo = vcg_expr_to_vc(obj);
+            if !vo.ok { return vo; }
+            return VcOptExpr { ok: true, val: .VField(vo.val, fname) };
+        },
+        .EMethod(recv, meth, args) => {
+            if meth == "len" && args.len() == 1 {
+                let vr = vcg_expr_to_vc(recv);
+                if !vr.ok { return vr; }
+                return VcOptExpr { ok: true, val: .VLen(vr.val) };
+            }
+            return vcg_no_expr();
+        },
+        .EIndex(arr, idx) => {
+            let va = vcg_expr_to_vc(arr); let vi = vcg_expr_to_vc(idx);
+            if !va.ok || !vi.ok { return vcg_no_expr(); }
+            return VcOptExpr { ok: true, val: .VCall("idx", [vc_seed_expr(), va.val, vi.val]) };
+        },
+        .EStructLit(sname, fs) => {
+            if !vc_is_valid_ident(sname) { return vcg_no_expr(); }
+            var keys: List<Str> = [""]; var vals: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < fs.len() {
+                if !vc_is_valid_ident(fs[i].name) { return vcg_no_expr(); }
+                let fv = vcg_expr_to_vc(fs[i].value);
+                if !fv.ok { return vcg_no_expr(); }
+                keys.push(fs[i].name); vals.push(fv.val); i = i + 1;
+            }
+            return VcOptExpr { ok: true, val: .VCtor(sname, keys, vals) };
+        },
+        .ECall(fname, args) => {
+            if !vc_is_valid_ident(fname) { return vcg_no_expr(); }
+            var vargs: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < args.len() {
+                let av = vcg_expr_to_vc(args[i]);
+                if !av.ok { return vcg_no_expr(); }
+                vargs.push(av.val); i = i + 1;
+            }
+            return VcOptExpr { ok: true, val: .VCall(fname, vargs) };
+        },
+        _ => { return vcg_no_expr(); },
+    }
+}
+
+@intent("Translate a pure boolean BmExpr into a canonical VcPred, returning ok=false if unsupported")
+pub fn vcg_pred_to_vc(e: BmExpr) -> VcOptPred {
+    match e {
+        .ELitBool(b) => { return VcOptPred { ok: true, val: if b { .VTrue } else { .VFalse } }; },
+        .EUnary(op, inner) => {
+            match op {
+                .Not => { let vp = vcg_pred_to_vc(inner); return if vp.ok { VcOptPred { ok: true, val: .VNot(vp.val) } } else { vp }; },
+                .Neg => { return vcg_no_pred(); },
+            }
+        },
+        .EMethod(recv, meth, args) => {
+            if meth == "is_empty" && args.len() == 1 {
+                let vr = vcg_expr_to_vc(recv);
+                return if vr.ok { VcOptPred { ok: true, val: .VEq(.VLen(vr.val), vc_int(0)) } } else { vcg_no_pred() };
+            }
+            return vcg_no_pred();
+        },
+        .EBinary(op, l, r) => {
+            match op {
+                .And => {
+                    let pl = vcg_pred_to_vc(l); let pr = vcg_pred_to_vc(r);
+                    return if pl.ok && pr.ok { VcOptPred { ok: true, val: .VAnd(pl.val, pr.val) } } else { vcg_no_pred() };
+                },
+                .Or => {
+                    let pl = vcg_pred_to_vc(l); let pr = vcg_pred_to_vc(r);
+                    return if pl.ok && pr.ok { VcOptPred { ok: true, val: .VOr(pl.val, pr.val) } } else { vcg_no_pred() };
+                },
+                _ => {
+                    let vl = vcg_expr_to_vc(l); let vr = vcg_expr_to_vc(r);
+                    if !vl.ok || !vr.ok { return vcg_no_pred(); }
+                    return match op {
+                        .Eq => VcOptPred { ok: true, val: .VEq(vl.val, vr.val) },
+                        .Neq => VcOptPred { ok: true, val: .VNe(vl.val, vr.val) },
+                        .Lt => VcOptPred { ok: true, val: .VLt(vl.val, vr.val) },
+                        .LtEq => VcOptPred { ok: true, val: .VLe(vl.val, vr.val) },
+                        .Gt => VcOptPred { ok: true, val: .VGt(vl.val, vr.val) },
+                        .GtEq => VcOptPred { ok: true, val: .VGe(vl.val, vr.val) },
+                        _ => vcg_no_pred(),
+                    };
+                },
+            }
+        },
+        _ => { return vcg_no_pred(); },
+    }
+}
+
+@intent("Substitute every occurrence of VVar(from) inside a VcExpr with to")
+pub fn vcg_subst_expr(e: VcExpr, from: Str, to: VcExpr) -> VcExpr {
+    return match e {
+        .VInt(s) => .VInt(s),
+        .VVar(n) => if n == from { to } else { .VVar(n) },
+        .VLen(x) => .VLen(vcg_subst_expr(x, from, to)),
+        .VNeg(x) => .VNeg(vcg_subst_expr(x, from, to)),
+        .VAdd(a, b) => .VAdd(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VSub(a, b) => .VSub(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VMul(a, b) => .VMul(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VField(x, f) => .VField(vcg_subst_expr(x, from, to), f),
+        .VTag(x, en, vn) => .VTag(vcg_subst_expr(x, from, to), en, vn),
+        .VCtor(sn, keys, vals) => {
+            var nvs: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < vals.len() { nvs.push(vcg_subst_expr(vals[i], from, to)); i = i + 1; }
+            yield .VCtor(sn, keys, nvs);
+        },
+        .VCall(fnm, args) => {
+            var nas: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < args.len() { nas.push(vcg_subst_expr(args[i], from, to)); i = i + 1; }
+            yield .VCall(fnm, nas);
+        },
+    };
+}
+
+@intent("Substitute every occurrence of VVar(from) inside a VcPred with to")
+pub fn vcg_subst_pred(p: VcPred, from: Str, to: VcExpr) -> VcPred {
+    return match p {
+        .VTrue => .VTrue,
+        .VFalse => .VFalse,
+        .VLe(a, b) => .VLe(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VLt(a, b) => .VLt(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VGe(a, b) => .VGe(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VGt(a, b) => .VGt(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VEq(a, b) => .VEq(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VNe(a, b) => .VNe(vcg_subst_expr(a, from, to), vcg_subst_expr(b, from, to)),
+        .VNot(x) => .VNot(vcg_subst_pred(x, from, to)),
+        .VAnd(a, b) => .VAnd(vcg_subst_pred(a, from, to), vcg_subst_pred(b, from, to)),
+        .VOr(a, b) => .VOr(vcg_subst_pred(a, from, to), vcg_subst_pred(b, from, to)),
+    };
+}
+
+@intent("Return true if known already contains a syntactically identical predicate")
+pub fn vcg_known_has(known: List<VcPred>, p: VcPred) -> Bool {
+    let pw = vc_pred_to_wire(p); var i = 1;
+    while i < known.len() { if vc_pred_to_wire(known[i]) == pw { return true; } i = i + 1; }
+    return false;
+}
+
+@intent("Flatten conjunction hypotheses into a freshly cloned list without mutating known_in")
+pub fn vcg_flatten_and(known_in: List<VcPred>, p: VcPred) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()]; var i = 1;
+    while i < known_in.len() { out.push(known_in[i]); i = i + 1; }
+    match p {
+        .VTrue => { return out; },
+        .VAnd(a, b) => { return vcg_flatten_and(vcg_flatten_and(out, a), b); },
+        _ => { if !vcg_known_has(out, p) { out.push(p); } return out; },
+    }
+}
+
+@intent("Split a conjunction goal into separate non-conjunctive VcPred obligations")
+pub fn vcg_split_goals(p: VcPred) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()];
+    return vcg_flatten_and(out, p);
+}
+
+@intent("Substitute self, value, and bare struct field names in a struct where predicate")
+fn vcg_subst_struct_where(sd: BmStructDecl, val_expr: VcExpr) -> VcOptPred {
+    let wp = vcg_pred_to_vc(sd.where_expr);
+    if !wp.ok { return wp; }
+    let ph: VcExpr = .VVar("__vcg_self");
+    var p = vcg_subst_pred(vcg_subst_pred(wp.val, "self", ph), "value", ph);
+    var fi = 1;
+    while fi < sd.fields.len() {
+        let fnm = sd.fields[fi].name;
+        p = vcg_subst_pred(p, fnm, .VField(ph, fnm));
+        fi = fi + 1;
+    }
+    return VcOptPred { ok: true, val: vcg_subst_pred(p, "__vcg_self", val_expr) };
+}
+
+@intent("Recursively extract Score, alias where, and struct where invariants for val_expr")
+fn vcg_extract_inv_d(mods: List<BmModule>, ty: BmType, val_expr: VcExpr, depth: Int, acc: List<VcPred>) -> List<VcPred> {
+    if depth >= 6 { return acc; }
+    var out = acc;
+    match ty {
+        .TyScore(lo, hi) => {
+            out = vcg_flatten_and(out, .VLe(vc_int(lo), val_expr));
+            return vcg_flatten_and(out, .VLe(val_expr, vc_int(hi)));
+        },
+        .TyDecision(inner) => { return vcg_extract_inv_d(mods, inner, .VField(val_expr, "value"), depth + 1, out); },
+        .TyList(_) => { return vcg_flatten_and(out, .VLe(vc_int(0), .VLen(val_expr))); },
+        .TyNamed(name) => {
+            var mi = 1;
+            while mi < mods.len() {
+                let m = mods[mi]; var ai = 1;
+                while ai < m.aliases.len() {
+                    let al = m.aliases[ai];
+                    if al.name == name {
+                        if al.has_where {
+                            let wp = vcg_pred_to_vc(al.where_expr);
+                            if wp.ok { out = vcg_flatten_and(out, vcg_subst_pred(vcg_subst_pred(wp.val, "self", val_expr), "value", val_expr)); }
+                        }
+                        return vcg_extract_inv_d(mods, al.target, val_expr, depth + 1, out);
+                    }
+                    ai = ai + 1;
+                }
+                var si = 1;
+                while si < m.structs.len() {
+                    let sd = m.structs[si];
+                    if sd.name == name {
+                        if sd.has_where {
+                            let wp = vcg_subst_struct_where(sd, val_expr);
+                            if wp.ok { out = vcg_flatten_and(out, wp.val); }
+                        }
+                        var f2 = 1;
+                        while f2 < sd.fields.len() {
+                            out = vcg_extract_inv_d(mods, sd.fields[f2].ty, .VField(val_expr, sd.fields[f2].name), depth + 1, out);
+                            f2 = f2 + 1;
+                        }
+                        return out;
+                    }
+                    si = si + 1;
+                }
+                mi = mi + 1;
+            }
+            return out;
+        },
+        _ => { return out; },
+    }
+}
+
+@intent("Extract all Score, alias where, and struct where invariants for a typed value expression")
+pub fn vcg_extract_ty_invariants(mods: List<BmModule>, ty: BmType, val_expr: VcExpr) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()];
+    return vcg_extract_inv_d(mods, ty, val_expr, 0, out);
+}
+
+@intent("Check whether a VcExpr mentions variable nm")
+pub fn vcg_expr_has_var(e: VcExpr, nm: Str) -> Bool {
+    return match e {
+        .VInt(_) => false, .VVar(n) => n == nm,
+        .VLen(x) => vcg_expr_has_var(x, nm), .VNeg(x) => vcg_expr_has_var(x, nm),
+        .VAdd(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VSub(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VMul(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VField(x, _) => vcg_expr_has_var(x, nm), .VTag(x, _, _) => vcg_expr_has_var(x, nm),
+        .VCtor(_, _, vs) => { var i = 1; while i < vs.len() { if vcg_expr_has_var(vs[i], nm) { return true; } i = i + 1; } yield false; },
+        .VCall(_, ar) => { var i = 1; while i < ar.len() { if vcg_expr_has_var(ar[i], nm) { return true; } i = i + 1; } yield false; },
+    };
+}
+
+@intent("Check whether a VcPred mentions variable nm")
+pub fn vcg_pred_has_var(p: VcPred, nm: Str) -> Bool {
+    return match p {
+        .VTrue => false, .VFalse => false, .VNot(x) => vcg_pred_has_var(x, nm),
+        .VLe(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VLt(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VGe(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VGt(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VEq(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VNe(a, b) => vcg_expr_has_var(a, nm) || vcg_expr_has_var(b, nm),
+        .VAnd(a, b) => vcg_pred_has_var(a, nm) || vcg_pred_has_var(b, nm),
+        .VOr(a, b) => vcg_pred_has_var(a, nm) || vcg_pred_has_var(b, nm),
+    };
+}
+
+@intent("Drop all known hypotheses mentioning any variable in names")
+pub fn vcg_drop_vars(known: List<VcPred>, names: List<Str>) -> List<VcPred> {
+    var out: List<VcPred> = [vc_seed_pred()]; var i = 1;
+    while i < known.len() {
+        var keep = true; var j = 1;
+        while j < names.len() && keep { if vcg_pred_has_var(known[i], names[j]) { keep = false; } j = j + 1; }
+        if keep { out.push(known[i]); }
+        i = i + 1;
+    }
+    return out;
+}
+
+test "vc_gen_expr hashes interfaces independently of bodies and translates VCs" {
+    var fd = ast_seed_fn();
+    fd.module_name = "m"; fd.name = "add_pos"; fd.is_pub = true; fd.is_verified = true;
+    fd.params.push(BmParam { name: "a", ty: .TyNamed("Int") });
+    fd.ret_ty = .TyNamed("Int");
+    fd.requires_clauses.push(BmContractClause { label: "pos", expr: .EBinary(.GtEq, .EIdent("a"), .ELitInt(0)), line: 2 });
+    fd.ensures_clauses.push(BmContractClause { label: "ok", expr: .EBinary(.GtEq, .EIdent("result"), .ELitInt(0)), line: 3 });
+    fd.body.push(.SReturn(true, .EBinary(.Add, .EIdent("a"), .ELitInt(1))));
+    let h1 = vcg_hash_interface(fd); let b1 = vcg_hash_body(fd);
+    assert(vc_is_valid_sha256(h1) && vc_is_valid_sha256(b1));
+    var fd2 = fd;
+    fd2.body = [.SBreak, .SReturn(true, .EBinary(.Add, .EIdent("a"), .ELitInt(2)))];
+    assert_eq(vcg_hash_interface(fd2), h1);
+    assert(vcg_hash_body(fd2) != b1, "body hash must change when body changes");
+    let e = vcg_expr_to_vc(.EBinary(.Add, .EIdent("a"), .ELitInt(1)));
+    assert(e.ok);
+    assert_eq(vc_expr_to_wire(vcg_subst_expr(e.val, "a", vc_int(5))), "(+ 5 1)");
+    let p = vcg_pred_to_vc(.EBinary(.And, .EBinary(.GtEq, .EIdent("a"), .ELitInt(0)), .EBinary(.LtEq, .EIdent("a"), .ELitInt(10))));
+    assert(p.ok && vcg_split_goals(p.val).len() == 3);
+    let invs = vcg_extract_ty_invariants([ast_empty_module("", "")], .TyScore(1, 5), .VVar("s"));
+    assert(invs.len() == 3 && vc_pred_to_wire(invs[1]) == "(le 1 s)" && vc_pred_to_wire(invs[2]) == "(le s 5)");
+    let k0: List<VcPred> = [vc_seed_pred()]; let k1 = vcg_flatten_and(k0, .VLe(vc_int(0), .VVar("x"))); let k2 = vcg_flatten_and(k0, .VNot(.VLe(vc_int(0), .VVar("x"))));
+    assert(k0.len() == 1 && k1.len() == 2 && k2.len() == 2 && vc_pred_to_wire(k1[1]) != vc_pred_to_wire(k2[1]));
+}

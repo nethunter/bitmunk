@@ -39,6 +39,8 @@ pub struct PAttrInfo {
     pub desc: Str,
     pub is_live_ai: Bool,
     pub allow_untested: Bool,
+    pub is_verified: Bool,
+    pub is_spec: Bool,
 }
 
 @desc("Parser paired with a parsed expression")
@@ -135,18 +137,22 @@ pub fn p_expect_name(p: Parser, label: Str) -> PStrRes {
     return PStrRes { p: p_fail(p, "expected " + label + ", found " + tok_kind_name(t.kind)), val: "" };
 }
 
-@intent("Parse zero or more @attr or @attr(...) annotations and extract desc, live_ai, allow_untested")
+@intent("Parse zero or more @attr or @attr(...) annotations and extract metadata flags")
 pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
     var p = p_in;
     var desc = "";
     var is_live_ai = false;
     var allow_untested = false;
+    var is_verified = false;
+    var is_spec = false;
     while p.ok && p_at(p, .At) {
         p = p_bump(p);
         let nr = p_expect_name(p, "attribute name");
         p = nr.p;
         if nr.val == "live_ai" { is_live_ai = true; }
         if nr.val == "allow_untested" { allow_untested = true; }
+        if nr.val == "verified" { is_verified = true; }
+        if nr.val == "spec" { is_spec = true; }
         if p_at(p, .LParen) {
             p = p_bump(p);
             var depth = 1;
@@ -162,7 +168,7 @@ pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
             }
         }
     }
-    return PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested };
+    return PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested, is_verified: is_verified, is_spec: is_spec };
 }
 
 @intent("Skip zero or more @attr or @attr(...) annotations and return last @desc string")
@@ -329,12 +335,13 @@ pub fn p_is_upper_ident(s: Str) -> Bool {
 }
 
 test "parser_core parses generic types wrappers fn types and rejects Rust syntax" {
-    let lex = lex_source("@intent(\"demo\") @desc(\"hi\") @live_ai @allow_untested Result<List<Str>, Int>");
+    let lex = lex_source("@intent(\"demo\") @desc(\"hi\") @live_ai @allow_untested @verified @spec Result<List<Str>, Int>");
     assert(lex.ok, "lex ok");
     let ar = p_parse_attrs(p_new(lex.tokens));
     assert_eq(ar.desc, "hi");
     assert(ar.is_live_ai, "live_ai attr parsed");
     assert(ar.allow_untested, "allow_untested attr parsed");
+    assert(ar.is_verified && ar.is_spec, "verified and spec attrs parsed");
     let ar2 = p_skip_attrs(p_new(lex_source("@desc(\"x\") Str").tokens));
     assert_eq(ar2.val, "x");
     assert(p_peek_at(ar.p, 0).kind == .Ident, "type starts with ident");

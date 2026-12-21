@@ -93,11 +93,29 @@ pub fn ec_emit_binop(ce: CEmit, op: Str, lv: EVal, rv: EVal) -> EVal {
     if ln == "Float" || rn == "Float" {
         return eco_emit_float_binop(ce, op, lv.code, rv.code);
     }
-    if op == "+" { return EVal { ce: ce, code: "bm_checked_add_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") }; }
-    if op == "-" { return EVal { ce: ce, code: "bm_checked_sub_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") }; }
-    if op == "*" { return EVal { ce: ce, code: "bm_checked_mul_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") }; }
-    if op == "/" { return EVal { ce: ce, code: "bm_checked_div_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") }; }
-    if op == "%" { return EVal { ce: ce, code: "bm_checked_mod_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") }; }
+    let int_ty: BmType = .TyNamed("Int");
+    let fk = ec_cur_fn_key(ce);
+    let ln_s = ec_cur_line_str(ce);
+    if op == "+" {
+        if fk != "" && ec_is_proved(ce, fk + "#arith:add:" + ln_s) { return EVal { ce: ce, code: "((int64_t)(" + lv.code + ") + (int64_t)(" + rv.code + "))", ty: int_ty }; }
+        return EVal { ce: ce, code: "bm_checked_add_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: int_ty };
+    }
+    if op == "-" {
+        if fk != "" && ec_is_proved(ce, fk + "#arith:sub:" + ln_s) { return EVal { ce: ce, code: "((int64_t)(" + lv.code + ") - (int64_t)(" + rv.code + "))", ty: int_ty }; }
+        return EVal { ce: ce, code: "bm_checked_sub_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: int_ty };
+    }
+    if op == "*" {
+        if fk != "" && ec_is_proved(ce, fk + "#arith:mul:" + ln_s) { return EVal { ce: ce, code: "((int64_t)(" + lv.code + ") * (int64_t)(" + rv.code + "))", ty: int_ty }; }
+        return EVal { ce: ce, code: "bm_checked_mul_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: int_ty };
+    }
+    if op == "/" {
+        if fk != "" && ec_is_proved(ce, fk + "#div:div:" + ln_s) { return EVal { ce: ce, code: "((int64_t)(" + lv.code + ") / (int64_t)(" + rv.code + "))", ty: int_ty }; }
+        return EVal { ce: ce, code: "bm_checked_div_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: int_ty };
+    }
+    if op == "%" {
+        if fk != "" && ec_is_proved(ce, fk + "#div:mod:" + ln_s) { return EVal { ce: ce, code: "((int64_t)(" + lv.code + ") % (int64_t)(" + rv.code + "))", ty: int_ty }; }
+        return EVal { ce: ce, code: "bm_checked_mod_i64((int64_t)(" + lv.code + "), (int64_t)(" + rv.code + "), __FILE__, __LINE__)", ty: int_ty };
+    }
     return EVal { ce: ce, code: "((" + lv.code + ") " + op + " (" + rv.code + "))", ty: bool_ty };
 }
 
@@ -112,6 +130,10 @@ pub fn ec_emit_unaryop(ce: CEmit, op: Str, val: EVal) -> EVal {
     }
     if tn == "Decimal" {
         return EVal { ce: ce, code: "bm_dec_sub(__bm_dec_lit(\"0\"), " + val.code + ")", ty: .TyNamed("Decimal") };
+    }
+    let fk = ec_cur_fn_key(ce);
+    if fk != "" && ec_is_proved(ce, fk + "#arith:neg:" + ec_cur_line_str(ce)) {
+        return EVal { ce: ce, code: "(-(int64_t)(" + val.code + "))", ty: .TyNamed("Int") };
     }
     return EVal { ce: ce, code: "bm_checked_neg_i64((int64_t)(" + val.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") };
 }
@@ -165,4 +187,25 @@ test "emit_c_ops emits decimal, uuid, bytes, float, string, duration, unary, and
     let out = ae.ce.sb.finish();
     assert(out.contains("__bm_test_assert(bm_dec_eq(a, b)"), "decimal assert_eq emitted");
     assert(out.contains("memcmp("), "string comparison memcmp emitted");
+    let i1 = EVal { ce: ce, code: "a", ty: .TyNamed("Int") };
+    let i2 = EVal { ce: ce, code: "b", ty: .TyNamed("Int") };
+    assert(ec_emit_binop(ce, "+", i1, i2).code.contains("bm_checked_add_i64"), "unproved add checked");
+    assert(ec_emit_binop(ce, "/", i1, i2).code.contains("bm_checked_div_i64"), "unproved div checked");
+    assert(ec_emit_unaryop(ce, "-", i1).code.contains("bm_checked_neg_i64"), "unproved neg checked");
+    var pce = ec_bind_var(ce, "__parf::__fnkey__", "m::f", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__line__", "10", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#arith:add:10", "", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#arith:sub:10", "", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#arith:mul:10", "", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#arith:neg:10", "", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#div:div:10", "", .TyUnit);
+    pce = ec_bind_var(pce, "__parf::__proved__::m::f#div:mod:10", "", .TyUnit);
+    assert_eq(ec_emit_binop(pce, "+", i1, i2).code, "((int64_t)(a) + (int64_t)(b))");
+    assert_eq(ec_emit_binop(pce, "-", i1, i2).code, "((int64_t)(a) - (int64_t)(b))");
+    assert_eq(ec_emit_binop(pce, "*", i1, i2).code, "((int64_t)(a) * (int64_t)(b))");
+    assert_eq(ec_emit_binop(pce, "/", i1, i2).code, "((int64_t)(a) / (int64_t)(b))");
+    assert_eq(ec_emit_binop(pce, "%", i1, i2).code, "((int64_t)(a) % (int64_t)(b))");
+    assert_eq(ec_emit_unaryop(pce, "-", i1).code, "(-(int64_t)(a))");
+    let pce11 = ec_bind_var(pce, "__parf::__line__", "11", .TyUnit);
+    assert(ec_emit_binop(pce11, "+", i1, i2).code.contains("bm_checked_add_i64"), "other line stays checked");
 }

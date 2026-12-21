@@ -38,14 +38,23 @@ Running `bitmunk check <path> --json` emits a JSON array of diagnostics:
 | `E_STATIC_DEAD_CODE` | Unreferenced functions and unused enum variants | Static call/reference graph rejects dead code in binary builds. |
 | `E_UNTESTED_FUNCTION` | Untested logic shipped with zero test coverage | Every non-`main` function must be transitively exercised by `>= 1` `test` block (unless `--allow-untested` or `@allow_untested`). |
 | `E_TAUTOLOGICAL_TEST` | Fake tests like `assert(true)` or empty bodies | Rejects empty tests, `assert(true)`, and `assert_eq(x, x)`. |
-| `E_UNUSED_MUST_USE` | Dropped `Result`/`Option` or ignored return values | Every non-`Unit` expression must be bound or propagated. |
+| `E_UNUSED_MUST_USE` | Dropped `Result`/`Option`/`Decision` or ignored return values | Every non-`Unit` expression—including `Result<T, E>` and `Decision<T>` calls—must be bound, propagated with `?`, or explicitly discarded with `let _ = ...`. |
 | `E_SILENT_ERROR_SWALLOW` | Fail-open `.Err(_) => {}` error hiding | Bans empty/no-op error match arms. |
 | `E_MISSING_CAPABILITY` | Hidden I/O, network, FFI, or AI side effects | Modules must declare `uses { ... }` matching all side-effectful calls. |
 | `E_DEP_CAPABILITY_VIOLATION` | Supply-chain privilege escalation in dependencies | External Acorn packages cannot use capabilities outside `allow_uses`. |
 | `E_LOCKFILE_MISMATCH` | Tampered or hallucinated dependencies | `acorn verify` compares live dependency SHA-256 Merkle hashes against `acorn.lock.json`. |
 | `E_TAINT_VIOLATION` | SQLi, command injection, and prompt injection | Blocks `Untrusted<T>` from sinks, `f"..."`, and `decide`/`answer` instruction slots until sanitized. |
 | `E_SECRET_LEAK` | Accidental API key / password leaks in logs/JSON | Blocks `Secret<T>` from printing, stringification, JSON encoding, `f"..."`, or tagged strings outside `Secret.expose`. |
-| `E_IMPURE_WHERE` | Side effects hiding inside data validators | Restricts `where` clauses to pure expressions. |
+| `E_IMPURE_WHERE` | Side effects hiding inside data validators | Restricts `where` clauses to pure expressions (no I/O, AI, concurrency, mutation, or non-`@spec` calls) with zero silent `true` fallbacks; enforced on literals, bindings, and field mutations. |
+| `E_IMPURE_CONTRACT` | Side effects or loops inside `requires`/`ensures`/`invariant`/`@spec` | Forbids capability/module calls, `decide`/`answer`, `par`/`par_map`/`race`, mutating methods, assignments, loops, `defer`, `break`, `continue`, and non-`@spec` calls in contracts. |
+| `E_UNSUPPORTED_CONTRACT_EXPR` | Silent weakening of unsupported contract/validator expressions | Rejects unsupported methods, generic calls, `?` try, tagged strings, closures, probes, `if` without `else`, and complex expressions inside `where` (fail-closed, never `"true"`). |
+| `E_CYCLIC_SPEC` | Non-terminating recursion in `@spec` helpers | 3-color DFS across `@spec` bodies, `requires`, and `ensures` requires `@spec` call edges to form a DAG. |
+| `E_UNSOLVED_HOLE` | Shipping placeholder `?` / `?name` holes | Rejects holes in bodies, mocks, and contracts unless `--allow-holes` is passed during iteration (never allowed in contracts or clean reports). |
+| `E_NON_EXHAUSTIVE_MATCH` | Unhandled enum, `Bool`, `Option`, or `Result` cases | Requires every variant/value of a known `Bool`, `Option<T>`, `Result<T, E>`, or user `enum` scrutinee to be covered (or `_`). |
+| `E_VERIFICATION_FAILED` | Refuted `@verified` contract or safety obligation | Solver produced a counterexample for a `@verified` `requires`/`ensures`/`invariant`/`where`/overflow/division/bounds obligation (`exit 1`). |
+| `E_VERIFICATION_BUDGET` | Solver exceeded atom/row/constraint/step limits | Bounded solver did not discharge a `@verified` obligation within `--step-limit` or internal limits (`exit 3`); fails closed rather than assuming success. |
+| `E_CERT_INVALID` | Corrupted, tampered, or unsound `.bmcert` v1 proof | Standalone `bitmunk-core` rejected a proof certificate (`exit 1`); uncertified checks are never erased. |
+| `E_VERIFIER_MISSING` | Missing standalone `bitmunk-core` verifier binary | `@verified` functions fail closed when `bitmunk-core` is absent (`exit 1`); non-`@verified` builds retain all runtime checks and report `trust.clean: false`. |
 | `E_INVALID_DECIDE_TYPE` | Passing open-ended structs/strings into `decide<T>` | Restricts `decide<T>` to `Bool`, finite payload-less `enum`s (2..=255 variants), or `Score<MIN, MAX>`. |
 | `E_RUST_SYNTAX` | Ambiguous Rust syntax hallucinated by LLMs | Rejects `::`, `let mut`/`var mut`/`mut` params, `()`, `(A, B)` tuples, `name!(...)`/`vec![...]` macros, `&`, `'a` lifetimes, `\|x\|` closures, `.unwrap()`/`.expect()`, and unimplemented `trait`/`impl`/`extern`/`use`/`mod`/`const`. |
 | `E_NONCANONICAL_TYPE` | Cross-language type alias drift | Rejects Rust type names (`i64`, `i32`, `u8`, `usize`, `f64`, `str`, `String`, `bool`, `char`, `Vec`, `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `Box`, `Arc`, `Rc`). |
@@ -58,6 +67,17 @@ Running `bitmunk check <path> --json` emits a JSON array of diagnostics:
 | `E_BARE_VARIANT_PATTERN` | Ambiguous bare uppercase variant names in `match` | Requires `.Variant` or `Enum.Variant` for non-builtin enum variants in `match` patterns. |
 | `E_UNKNOWN_VARIANT` | Non-existent `.Variant` or `Enum.Variant` reference | Validates variant names against the expected or qualified enum declaration. |
 | `E_AMBIGUOUS_VARIANT` | Leading-dot `.Variant` matching multiple enums | Requires `Enum.Variant` when expected type context cannot disambiguate `.Variant`. |
+
+### 4-Way CLI Exit Codes
+
+Both `bitmunk` and `bitmunk-core` use a stable 4-way exit code contract for CI and agent loops:
+
+| Exit Code | Meaning | Typical Triggers |
+|---|---|---|
+| `0` | **OK** | All checks, tests, builds, or certificate checks succeeded. |
+| `1` | **Refused / Error** | Compile/sema diagnostic, test failure, `E_VERIFICATION_FAILED`, `E_CERT_INVALID`, `E_VERIFIER_MISSING`, or missing cert file. |
+| `2` | **CLI Error** | Unknown subcommand/flag, missing required argument, or invalid `--step-limit` / flag value. |
+| `3` | **Solver Budget Exceeded** | `E_VERIFICATION_BUDGET` — bounded solver hit atom/constraint/row/depth/`--step-limit` without proving or refuting. |
 
 ---
 

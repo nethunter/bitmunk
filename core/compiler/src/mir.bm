@@ -1,0 +1,199 @@
+module bitmunk.mir uses {}
+
+import ast
+
+@desc("Effectful or boundary world operation tag in typed MIR")
+pub enum MirWorldKind {
+    WorldAI(Str),
+    WorldCap(Str),
+    WorldDecodeValidated,
+}
+
+@desc("Verification and safety check category tracked in typed MIR")
+pub enum MirCheckKind {
+    ChkReq,
+    ChkEns,
+    ChkInv,
+    ChkWhere,
+    ChkArith(Str),
+    ChkBounds,
+    ChkDivZero,
+}
+
+@desc("Tagged contract or safety check obligation with canonical CheckId")
+pub struct MirCheck {
+    pub check_id: Str,
+    pub kind: MirCheckKind,
+    pub label: Str,
+    pub line: Int,
+    pub expr: BmExpr,
+}
+
+@desc("Typed SSA/ANF instruction inside a MIR basic block")
+pub enum MirInst {
+    MBind(Int, Str, BmType, BmExpr),
+    MAssign(Str, BmExpr, Int),
+    MCheck(MirCheck),
+    MCall(Int, Str, List<BmExpr>, BmType, Int),
+    MWorld(Int, MirWorldKind, Str, BmType, Int),
+    MDrop(Str, BmType),
+}
+
+@desc("Basic-block terminator in typed MIR")
+pub enum MirTerm {
+    MTGoto(Int),
+    MTBranch(BmExpr, Int, Int),
+    MTReturn(Bool, BmExpr),
+    MTUnreachable,
+}
+
+@desc("Single typed MIR basic block with sequential instructions and terminator")
+pub struct MirBlock {
+    pub id: Int,
+    pub label: Str,
+    pub insts: List<MirInst>,
+    pub term: MirTerm,
+}
+
+@desc("Lowered typed MIR function containing CFG blocks, checks, and world ops")
+pub struct MirFn {
+    pub key: Str,
+    pub module_name: Str,
+    pub name: Str,
+    pub is_verified: Bool,
+    pub is_spec: Bool,
+    pub params: List<BmParam>,
+    pub ret_ty: BmType,
+    pub requires_clauses: List<BmContractClause>,
+    pub ensures_clauses: List<BmContractClause>,
+    pub blocks: List<MirBlock>,
+    pub checks: List<MirCheck>,
+    pub world_ops: List<Str>,
+    pub line: Int,
+}
+
+@desc("Typed MIR container for a single compiled Bitmunk module")
+pub struct MirModule {
+    pub name: Str,
+    pub fns: List<MirFn>,
+}
+
+@intent("Create a sentinel empty MirCheck for 1-indexed list initialization")
+pub fn mir_seed_check() -> MirCheck {
+    return MirCheck { check_id: "", kind: .ChkReq, label: "", line: 0, expr: .ENone };
+}
+
+@intent("Create a sentinel empty MirInst for 1-indexed list initialization")
+pub fn mir_seed_inst() -> MirInst {
+    return MirInst.MDrop("", .TyUnit);
+}
+
+@intent("Create a sentinel empty MirBlock for 1-indexed list initialization")
+pub fn mir_seed_block() -> MirBlock {
+    return MirBlock { id: 0, label: "", insts: [mir_seed_inst()], term: .MTUnreachable };
+}
+
+@intent("Create a sentinel empty MirFn for 1-indexed list initialization")
+pub fn mir_seed_fn() -> MirFn {
+    return MirFn {
+        key: "", module_name: "", name: "", is_verified: false, is_spec: false,
+        params: [ast_seed_param()], ret_ty: .TyUnit,
+        requires_clauses: [ast_seed_contract_clause()],
+        ensures_clauses: [ast_seed_contract_clause()],
+        blocks: [mir_seed_block()], checks: [mir_seed_check()],
+        world_ops: [""], line: 0,
+    };
+}
+
+@intent("Create a sentinel empty MirModule for 1-indexed list initialization")
+pub fn mir_seed_module() -> MirModule {
+    return MirModule { name: "", fns: [mir_seed_fn()] };
+}
+
+@intent("Format canonical function key mod::fn")
+pub fn mir_fn_key(mod_name: Str, fn_name: Str) -> Str {
+    return mod_name + "::" + fn_name;
+}
+
+@intent("Format canonical CheckId for a requires clause")
+pub fn mir_check_id_req(mod_name: Str, fn_name: Str, label: Str) -> Str {
+    return mod_name + "::" + fn_name + "#req:" + label;
+}
+
+@intent("Format canonical CheckId for an ensures clause")
+pub fn mir_check_id_ens(mod_name: Str, fn_name: Str, label: Str) -> Str {
+    return mod_name + "::" + fn_name + "#ens:" + label;
+}
+
+@intent("Format canonical CheckId for a loop invariant clause")
+pub fn mir_check_id_inv(mod_name: Str, fn_name: Str, line: Int, idx: Int) -> Str {
+    return mod_name + "::" + fn_name + "#inv:" + Str.from_int(line) + ":" + Str.from_int(idx);
+}
+
+@intent("Format canonical CheckId for a type or struct where refinement check")
+pub fn mir_check_id_where(mod_name: Str, fn_name: Str, ty_name: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#where:" + ty_name + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical CheckId for checked integer arithmetic (add, sub, mul, neg)")
+pub fn mir_check_id_arith(mod_name: Str, fn_name: Str, op: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#arith:" + op + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical CheckId for integer division or modulo guard (div, mod)")
+pub fn mir_check_id_div(mod_name: Str, fn_name: Str, op: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#div:" + op + ":" + Str.from_int(line);
+}
+
+@intent("Format canonical CheckId for list index bounds check")
+pub fn mir_check_id_bounds(mod_name: Str, fn_name: Str, line: Int) -> Str {
+    return mod_name + "::" + fn_name + "#bounds:" + Str.from_int(line);
+}
+
+@intent("Return a concise tag string describing a MirCheckKind")
+pub fn mir_check_kind_tag(k: MirCheckKind) -> Str {
+    return match k {
+        .ChkReq => "req",
+        .ChkEns => "ens",
+        .ChkInv => "inv",
+        .ChkWhere => "where",
+        .ChkArith(op) => "arith:" + op,
+        .ChkBounds => "bounds",
+        .ChkDivZero => "div",
+    };
+}
+
+@intent("Return a concise tag string describing a MirWorldKind")
+pub fn mir_world_tag(k: MirWorldKind) -> Str {
+    return match k {
+        .WorldAI(op) => "ai:" + op,
+        .WorldCap(cap) => "cap:" + cap,
+        .WorldDecodeValidated => "decode_validated",
+    };
+}
+
+test "mir seeds and canonical check ids match contract format" {
+    assert_eq(mir_fn_key("app", "pay"), "app::pay");
+    assert_eq(mir_check_id_req("app", "pay", "pos"), "app::pay#req:pos");
+    assert_eq(mir_check_id_ens("app", "pay", "ok"), "app::pay#ens:ok");
+    assert_eq(mir_check_id_inv("app", "pay", 12, 0), "app::pay#inv:12:0");
+    assert_eq(mir_check_id_where("app", "pay", "Order", 15), "app::pay#where:Order:15");
+    assert_eq(mir_check_id_arith("app", "pay", "add", 18), "app::pay#arith:add:18");
+    assert_eq(mir_check_id_div("app", "pay", "div", 19), "app::pay#div:div:19");
+    assert_eq(mir_check_id_bounds("app", "pay", 21), "app::pay#bounds:21");
+    assert_eq(mir_check_kind_tag(.ChkArith("mul")), "arith:mul");
+    assert_eq(mir_check_kind_tag(.ChkDivZero), "div");
+    assert_eq(mir_world_tag(.WorldAI("decide")), "ai:decide");
+    assert_eq(mir_world_tag(.WorldCap("fs")), "cap:fs");
+    assert_eq(mir_world_tag(.WorldDecodeValidated), "decode_validated");
+    let mm = mir_seed_module();
+    let mf = mir_seed_fn();
+    let mb = mir_seed_block();
+    let mi = mir_seed_inst();
+    let mc = mir_seed_check();
+    assert(mm.fns.len() == 1 && mf.blocks.len() == 1 && mb.insts.len() == 1, "mir seeds initialized");
+    assert_eq(mc.check_id, "");
+    let _it = mir_check_kind_tag(.ChkReq);
+    let _is = match mi { .MDrop(_, _) => true, _ => false };
+    assert(_is && _it == "req", "seed inst is MDrop");
+}

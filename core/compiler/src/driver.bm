@@ -11,8 +11,8 @@ import driver_build
 pub fn drv_usage() -> Int {
     println("bitmunk 0.1.0 (self-hosted)");
     println("usage: bitmunk <command> [path] [options]");
-    println("commands: build, check, test, run, verify, deadcode, map, version, help");
-    println("options: -o/--output <out>, --release, --static, --docker, --ai-profile <p>, --emit-c/--emit-llvm/--emit-asm <p>, --no-liveness, --allow-untested, --skip-tests, --live-ai, --unlocked, --json");
+    println("commands: build, check, test, run, verify, report, deadcode, map, version, help");
+    println("options: -o/--output <out>, --release, --static, --docker, --ai-profile <p>, --emit-c/--emit-llvm/--emit-asm <p>, --only <prefix>, --step-limit <N>, --allow-holes, --no-cache, --no-liveness, --allow-untested, --skip-tests, --live-ai, --unlocked, --json");
     return 0;
 }
 
@@ -144,6 +144,7 @@ fn drv_maybe_verify_deps(opts: BuildOpts) -> Bool {
 @intent("Offline self-hosted bitmunk compiler CLI entrypoint")
 pub fn drv_main(args: List<Str>) -> Int {
     let opts = drv_parse_args(args);
+    if opts.cli_err != "" { db_emit_err("E_CLI_ERROR", opts.cli_err, opts.input_path, opts.json); return 2; }
     if opts.cmd == "help" || opts.cmd == "--help" || opts.cmd == "-h" { return drv_usage(); }
     if opts.cmd == "version" || opts.cmd == "--version" || opts.cmd == "-V" {
         println("bitmunk 0.1.0 (self-hosted)");
@@ -153,6 +154,7 @@ pub fn drv_main(args: List<Str>) -> Int {
     if opts.cmd == "deadcode" { return drv_deadcode(opts); }
     if opts.cmd == "map" { return drv_map(opts); }
     if !drv_maybe_verify_deps(opts) { return 1; }
+    if opts.cmd == "report" { return drv_report(opts); }
     if opts.cmd == "check" { return drv_check(opts); }
     if opts.cmd == "test" { return drv_test(opts); }
     if opts.cmd == "run" { return drv_run(opts); }
@@ -164,6 +166,12 @@ test "driver dispatches offline bitmunk commands and enforces lockfile verificat
     assert_eq(drv_main(v_bm), 0);
     var h_bm: List<Str> = ["bin/bitmunk"]; h_bm.push("help");
     assert_eq(drv_main(h_bm), 0);
+    var bad_sl: List<Str> = ["bin/bitmunk"]; bad_sl.push("report"); bad_sl.push("--step-limit"); bad_sl.push("0");
+    assert_eq(drv_main(bad_sl), 2);
+    var bad_on: List<Str> = ["bin/bitmunk"]; bad_on.push("report"); bad_on.push("--only");
+    assert_eq(drv_main(bad_on), 2);
+    var rp: List<Str> = ["bin/bitmunk"]; rp.push("report"); rp.push("/tmp/nonexistent_bm_file.bm"); rp.push("--json");
+    assert_eq(drv_main(rp), 1);
     var chk: List<Str> = ["bin/bitmunk"]; chk.push("check"); chk.push("/tmp/nonexistent_bm_file.bm"); chk.push("--json");
     assert_eq(drv_main(chk), 1);
     var tst: List<Str> = ["bin/bitmunk"]; tst.push("test"); tst.push("/tmp/nonexistent_bm_file.bm");

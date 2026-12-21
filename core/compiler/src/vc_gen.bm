@@ -1,0 +1,492 @@
+module bitmunk.vc_gen uses {}
+
+import ast
+import mir
+import vc_cert
+import vc_gen_expr
+
+@desc("Bundle of extracted verification conditions and effect summary for a module or project")
+pub struct VcBundle {
+    pub goals: List<VcGoal>,
+    pub world_ops: List<Str>,
+    pub fn_count: Int,
+    pub verified_fn_count: Int,
+}
+
+struct VcgFnInfo { found: Bool, key: Str, fd: BmFnDecl }
+struct VcgQualE { expr: VcExpr, deps: List<VcDep>, unfolds: List<VcSpecUnfold> }
+struct VcgQualP { pred: VcPred, deps: List<VcDep>, unfolds: List<VcSpecUnfold> }
+struct VcgEnv {
+    cur_mod: Str, fn_key: Str, all_mods: List<BmModule>, bm_fn: BmFnDecl,
+    known: List<VcPred>, deps: List<VcDep>, unfolds: List<VcSpecUnfold>,
+    last_call_var: Str, last_world_var: Str, goals: List<VcGoal>, world_ops: List<Str>, next_old: Int,
+}
+struct VcgWork { blk_id: Int, known: List<VcPred>, deps: List<VcDep>, unfolds: List<VcSpecUnfold>, is_back: Bool }
+
+@intent("Clone deps and append d if not already present (no in-place BmList mutation)")
+fn vcg_add_dep(deps: List<VcDep>, d: VcDep) -> List<VcDep> {
+    var out: List<VcDep> = [vc_seed_dep()]; var i = 1; var found = false;
+    while i < deps.len() { out.push(deps[i]); if deps[i].sym == d.sym && deps[i].kind == d.kind && deps[i].sha256 == d.sha256 { found = true; } i = i + 1; }
+    if !found { out.push(d); } return out;
+}
+@intent("Clone us and append u if not already present (no in-place BmList mutation)")
+fn vcg_add_unfold(us: List<VcSpecUnfold>, u: VcSpecUnfold) -> List<VcSpecUnfold> {
+    var out: List<VcSpecUnfold> = [vc_seed_unfold()]; let uw = vc_pred_to_wire(u.eq_pred); var i = 1; var found = false;
+    while i < us.len() { out.push(us[i]); if us[i].sym == u.sym && us[i].body_sha256 == u.body_sha256 && vc_pred_to_wire(us[i].eq_pred) == uw { found = true; } i = i + 1; }
+    if !found { out.push(u); } return out;
+}
+@intent("Check membership in 1-indexed Str and Int lists")
+fn vcg_str_has(xs: List<Str>, t: Str) -> Bool {
+    var i = 1; while i < xs.len() { if xs[i] == t { return true; } i = i + 1; } return false;
+}
+fn vcg_has_int(xs: List<Int>, v: Int) -> Bool {
+    var i = 1; while i < xs.len() { if xs[i] == v { return true; } i = i + 1; } return false;
+}
+@intent("Locate a BmFnDecl by name inside a single module")
+fn vcg_find_bm_fn(m: BmModule, name: Str) -> BmFnDecl {
+    var i = 1; while i < m.fns.len() { if m.fns[i].name == name { return m.fns[i]; } i = i + 1; }
+    return ast_seed_fn();
+}
+
+@intent("Resolve a callee symbol across cur_mod first and then all_mods")
+fn vcg_find_fn(mods: List<BmModule>, cur_mod: Str, callee: Str) -> VcgFnInfo {
+    var fb = VcgFnInfo { found: false, key: "", fd: ast_seed_fn() }; var mi = 1;
+    while mi < mods.len() {
+        let m = mods[mi]; var fi = 1;
+        while fi < m.fns.len() {
+            let f = m.fns[fi]; let k = mir_fn_key(m.name, f.name);
+            if k == callee || (m.name == cur_mod && f.name == callee) { return VcgFnInfo { found: true, key: k, fd: f }; }
+            if !fb.found && f.name == callee { fb = VcgFnInfo { found: true, key: k, fd: f }; }
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    return fb;
+}
+
+@intent("Simultaneously substitute callee param names with call arg expressions")
+fn vcg_subst_params_expr(e: VcExpr, params: List<BmParam>, args: List<VcExpr>) -> VcExpr {
+    var cur = e; var n = params.len(); if args.len() < n { n = args.len(); }
+    var i = 1; while i < n { cur = vcg_subst_expr(cur, params[i].name, .VVar("__vcg_p" + Str.from_int(i))); i = i + 1; }
+    i = 1; while i < n { cur = vcg_subst_expr(cur, "__vcg_p" + Str.from_int(i), args[i]); i = i + 1; }
+    return cur;
+}
+fn vcg_subst_params_pred(p: VcPred, params: List<BmParam>, args: List<VcExpr>) -> VcPred {
+    var cur = p; var n = params.len(); if args.len() < n { n = args.len(); }
+    var i = 1; while i < n { cur = vcg_subst_pred(cur, params[i].name, .VVar("__vcg_p" + Str.from_int(i))); i = i + 1; }
+    i = 1; while i < n { cur = vcg_subst_pred(cur, "__vcg_p" + Str.from_int(i), args[i]); i = i + 1; }
+    return cur;
+}
+
+@intent("Build an optional SPEC_UNFOLD entry for a single-return @spec function")
+fn vcg_spec_unfold_for(info: VcgFnInfo, qargs: List<VcExpr>, sha: Str) -> List<VcSpecUnfold> {
+    var out: List<VcSpecUnfold> = [vc_seed_unfold()];
+    if !info.fd.is_spec || info.fd.body.len() != 2 { return out; }
+    match info.fd.body[1] {
+        .SReturn(hv, re) => {
+            if !hv { return out; }
+            let vr = vcg_expr_to_vc(re); if !vr.ok { return out; }
+            let body_s = vcg_subst_params_expr(vr.val, info.fd.params, qargs);
+            out.push(VcSpecUnfold { sym: info.key, body_sha256: sha, eq_pred: .VEq(.VCall(info.key, qargs), body_s) });
+            return out;
+        },
+        _ => { return out; },
+    }
+}
+
+@intent("Qualify binary VcExpr children and accumulate deps and unfolds")
+fn vcg_qual_bin(op: Str, a: VcExpr, b: VcExpr, cm: Str, ms: List<BmModule>, ds: List<VcDep>, us: List<VcSpecUnfold>, d: Int) -> VcgQualE {
+    let ra = vcg_qual_expr(a, cm, ms, ds, us, d + 1);
+    let rb = vcg_qual_expr(b, cm, ms, ra.deps, ra.unfolds, d + 1);
+    let ex: VcExpr = match op { "+" => .VAdd(ra.expr, rb.expr), "-" => .VSub(ra.expr, rb.expr), _ => .VMul(ra.expr, rb.expr) };
+    return VcgQualE { expr: ex, deps: rb.deps, unfolds: rb.unfolds };
+}
+
+@intent("Qualify function calls in a VcExpr and record interface/body DEPs and @spec unfolds")
+fn vcg_qual_expr(e: VcExpr, cm: Str, ms: List<BmModule>, deps_in: List<VcDep>, unf_in: List<VcSpecUnfold>, depth: Int) -> VcgQualE {
+    if depth >= 16 { return VcgQualE { expr: e, deps: deps_in, unfolds: unf_in }; }
+    var deps = deps_in; var unf = unf_in;
+    return match e {
+        .VInt(_) => VcgQualE { expr: e, deps: deps, unfolds: unf },
+        .VVar(_) => VcgQualE { expr: e, deps: deps, unfolds: unf },
+        .VLen(x) => { let r = vcg_qual_expr(x, cm, ms, deps, unf, depth + 1); yield VcgQualE { expr: .VLen(r.expr), deps: r.deps, unfolds: r.unfolds }; },
+        .VNeg(x) => { let r = vcg_qual_expr(x, cm, ms, deps, unf, depth + 1); yield VcgQualE { expr: .VNeg(r.expr), deps: r.deps, unfolds: r.unfolds }; },
+        .VAdd(a, b) => vcg_qual_bin("+", a, b, cm, ms, deps, unf, depth),
+        .VSub(a, b) => vcg_qual_bin("-", a, b, cm, ms, deps, unf, depth),
+        .VMul(a, b) => vcg_qual_bin("*", a, b, cm, ms, deps, unf, depth),
+        .VField(x, f) => { let r = vcg_qual_expr(x, cm, ms, deps, unf, depth + 1); yield VcgQualE { expr: .VField(r.expr, f), deps: r.deps, unfolds: r.unfolds }; },
+        .VTag(x, en, vn) => { let r = vcg_qual_expr(x, cm, ms, deps, unf, depth + 1); yield VcgQualE { expr: .VTag(r.expr, en, vn), deps: r.deps, unfolds: r.unfolds }; },
+        .VCtor(sn, ks, vs) => {
+            var nvs: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < vs.len() { let r = vcg_qual_expr(vs[i], cm, ms, deps, unf, depth + 1); deps = r.deps; unf = r.unfolds; nvs.push(r.expr); i = i + 1; }
+            yield VcgQualE { expr: .VCtor(sn, ks, nvs), deps: deps, unfolds: unf };
+        },
+        .VCall(fnm, args) => {
+            var nas: List<VcExpr> = [vc_seed_expr()]; var i = 1;
+            while i < args.len() { let r = vcg_qual_expr(args[i], cm, ms, deps, unf, depth + 1); deps = r.deps; unf = r.unfolds; nas.push(r.expr); i = i + 1; }
+            let info = vcg_find_fn(ms, cm, fnm);
+            if !info.found { yield VcgQualE { expr: .VCall(fnm, nas), deps: deps, unfolds: unf }; }
+            if info.fd.is_spec {
+                let sha = vcg_hash_body(info.fd);
+                deps = vcg_add_dep(deps, VcDep { sym: info.key, kind: "body", sha256: sha });
+                let us = vcg_spec_unfold_for(info, nas, sha);
+                var ui = 1; while ui < us.len() { unf = vcg_add_unfold(unf, us[ui]); ui = ui + 1; }
+            } else { deps = vcg_add_dep(deps, VcDep { sym: info.key, kind: "interface", sha256: vcg_hash_interface(info.fd) }); }
+            yield VcgQualE { expr: .VCall(info.key, nas), deps: deps, unfolds: unf };
+        },
+    };
+}
+
+@intent("Qualify function calls inside a VcPred and collect deps and @spec unfolds")
+fn vcg_qual_cmp(op: Str, a: VcExpr, b: VcExpr, cm: Str, ms: List<BmModule>, ds: List<VcDep>, us: List<VcSpecUnfold>) -> VcgQualP {
+    let ra = vcg_qual_expr(a, cm, ms, ds, us, 0); let rb = vcg_qual_expr(b, cm, ms, ra.deps, ra.unfolds, 0);
+    let pr: VcPred = match op {
+        "le" => .VLe(ra.expr, rb.expr), "lt" => .VLt(ra.expr, rb.expr), "ge" => .VGe(ra.expr, rb.expr),
+        "gt" => .VGt(ra.expr, rb.expr), "eq" => .VEq(ra.expr, rb.expr), _ => .VNe(ra.expr, rb.expr),
+    };
+    return VcgQualP { pred: pr, deps: rb.deps, unfolds: rb.unfolds };
+}
+fn vcg_qual_pred(p: VcPred, cm: Str, ms: List<BmModule>, ds: List<VcDep>, us: List<VcSpecUnfold>) -> VcgQualP {
+    return match p {
+        .VTrue => VcgQualP { pred: .VTrue, deps: ds, unfolds: us }, .VFalse => VcgQualP { pred: .VFalse, deps: ds, unfolds: us },
+        .VLe(a, b) => vcg_qual_cmp("le", a, b, cm, ms, ds, us), .VLt(a, b) => vcg_qual_cmp("lt", a, b, cm, ms, ds, us),
+        .VGe(a, b) => vcg_qual_cmp("ge", a, b, cm, ms, ds, us), .VGt(a, b) => vcg_qual_cmp("gt", a, b, cm, ms, ds, us),
+        .VEq(a, b) => vcg_qual_cmp("eq", a, b, cm, ms, ds, us), .VNe(a, b) => vcg_qual_cmp("ne", a, b, cm, ms, ds, us),
+        .VNot(x) => { let r = vcg_qual_pred(x, cm, ms, ds, us); yield VcgQualP { pred: .VNot(r.pred), deps: r.deps, unfolds: r.unfolds }; },
+        .VAnd(a, b) => { let ra = vcg_qual_pred(a, cm, ms, ds, us); let rb = vcg_qual_pred(b, cm, ms, ra.deps, ra.unfolds); yield VcgQualP { pred: .VAnd(ra.pred, rb.pred), deps: rb.deps, unfolds: rb.unfolds }; },
+        .VOr(a, b) => { let ra = vcg_qual_pred(a, cm, ms, ds, us); let rb = vcg_qual_pred(b, cm, ms, ra.deps, ra.unfolds); yield VcgQualP { pred: .VOr(ra.pred, rb.pred), deps: rb.deps, unfolds: rb.unfolds }; },
+    };
+}
+
+@intent("Append a single VcGoal or split conjunction goal using current env state")
+fn vcg_push_goal(env_in: VcgEnv, cid: Str, line: Int, label: Str, g: VcPred) -> VcgEnv {
+    var env = env_in;
+    env.goals.push(VcGoal { fn_key: env.fn_key, check_id: cid, line: line, label: label, deps: env.deps, axioms: [""], known: env.known, goal: g, spec_unfolds: env.unfolds });
+    return env;
+}
+fn vcg_push_split_goals(env_in: VcgEnv, cid: Str, line: Int, label: Str, g: VcPred) -> VcgEnv {
+    var env = env_in; let parts = vcg_split_goals(g);
+    if parts.len() == 2 { return vcg_push_goal(env, cid, line, label, parts[1]); }
+    var i = 1; while i < parts.len() { env = vcg_push_goal(env, cid + ":" + Str.from_int(i - 1), line, label, parts[i]); i = i + 1; }
+    return env;
+}
+
+@intent("Qualify and assume a predicate into env.known")
+fn vcg_assume_pred(env_in: VcgEnv, p: VcPred) -> VcgEnv {
+    var env = env_in; let qp = vcg_qual_pred(p, env.cur_mod, env.all_mods, env.deps, env.unfolds);
+    env.deps = qp.deps; env.unfolds = qp.unfolds; env.known = vcg_flatten_and(env.known, qp.pred);
+    return env;
+}
+
+@intent("Assume all type invariants for target expression in env.known")
+fn vcg_assume_ty_invs(env_in: VcgEnv, ty: BmType, val_expr: VcExpr) -> VcgEnv {
+    var env = env_in; let invs = vcg_extract_ty_invariants(env.all_mods, ty, val_expr);
+    var i = 1; while i < invs.len() { env.known = vcg_flatten_and(env.known, invs[i]); i = i + 1; }
+    return env;
+}
+
+@intent("Parse signed decimal string and decode #where Score_<lo>_<hi> type names")
+fn vcg_parse_int(s: Str) -> Int {
+    let n = s.len(); var i = 0; var neg = false; var acc = 0; let digs = "0123456789";
+    if n > 0 && s.slice(0, 1) == "-" { neg = true; i = 1; }
+    while i < n { let ch = s.slice(i, i + 1); var d = 0; while d < 10 && digs.slice(d, d + 1) != ch { d = d + 1; } acc = acc * 10 + d; i = i + 1; }
+    return if neg { 0 - acc } else { acc };
+}
+fn vcg_label_to_ty(label: Str) -> BmType {
+    if label.starts_with("Score_") {
+        let rest = label.slice(6, label.len()); var us = 0;
+        while us < rest.len() && rest.slice(us, us + 1) != "_" { us = us + 1; }
+        if us > 0 && us + 1 < rest.len() { return .TyScore(vcg_parse_int(rest.slice(0, us)), vcg_parse_int(rest.slice(us + 1, rest.len()))); }
+    }
+    return .TyNamed(label);
+}
+
+@intent("Translate a MirCall instruction with opacity-by-default or @spec unfolding")
+fn vcg_step_call(env_in: VcgEnv, dest: Int, callee: Str, args: List<BmExpr>, ret_ty: BmType, line: Int) -> VcgEnv {
+    var env = env_in; let dvar = "_t" + Str.from_int(dest); env.last_call_var = dvar;
+    var vargs: List<VcExpr> = [vc_seed_expr()]; var ok = true; var ai = 1;
+    while ai < args.len() {
+        let ae = vcg_expr_to_vc(args[ai]);
+        if !ae.ok { ok = false; } else { let qa = vcg_qual_expr(ae.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0); env.deps = qa.deps; env.unfolds = qa.unfolds; vargs.push(qa.expr); }
+        ai = ai + 1;
+    }
+    let info = vcg_find_fn(env.all_mods, env.cur_mod, callee);
+    if !info.found { return vcg_assume_ty_invs(env, ret_ty, .VVar(dvar)); }
+    if info.fd.is_spec {
+        let sha = vcg_hash_body(info.fd); env.deps = vcg_add_dep(env.deps, VcDep { sym: info.key, kind: "body", sha256: sha });
+        if ok { let us = vcg_spec_unfold_for(info, vargs, sha); var ui = 1; while ui < us.len() { env.unfolds = vcg_add_unfold(env.unfolds, us[ui]); ui = ui + 1; } }
+    } else { env.deps = vcg_add_dep(env.deps, VcDep { sym: info.key, kind: "interface", sha256: vcg_hash_interface(info.fd) }); }
+    if ok {
+        var ri = 1;
+        while ri < info.fd.requires_clauses.len() {
+            let c = info.fd.requires_clauses[ri]; let rp = vcg_pred_to_vc(c.expr);
+            if rp.ok {
+                let qp = vcg_qual_pred(vcg_subst_params_pred(rp.val, info.fd.params, vargs), env.cur_mod, env.all_mods, env.deps, env.unfolds);
+                env.deps = qp.deps; env.unfolds = qp.unfolds;
+                env = vcg_push_split_goals(env, env.fn_key + "#call:" + info.fd.name + ":" + c.label + ":" + Str.from_int(line), line, c.label, qp.pred);
+            }
+            ri = ri + 1;
+        }
+        env.known = vcg_flatten_and(env.known, .VEq(.VVar(dvar), .VCall(info.key, vargs)));
+        var ei = 1;
+        while ei < info.fd.ensures_clauses.len() {
+            let ep = vcg_pred_to_vc(info.fd.ensures_clauses[ei].expr);
+            if ep.ok { env = vcg_assume_pred(env, vcg_subst_pred(vcg_subst_params_pred(ep.val, info.fd.params, vargs), "result", .VVar(dvar))); }
+            ei = ei + 1;
+        }
+    }
+    return vcg_assume_ty_invs(env, info.fd.ret_ty, .VVar(dvar));
+}
+
+@intent("Resolve a return or binding RHS expression preferring symbolic world/call vars")
+fn vcg_rhs_to_vc(env: VcgEnv, e: BmExpr) -> VcOptExpr {
+    return match e {
+        .EDecide(_, _, _) => VcOptExpr { ok: env.last_world_var != "", val: .VVar(env.last_world_var) },
+        .EAnswer(_, _, _) => VcOptExpr { ok: env.last_world_var != "", val: .VVar(env.last_world_var) },
+        .ECall(nm, _) => {
+            let info = vcg_find_fn(env.all_mods, env.cur_mod, nm);
+            if info.found && !info.fd.is_spec && env.last_call_var != "" { yield VcOptExpr { ok: true, val: .VVar(env.last_call_var) }; }
+            yield vcg_expr_to_vc(e);
+        },
+        _ => vcg_expr_to_vc(e),
+    };
+}
+
+@intent("Reduce definitional (field (ctor S ... k v ...) k) projections to v for LIA")
+fn vcg_proj_field(b: VcExpr, k: Str) -> VcExpr {
+    match b {
+        .VCtor(_, keys, vals) => {
+            var i = 1; while i < keys.len() && i < vals.len() { if keys[i] == k { return vals[i]; } i = i + 1; }
+            return .VField(b, k);
+        },
+        _ => { return .VField(b, k); },
+    }
+}
+fn vcg_proj_expr(e: VcExpr) -> VcExpr {
+    return match e {
+        .VField(base, k) => vcg_proj_field(vcg_proj_expr(base), k),
+        .VAdd(a, b) => .VAdd(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VSub(a, b) => .VSub(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VMul(a, b) => .VMul(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VNeg(x) => .VNeg(vcg_proj_expr(x)), .VLen(x) => .VLen(vcg_proj_expr(x)),
+        _ => e,
+    };
+}
+fn vcg_proj_pred(p: VcPred) -> VcPred {
+    return match p {
+        .VLe(a, b) => .VLe(vcg_proj_expr(a), vcg_proj_expr(b)), .VLt(a, b) => .VLt(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VGe(a, b) => .VGe(vcg_proj_expr(a), vcg_proj_expr(b)), .VGt(a, b) => .VGt(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VEq(a, b) => .VEq(vcg_proj_expr(a), vcg_proj_expr(b)), .VNe(a, b) => .VNe(vcg_proj_expr(a), vcg_proj_expr(b)),
+        .VNot(x) => .VNot(vcg_proj_pred(x)), .VAnd(a, b) => .VAnd(vcg_proj_pred(a), vcg_proj_pred(b)),
+        .VOr(a, b) => .VOr(vcg_proj_pred(a), vcg_proj_pred(b)), _ => p,
+    };
+}
+
+@intent("Translate a MirCheck instruction into one or more VcGoals")
+fn vcg_step_check(env_in: VcgEnv, chk: MirCheck, term: MirTerm, is_back: Bool) -> VcgEnv {
+    var env = env_in;
+    return match chk.kind {
+        .ChkReq => env,
+        .ChkEns => {
+            let ep = vcg_pred_to_vc(chk.expr); if !ep.ok { return env; }
+            var gpred = ep.val;
+            match term {
+                .MTReturn(hv, ret_e) => {
+                    if hv {
+                        let rv = vcg_rhs_to_vc(env, ret_e); if !rv.ok { return env; }
+                        let qr = vcg_qual_expr(rv.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0);
+                        env.deps = qr.deps; env.unfolds = qr.unfolds; gpred = vcg_subst_pred(gpred, "result", qr.expr);
+                    }
+                },
+                _ => {},
+            }
+            let qp = vcg_qual_pred(vcg_proj_pred(gpred), env.cur_mod, env.all_mods, env.deps, env.unfolds);
+            env.deps = qp.deps; env.unfolds = qp.unfolds;
+            yield vcg_push_split_goals(env, chk.check_id, chk.line, chk.label, qp.pred);
+        },
+        .ChkInv => {
+            let ip = vcg_pred_to_vc(chk.expr); if !ip.ok { return env; }
+            let qp = vcg_qual_pred(ip.val, env.cur_mod, env.all_mods, env.deps, env.unfolds);
+            env.deps = qp.deps; env.unfolds = qp.unfolds;
+            yield vcg_push_split_goals(env, if is_back { chk.check_id + ":pres" } else { chk.check_id }, chk.line, chk.label, qp.pred);
+        },
+        .ChkWhere => {
+            let ve = vcg_expr_to_vc(chk.expr); if !ve.ok { return env; }
+            let qr = vcg_qual_expr(ve.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0);
+            env.deps = qr.deps; env.unfolds = qr.unfolds;
+            let invs = vcg_extract_ty_invariants(env.all_mods, vcg_label_to_ty(chk.label), qr.expr); var i = 1;
+            while i < invs.len() {
+                let qp = vcg_qual_pred(vcg_proj_pred(invs[i]), env.cur_mod, env.all_mods, env.deps, env.unfolds);
+                env.deps = qp.deps; env.unfolds = qp.unfolds;
+                env = vcg_push_goal(env, if invs.len() == 2 { chk.check_id } else { chk.check_id + ":" + Str.from_int(i - 1) }, chk.line, chk.label, qp.pred);
+                i = i + 1;
+            }
+            yield env;
+        },
+        .ChkArith(_) => {
+            let ae = vcg_expr_to_vc(chk.expr); if !ae.ok { return env; }
+            let qr = vcg_qual_expr(ae.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0);
+            env.deps = qr.deps; env.unfolds = qr.unfolds;
+            env = vcg_push_goal(env, chk.check_id + ":lo", chk.line, chk.label, .VLe(.VInt("-9223372036854775808"), qr.expr));
+            yield vcg_push_goal(env, chk.check_id + ":hi", chk.line, chk.label, .VLe(qr.expr, .VInt("9223372036854775807")));
+        },
+        .ChkDivZero => match chk.expr {
+            .EBinary(_, lhs, rhs) => {
+                let vl = vcg_expr_to_vc(lhs); let vr = vcg_expr_to_vc(rhs); if !vl.ok || !vr.ok { return env; }
+                let ql = vcg_qual_expr(vl.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0);
+                let qr = vcg_qual_expr(vr.val, env.cur_mod, env.all_mods, ql.deps, ql.unfolds, 0);
+                env.deps = qr.deps; env.unfolds = qr.unfolds;
+                env = vcg_push_goal(env, chk.check_id + ":nz", chk.line, chk.label, .VNe(qr.expr, vc_int(0)));
+                yield vcg_push_goal(env, chk.check_id + ":ovf", chk.line, chk.label, .VOr(.VNe(ql.expr, .VInt("-9223372036854775808")), .VNe(qr.expr, .VInt("-1"))));
+            },
+            _ => env,
+        },
+        .ChkBounds => match chk.expr {
+            .EIndex(obj, ix) => {
+                let vo = vcg_expr_to_vc(obj); let vi = vcg_expr_to_vc(ix); if !vo.ok || !vi.ok { return env; }
+                let qo = vcg_qual_expr(vo.val, env.cur_mod, env.all_mods, env.deps, env.unfolds, 0);
+                let qi = vcg_qual_expr(vi.val, env.cur_mod, env.all_mods, qo.deps, qo.unfolds, 0);
+                env.deps = qi.deps; env.unfolds = qi.unfolds;
+                env = vcg_push_goal(env, chk.check_id + ":lo", chk.line, chk.label, .VLe(vc_int(0), qi.expr));
+                yield vcg_push_goal(env, chk.check_id + ":hi", chk.line, chk.label, .VLt(qi.expr, .VLen(qo.expr)));
+            },
+            _ => env,
+        },
+    };
+}
+
+@intent("Process a single MIR instruction updating env state and emitting goals")
+fn vcg_step_inst(env_in: VcgEnv, inst: MirInst, term: MirTerm) -> VcgEnv {
+    var env = env_in;
+    return match inst {
+        .MBind(_, name, ty, expr) => {
+            if !vc_is_valid_ident(name) { return env; }
+            let rhs = vcg_rhs_to_vc(env, expr);
+            if rhs.ok { env = vcg_assume_pred(env, .VEq(.VVar(name), rhs.val)); }
+            yield vcg_assume_ty_invs(env, ty, .VVar(name));
+        },
+        .MAssign(name, expr, _) => {
+            if !vc_is_valid_ident(name) || name.contains(".") { return env; }
+            let old_v = "_old" + Str.from_int(env.next_old); env.next_old = env.next_old + 1;
+            let rhs = vcg_rhs_to_vc(env, expr);
+            var nknown: List<VcPred> = [vc_seed_pred()]; var i = 1;
+            while i < env.known.len() { nknown.push(vcg_subst_pred(env.known[i], name, .VVar(old_v))); i = i + 1; }
+            env.known = nknown;
+            if rhs.ok { env = vcg_assume_pred(env, .VEq(.VVar(name), vcg_subst_expr(rhs.val, name, .VVar(old_v)))); }
+            yield env;
+        },
+        .MCall(dest, callee, args, ret_ty, line) => vcg_step_call(env, dest, callee, args, ret_ty, line),
+        .MWorld(dest, _, detail, res_ty, _) => {
+            if detail != "" { env.world_ops.push(detail); }
+            let wvar = "_w" + Str.from_int(dest); env.last_world_var = wvar;
+            yield vcg_assume_ty_invs(env, res_ty, .VVar(wvar));
+        },
+        .MCheck(chk) => vcg_step_check(env, chk, term, false),
+        .MDrop(_, _) => env,
+    };
+}
+
+@intent("Collect variable names mutated in any block reachable from body_id before exit_id")
+fn vcg_loop_mutated_vars(blocks: List<MirBlock>, hdr_id: Int, body_id: Int, exit_id: Int) -> List<Str> {
+    var out: List<Str> = [""]; var q: List<Int> = [0, body_id]; var seen: List<Int> = [0, hdr_id, exit_id]; var qi = 1;
+    while qi < q.len() && qi <= 64 {
+        let bid = q[qi]; qi = qi + 1;
+        if bid <= 0 || bid >= blocks.len() || vcg_has_int(seen, bid) { continue; }
+        seen.push(bid); let blk = blocks[bid]; var ii = 1;
+        while ii < blk.insts.len() {
+            match blk.insts[ii] { .MAssign(nm, _, _) => { if !vcg_str_has(out, nm) { out.push(nm); } }, _ => {}, }
+            ii = ii + 1;
+        }
+        match blk.term { .MTGoto(t) => { q.push(t); }, .MTBranch(_, a, b) => { q.push(a); q.push(b); }, _ => {}, }
+    }
+    return out;
+}
+
+@intent("Extract all VcGoals and world_ops for a single MirFn")
+fn vcg_gen_fn(env_in: VcgEnv, mf: MirFn) -> VcgEnv {
+    var env = env_in; env.fn_key = mf.key;
+    env.known = [vc_seed_pred()]; env.deps = [vc_seed_dep()]; env.unfolds = [vc_seed_unfold()];
+    env.last_call_var = ""; env.last_world_var = "";
+    var pi = 1; while pi < mf.params.len() { env = vcg_assume_ty_invs(env, mf.params[pi].ty, .VVar(mf.params[pi].name)); pi = pi + 1; }
+    var ri = 1;
+    while ri < mf.requires_clauses.len() {
+        let rp = vcg_pred_to_vc(mf.requires_clauses[ri].expr);
+        if rp.ok { env = vcg_assume_pred(env, rp.val); }
+        ri = ri + 1;
+    }
+    if mf.blocks.len() <= 1 { return env; }
+    var work: List<VcgWork> = [
+        VcgWork { blk_id: 0, known: [vc_seed_pred()], deps: [vc_seed_dep()], unfolds: [vc_seed_unfold()], is_back: false },
+        VcgWork { blk_id: 1, known: env.known, deps: env.deps, unfolds: env.unfolds, is_back: false },
+    ];
+    var visited: List<Int> = [0]; var wi = 1;
+    while wi < work.len() && wi <= 256 {
+        let item = work[wi]; wi = wi + 1;
+        if item.blk_id <= 0 || item.blk_id >= mf.blocks.len() { continue; }
+        let blk = mf.blocks[item.blk_id]; env.known = item.known; env.deps = item.deps; env.unfolds = item.unfolds;
+        if blk.label == "while_hdr" {
+            var ii = 1;
+            while ii < blk.insts.len() { match blk.insts[ii] { .MCheck(c) => { env = vcg_step_check(env, c, blk.term, item.is_back); }, _ => {}, } ii = ii + 1; }
+            if item.is_back || vcg_has_int(visited, item.blk_id) { continue; }
+            visited.push(item.blk_id);
+            let bd = match blk.term { .MTBranch(_, b, _) => b, _ => 0 };
+            let ex = match blk.term { .MTBranch(_, _, e) => e, _ => 0 };
+            env.known = vcg_drop_vars(env.known, vcg_loop_mutated_vars(mf.blocks, item.blk_id, bd, ex));
+            ii = 1;
+            while ii < blk.insts.len() {
+                match blk.insts[ii] { .MCheck(c) => { let ip = vcg_pred_to_vc(c.expr); if ip.ok { env = vcg_assume_pred(env, ip.val); } }, _ => {}, }
+                ii = ii + 1;
+            }
+        } else {
+            if vcg_has_int(visited, item.blk_id) { continue; }
+            visited.push(item.blk_id);
+            var ii = 1; while ii < blk.insts.len() { env = vcg_step_inst(env, blk.insts[ii], blk.term); ii = ii + 1; }
+        }
+        match blk.term {
+            .MTGoto(tid) => {
+                let is_b = tid > 0 && tid < mf.blocks.len() && mf.blocks[tid].label == "while_hdr" && tid < item.blk_id;
+                work.push(VcgWork { blk_id: tid, known: env.known, deps: env.deps, unfolds: env.unfolds, is_back: is_b });
+            },
+            .MTBranch(cond, th_id, el_id) => {
+                let cp = vcg_pred_to_vc(cond); var tk = env.known; var ek = env.known;
+                if cp.ok {
+                    let qp = vcg_qual_pred(cp.val, env.cur_mod, env.all_mods, env.deps, env.unfolds);
+                    env.deps = qp.deps; env.unfolds = qp.unfolds;
+                    tk = vcg_flatten_and(tk, qp.pred); ek = vcg_flatten_and(ek, .VNot(qp.pred));
+                }
+                work.push(VcgWork { blk_id: th_id, known: tk, deps: env.deps, unfolds: env.unfolds, is_back: false });
+                work.push(VcgWork { blk_id: el_id, known: ek, deps: env.deps, unfolds: env.unfolds, is_back: false });
+            },
+            _ => {},
+        }
+    }
+    return env;
+}
+
+@intent("Extract opacity-by-default VcGoals and world ops for one compiled module")
+pub fn vc_gen_module(m: BmModule, mir: MirModule, all_mods: List<BmModule>) -> VcBundle {
+    var env = VcgEnv { cur_mod: m.name, fn_key: "", all_mods: all_mods, bm_fn: ast_seed_fn(), known: [vc_seed_pred()], deps: [vc_seed_dep()], unfolds: [vc_seed_unfold()], last_call_var: "", last_world_var: "", goals: [vc_seed_goal()], world_ops: [""], next_old: 0 };
+    var fcount = 0; var vcount = 0; var i = 1;
+    while i < mir.fns.len() { let mf = mir.fns[i]; fcount = fcount + 1; if mf.is_verified { vcount = vcount + 1; } env.bm_fn = vcg_find_bm_fn(m, mf.name); env = vcg_gen_fn(env, mf); i = i + 1; }
+    return VcBundle { goals: env.goals, world_ops: env.world_ops, fn_count: fcount, verified_fn_count: vcount };
+}
+@intent("Extract opacity-by-default VcGoals and world ops across all project modules")
+pub fn vc_gen_project(mods: List<BmModule>, mirs: List<MirModule>) -> VcBundle {
+    var goals: List<VcGoal> = [vc_seed_goal()]; var wops: List<Str> = [""]; var fcount = 0; var vcount = 0; var i = 1;
+    while i < mods.len() && i < mirs.len() { let b = vc_gen_module(mods[i], mirs[i], mods); var gi = 1; while gi < b.goals.len() { goals.push(b.goals[gi]); gi = gi + 1; } var wi = 1; while wi < b.world_ops.len() { wops.push(b.world_ops[wi]); wi = wi + 1; } fcount = fcount + b.fn_count; vcount = vcount + b.verified_fn_count; i = i + 1; }
+    return VcBundle { goals: goals, world_ops: wops, fn_count: fcount, verified_fn_count: vcount };
+}
+test "vc_gen_project extracts opacity deps and verified goals" {
+    var m = ast_empty_module("m", "m.bm"); var f = ast_seed_fn(); f.module_name = "m"; f.name = "id"; f.is_verified = true; f.params.push(BmParam { name: "x", ty: .TyNamed("Int") }); f.ret_ty = .TyNamed("Int");
+    f.requires_clauses.push(BmContractClause { label: "r", expr: .EBinary(.GtEq, .EIdent("x"), .ELitInt(0)), line: 1 }); f.ensures_clauses.push(BmContractClause { label: "e", expr: .EBinary(.GtEq, .EIdent("result"), .ELitInt(0)), line: 2 }); f.body.push(.SReturn(true, .EIdent("x"))); m.fns.push(f);
+    let gt0: BmExpr = .EBinary(.Gt, .EIdent("x"), .ELitInt(0)); let chk_e = MirCheck { check_id: "m::id#ens:e", kind: .ChkEns, label: "e", line: 2, expr: f.ensures_clauses[1].expr };
+    var mf = mir_seed_fn(); mf.key = "m::id"; mf.module_name = "m"; mf.name = "id"; mf.is_verified = true; mf.params = f.params; mf.ret_ty = f.ret_ty; mf.requires_clauses = f.requires_clauses; mf.ensures_clauses = f.ensures_clauses;
+    mf.blocks.push(MirBlock { id: 1, label: "entry", insts: [mir_seed_inst(), .MCall(1, "id", [.ENone, .EIdent("x")], .TyNamed("Int"), 2)], term: .MTBranch(gt0, 2, 3) });
+    mf.blocks.push(MirBlock { id: 2, label: "if_then", insts: [mir_seed_inst(), .MCheck(chk_e)], term: .MTReturn(true, .EIdent("x")) });
+    mf.blocks.push(MirBlock { id: 3, label: "if_else", insts: [mir_seed_inst(), .MCheck(chk_e)], term: .MTReturn(true, .EIdent("x")) });
+    let b = vc_gen_project([ast_empty_module("", ""), m], [mir_seed_module(), MirModule { name: "m", fns: [mir_seed_fn(), mf] }]);
+    assert(b.fn_count == 1 && b.verified_fn_count == 1 && b.goals.len() == 4 && b.goals[1].check_id == "m::id#call:id:r:2");
+    assert(!vcg_known_has(b.goals[1].known, .VGe(.VVar("_t1"), vc_int(0))));
+    assert(vcg_known_has(b.goals[2].known, .VGt(.VVar("x"), vc_int(0))) && !vcg_known_has(b.goals[2].known, .VNot(.VGt(.VVar("x"), vc_int(0)))));
+    assert(vcg_known_has(b.goals[3].known, .VNot(.VGt(.VVar("x"), vc_int(0)))) && !vcg_known_has(b.goals[3].known, .VGt(.VVar("x"), vc_int(0))));
+}

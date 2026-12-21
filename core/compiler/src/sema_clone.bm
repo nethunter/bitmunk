@@ -10,7 +10,7 @@ fn sc_count_rec_stmts(ss: List<BmStmt>) -> Int {
     var i = 1;
     while i < ss.len() {
         tot = tot + match ss[i] {
-            .SWhile(_, b) => sc_count_rec_stmts(b),
+            .SWhile(_, _, b) => sc_count_rec_stmts(b),
             .SFor(_, _, b) => sc_count_rec_stmts(b),
             .SDefer(b) => sc_count_rec_stmts(b),
             .SExpr(ex, _) => match ex {
@@ -73,6 +73,8 @@ fn sc_hash_expr(sb: StrBuf, e: BmExpr, vars: List<Str>) {
         .EDecide(ty, c, q) => { sb.push("dc:" + ast_type_key(ty)); sc_hash_expr(sb, c, vars); sc_hash_expr(sb, q, vars); },
         .EAnswer(ty, c, p) => { sb.push("an:" + ast_type_key(ty)); sc_hash_expr(sb, c, vars); sc_hash_expr(sb, p, vars); },
         .EBlock(ss) => { sb.push("{"); let _b = sc_hash_stmts(sb, ss, vars); sb.push("}"); },
+        .EHole(n) => sb.push("?:" + n),
+        .EProbe(x) => { sb.push("{!"); sc_hash_expr(sb, x, vars); sb.push("!}"); },
         .ENone => sb.push("N"),
     }
 }
@@ -87,7 +89,7 @@ fn sc_hash_stmts(sb: StrBuf, ss: List<BmStmt>, vars_in: List<Str>) -> List<Str> 
             .SAssign(l, v) => { sb.push("a:"); sc_hash_expr(sb, l, vars); sb.push("="); sc_hash_expr(sb, v, vars); },
             .SReturn(hv, v) => { sb.push("r:"); if hv { sc_hash_expr(sb, v, vars); } },
             .SYield(v) => { sb.push("y:"); sc_hash_expr(sb, v, vars); },
-            .SWhile(c, b) => { sb.push("w("); sc_hash_expr(sb, c, vars); sb.push("){"); let _w = sc_hash_stmts(sb, b, vars); sb.push("}"); },
+            .SWhile(c, _, b) => { sb.push("w("); sc_hash_expr(sb, c, vars); sb.push("){"); let _w = sc_hash_stmts(sb, b, vars); sb.push("}"); },
             .SFor(nm, it, b) => { sb.push("f("); sc_hash_expr(sb, it, vars); sb.push("){"); var fv = man_copy_str_list(vars); fv.push(nm); let _f = sc_hash_stmts(sb, b, fv); sb.push("}"); },
             .SDefer(b) => { sb.push("d{"); let _d = sc_hash_stmts(sb, b, vars); sb.push("}"); },
             .SExpr(ex, semi) => { sb.push("e:" + Str.from_bool(semi) + ":"); sc_hash_expr(sb, ex, vars); },

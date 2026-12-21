@@ -340,7 +340,7 @@ fn st_walk_stmts(st_in: StWalk, ss: List<BmStmt>) -> StWalk {
             .SAssign(lhs, v) => st_walk_expr(st_walk_expr(st, lhs), v),
             .SReturn(has_v, v) => match has_v { true => st_walk_expr(st, v), false => st },
             .SYield(v) => st_walk_expr(st, v),
-            .SWhile(c, body) => st_walk_stmts(st_walk_expr(st, c), body),
+            .SWhile(c, _, body) => st_walk_stmts(st_walk_expr(st, c), body),
             .SFor(_, it, body) => st_walk_stmts(st_walk_expr(st, it), body),
             .SDefer(body) => st_walk_stmts(st, body),
             .SExpr(ex, _) => st_walk_expr(st, ex),

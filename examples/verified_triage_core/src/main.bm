@@ -1,0 +1,107 @@
+module main uses { io, ai.decide }
+
+@intent("Validated ticket triage decision produced at the AI World boundary")
+pub struct TicketDecision {
+    @desc("Urgency score from 1 (low) to 5 (critical)")
+    pub score: Score<1, 5>,
+    @desc("Whether immediate human escalation is required")
+    pub urgent: Bool,
+} where self.score >= 1 && self.score <= 5
+
+@intent("Pure spec predicate checking whether elapsed minutes fall inside a 24h SLA window")
+@spec
+pub fn in_sla_window(mins: Int) -> Bool {
+    return mins >= 0 && mins <= 1440;
+}
+
+@intent("Clamp a requested escalation budget to a safe non-negative ceiling")
+@verified
+pub fn clamp_budget(requested: Int, ceiling: Int) -> Int
+    requires(bounds) requested >= 0 && requested <= 1000000 && ceiling >= 0 && ceiling <= 1000000
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= ceiling
+{
+    if requested > ceiling {
+        return ceiling;
+    }
+    return requested;
+}
+
+@intent("Compute remaining quota without signed integer underflow")
+@verified
+pub fn safe_remaining(max_quota: Int, used: Int) -> Int
+    requires(valid) used >= 0 && used <= max_quota && max_quota <= 1000000
+    ensures(non_neg) result >= 0
+{
+    return max_quota - used;
+}
+
+@intent("Compute remaining SLA minutes inside a valid 24h window")
+@verified
+pub fn sla_remaining(elapsed_mins: Int) -> Int
+    requires(sla) elapsed_mins >= 0 && elapsed_mins <= 1440
+    ensures(non_neg) result >= 0
+{
+    return 1440 - elapsed_mins;
+}
+
+@intent("Count upward with an inductive loop invariant")
+@verified
+pub fn count_up(n: Int) -> Int
+    requires(n_range) n >= 0 && n <= 1000
+    ensures(exact) result >= n
+{
+    var i = 0;
+    while i < n invariant i >= 0 && i <= n {
+        i = i + 1;
+    }
+    return i;
+}
+
+@intent("Classify ticket urgency at the probabilistic World boundary and enforce TicketDecision invariants")
+pub fn classify_ticket_score(ctx: Str) -> Result<TicketDecision, Str> {
+    let dec = decide<Score<1, 5>>(ctx, "Rate ticket urgency from 1 (low) to 5 (critical).")?;
+    let decision = TicketDecision {
+        score: dec.value,
+        urgent: dec.value >= 4,
+    };
+    return .Ok(decision);
+}
+
+@intent("Run verified pure core calculations")
+pub fn main() -> Int {
+    let budget = clamp_budget(250, 100);
+    let rem = safe_remaining(100, 40);
+    let sla = sla_remaining(120);
+    let counted = count_up(5);
+    println(f"budget={budget} remaining={rem} sla_left={sla} counted={counted}");
+    return 0;
+}
+
+test "verified pure core contracts hold at runtime" {
+    assert(in_sla_window(0));
+    assert(in_sla_window(1440));
+    assert(!in_sla_window(1441));
+    assert_eq(clamp_budget(250, 100), 100);
+    assert_eq(clamp_budget(40, 100), 40);
+    assert_eq(safe_remaining(100, 40), 60);
+    assert_eq(sla_remaining(120), 1320);
+    assert_eq(count_up(0), 0);
+    assert_eq(count_up(7), 7);
+}
+
+test "mocked World boundary constructs validated TicketDecision" with mock {
+    decide<Score<1, 5>> => 4,
+} {
+    let res = classify_ticket_score("Checkout returns 503 for all customers.");
+    match res {
+        .Ok(d) => {
+            assert_eq(d.score, 4);
+            assert(d.urgent);
+        },
+        .Err(e) => {
+            eprintln(e);
+            assert(false);
+        },
+    }
+}

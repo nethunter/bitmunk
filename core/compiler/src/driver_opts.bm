@@ -35,6 +35,11 @@ pub struct BuildOpts {
     pub live_ai: Bool,
     pub unlocked: Bool,
     pub reset: Bool,
+    pub only_prefix: Str,
+    pub allow_holes: Bool,
+    pub no_cache: Bool,
+    pub step_limit: Int,
+    pub cli_err: Str,
     pub run_args: List<Str>,
 }
 
@@ -55,7 +60,21 @@ pub struct LoadRes {
 
 @intent("Check whether a CLI token is a recognized compiler command name")
 fn drv_is_cmd(tok: Str) -> Bool {
-    return tok == "build" || tok == "check" || tok == "test" || tok == "run" || tok == "verify" || tok == "deadcode" || tok == "map" || tok == "version" || tok == "--version" || tok == "-V" || tok == "help" || tok == "--help" || tok == "-h";
+    return tok == "build" || tok == "check" || tok == "test" || tok == "run" || tok == "verify" || tok == "report" || tok == "deadcode" || tok == "map" || tok == "version" || tok == "--version" || tok == "-V" || tok == "help" || tok == "--help" || tok == "-h";
+}
+
+@intent("Parse a strictly positive decimal integer, returning -1 on invalid input")
+fn drv_parse_pos_int(s: Str) -> Int {
+    if s.len() == 0 || s.len() > 9 { return 0 - 1; }
+    let digs = "0123456789"; var acc = 0; var i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1); var d = 0;
+        while d < 10 && digs.slice(d, d + 1) != ch { d = d + 1; }
+        if d >= 10 { return 0 - 1; }
+        acc = acc * 10 + d; i = i + 1;
+    }
+    if acc <= 0 { return 0 - 1; }
+    return acc;
 }
 
 @intent("Construct a default BuildOpts record for argv parsing")
@@ -67,24 +86,22 @@ fn drv_default_opts(exe_path: Str) -> BuildOpts {
         docker: false, tag: "", oci_layout: "", load: false, push: false, insecure: false,
         port: "", user: "", allow_proc: false, ai_profile: "", no_liveness: false,
         allow_untested: false, skip_tests: false, live_ai: false, unlocked: false,
-        reset: false, run_args: [""],
+        reset: false, only_prefix: "", allow_holes: false, no_cache: false, step_limit: 0,
+        cli_err: "", run_args: [""],
     };
 }
 
 @intent("Parse CLI argv into BuildOpts for all bitmunk compiler subcommands")
 pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
-    var exe_path = "";
-    if args.len() > 0 { exe_path = args[0]; }
+    var exe_path = ""; if args.len() > 0 { exe_path = args[0]; }
     var o = drv_default_opts(exe_path);
-    var i = 1;
-    let n = args.len();
+    var i = 1; let n = args.len();
     if n > 1 && drv_is_cmd(args[1]) { o.cmd = args[1]; i = 2; }
     var saw_pos = false;
     while i < n {
         let a = args[i];
         if a == "--" {
-            var k = i + 1;
-            while k < n { o.run_args.push(args[k]); k = k + 1; }
+            var k = i + 1; while k < n { o.run_args.push(args[k]); k = k + 1; }
             break;
         }
         if (a == "-o" || a == "--output") && i + 1 < n { o.out_path = args[i + 1]; i = i + 2; }
@@ -97,7 +114,25 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
         else if a == "--user" && i + 1 < n { o.user = args[i + 1]; i = i + 2; }
         else if a == "--ai-profile" && i + 1 < n { o.ai_profile = args[i + 1]; i = i + 2; }
         else if a.starts_with("--ai-profile=") { o.ai_profile = a.slice(13, a.len()); i = i + 1; }
-        else if a == "--release" { o.release = true; i = i + 1; }
+        else if a == "--only" {
+            if i + 1 >= n || args[i + 1] == "" { o.cli_err = "missing value for --only"; i = n; }
+            else { o.only_prefix = args[i + 1]; i = i + 2; }
+        } else if a.starts_with("--only=") {
+            let v = a.slice(7, a.len());
+            if v == "" { o.cli_err = "empty value for --only"; } else { o.only_prefix = v; }
+            i = i + 1;
+        } else if a == "--step-limit" {
+            if i + 1 >= n { o.cli_err = "missing value for --step-limit"; i = n; }
+            else {
+                let sv = drv_parse_pos_int(args[i + 1]);
+                if sv <= 0 { o.cli_err = "invalid --step-limit value: " + args[i + 1]; i = n; }
+                else { o.step_limit = sv; i = i + 2; }
+            }
+        } else if a.starts_with("--step-limit=") {
+            let vs = a.slice(13, a.len()); let sv = drv_parse_pos_int(vs);
+            if sv <= 0 { o.cli_err = "invalid --step-limit value: " + vs; } else { o.step_limit = sv; }
+            i = i + 1;
+        } else if a == "--release" { o.release = true; i = i + 1; }
         else if a == "--static" { o.static_musl = true; i = i + 1; }
         else if a == "--docker" { o.docker = true; i = i + 1; }
         else if a == "--load" { o.load = true; i = i + 1; }
@@ -106,17 +141,16 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
         else if a == "--allow-proc" { o.allow_proc = true; i = i + 1; }
         else if a == "--no-liveness" { o.no_liveness = true; i = i + 1; }
         else if a == "--allow-untested" { o.allow_untested = true; i = i + 1; }
+        else if a == "--allow-holes" { o.allow_holes = true; i = i + 1; }
+        else if a == "--no-cache" { o.no_cache = true; i = i + 1; }
         else if a == "--skip-tests" { o.skip_tests = true; i = i + 1; }
         else if a == "--live-ai" { o.live_ai = true; i = i + 1; }
         else if a == "--unlocked" { o.unlocked = true; i = i + 1; }
         else if a == "--test" { o.is_test = true; i = i + 1; }
         else if a == "--json" { o.json = true; i = i + 1; }
         else if a == "--reset" { o.reset = true; i = i + 1; }
-        else if !saw_pos {
-            o.input_path = a; saw_pos = true; i = i + 1;
-        } else {
-            o.run_args.push(a); i = i + 1;
-        }
+        else if !saw_pos { o.input_path = a; saw_pos = true; i = i + 1; }
+        else { o.run_args.push(a); i = i + 1; }
     }
     if o.cmd == "test" { o.is_test = true; }
     return o;

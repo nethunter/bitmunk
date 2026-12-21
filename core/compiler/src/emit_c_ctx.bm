@@ -382,7 +382,7 @@ pub fn ec_stmts_has_yield(stmts: List<BmStmt>) -> Bool {
     while i < stmts.len() {
         let hit = match stmts[i] {
             .SYield(_) => true,
-            .SWhile(_, b) => ec_stmts_has_yield(b),
+            .SWhile(_, _, b) => ec_stmts_has_yield(b),
             .SFor(_, _, b) => ec_stmts_has_yield(b),
             .SExpr(ex, semi) => match ex {
                 .EIf(_, th, he, el) => if !he || multi || semi { ec_stmts_has_yield(th) || (he && match el.len() == 2 { true => match el[1] { .SExpr(ie, _) => match ie { .EIf(_, t2, h2, e2) => ec_stmts_has_yield(t2) || (h2 && ec_stmts_has_yield(e2)), _ => ec_stmts_has_yield(el) }, _ => ec_stmts_has_yield(el) }, false => ec_stmts_has_yield(el) }) } else { false },
@@ -428,6 +428,20 @@ pub fn ec_call_arg_exp_ty(ce: CEmit, name: Str, arg_idx: Int, exp_ty: BmType) ->
     }
     return ec_lookup_fn_param_ty(ce.tab, name, arg_idx);
 }
+@intent("Return true if check_id is recorded as proved in CEmit metadata")
+pub fn ec_is_proved(ce: CEmit, cid: Str) -> Bool {
+    return ec_find_var(ce, "__parf::__proved__::" + cid) >= 1;
+}
+@intent("Return current function key mod::fn stored in CEmit metadata, or empty")
+pub fn ec_cur_fn_key(ce: CEmit) -> Str {
+    let i = ec_find_var(ce, "__parf::__fnkey__");
+    return if i >= 1 { ce.var_cnames[i] } else { "" };
+}
+@intent("Return current MIR-aligned source line string stored in CEmit metadata")
+pub fn ec_cur_line_str(ce: CEmit) -> Str {
+    let i = ec_find_var(ce, "__parf::__line__");
+    return if i >= 1 { ce.var_cnames[i] } else { "0" };
+}
 
 test "emit_c_ctx manages temps scopes defers par fields yield markers and dot enum resolution" {
     var m = ast_empty_module("q", "q.bm");
@@ -439,6 +453,7 @@ test "emit_c_ctx manages temps scopes defers par fields yield markers and dot en
     m.fns.push(fd);
     let tab = ec_build_symtab([ast_empty_module("", ""), m]);
     assert(ec_enum_has_variant(tab, "Queue", "Billing"), "enum variant found");
+    assert(!ec_struct_has_where(tab, "Missing"), "missing struct has no where");
     assert_eq(ec_resolve_dot_enum(tab, "Billing", .TyUnit), "Queue");
     assert_eq(ast_type_key(ec_lookup_fn_param_ty(tab, "route", 0)), "Queue");
     let ce = CEmit {

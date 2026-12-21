@@ -1,0 +1,355 @@
+module bitmunk.typecheck uses {}
+
+import ast
+import manifest_scan
+import sema_types
+import typecheck_expr
+
+@intent("Check match exhaustiveness on Bool, Option, Result, and user enum scrutinees")
+fn tc_check_match(ctx_in: TcCtx, sc: BmExpr, arms: List<BmMatchArm>) -> TcCtx {
+    var ctx = tc_check_expr(ctx_in, sc);
+    let sc_ty = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, sc));
+    var has_wild = false;
+    var covered: List<Str> = [""];
+    var i = 1;
+    while i < arms.len() {
+        let p = arms[i].pat;
+        if p.kind == "wild" || p.kind == "ident" { has_wild = true; }
+        else if p.kind == "bool" { covered.push(p.name); }
+        else if p.kind == "builtin_var" { covered.push(p.var_name); }
+        else if p.kind == "variant" {
+            let ok_enum = match sc_ty { .TyNamed(en) => p.name == "" || p.name == en, _ => true };
+            if ok_enum { covered.push(p.var_name); }
+        }
+        i = i + 1;
+    }
+    if !has_wild && !tc_is_unknown(ctx.idx, sc_ty) {
+        var missing: List<Str> = [""];
+        match sc_ty {
+            .TyNamed(n) => {
+                if n == "Bool" {
+                    if !man_str_list_has(covered, "true") { missing.push("true"); }
+                    if !man_str_list_has(covered, "false") { missing.push("false"); }
+                } else {
+                    let ei = tc_find_enum_idx(ctx.idx, n);
+                    if ei > 0 {
+                        let vs = ctx.idx.enums[ei].variants; var vi = 1;
+                        while vi < vs.len() { if !man_str_list_has(covered, vs[vi].name) { missing.push("." + vs[vi].name); } vi = vi + 1; }
+                    }
+                }
+            },
+            .TyOption(_) => {
+                if !man_str_list_has(covered, "Some") { missing.push("Some"); }
+                if !man_str_list_has(covered, "None") { missing.push("None"); }
+            },
+            .TyResult(_, _) => {
+                if !man_str_list_has(covered, "Ok") { missing.push("Ok"); }
+                if !man_str_list_has(covered, "Err") { missing.push("Err"); }
+            },
+            _ => {},
+        }
+        if missing.len() > 1 {
+            ctx = tc_err(ctx, "E_NON_EXHAUSTIVE_MATCH", "non-exhaustive match on `" + ast_type_key(sc_ty) + "`, missing: " + man_join_strs(missing, ", "));
+        }
+    }
+    i = 1;
+    while i < arms.len() {
+        let saved = ctx.binds.len(); let p = arms[i].pat; var bi = 1;
+        while bi < p.binds.len() {
+            let bty = match sc_ty {
+                .TyOption(it) => match p.var_name == "Some" { true => it, false => tc_unknown() },
+                .TyResult(ok, er) => match p.var_name { "Ok" => ok, "Err" => er, _ => tc_unknown() },
+                .TyNamed(en) => tc_enum_var_field_ty(ctx.idx, en, p.var_name, bi - 1),
+                _ => tc_unknown(),
+            };
+            ctx.binds.push(TcBind { name: p.binds[bi], ty: bty }); bi = bi + 1;
+        }
+        ctx = tc_pop_binds(tc_check_expr(ctx, arms[i].body), saved); i = i + 1;
+    }
+    return ctx;
+}
+
+@intent("Check binary operand compatibility when both sides have known concrete types")
+fn tc_check_binop(ctx_in: TcCtx, op: BmBinOp, l: BmExpr, r: BmExpr) -> TcCtx {
+    var ctx = tc_check_expr(tc_check_expr(ctx_in, l), r);
+    let lt = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, l));
+    let rt = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, r));
+    if tc_is_unknown(ctx.idx, lt) || tc_is_unknown(ctx.idx, rt) { return ctx; }
+    let bad = match op {
+        .Add => !((tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt)) || (tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt))),
+        .Sub => !(tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)),
+        .Mul => !(tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)),
+        .Div => !(tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)),
+        .Mod => !(tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)),
+        .And => !(tc_is_bool(ctx.idx, lt) && tc_is_bool(ctx.idx, rt)),
+        .Or => !(tc_is_bool(ctx.idx, lt) && tc_is_bool(ctx.idx, rt)),
+        .Lt => !((tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)) || (tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt))),
+        .LtEq => !((tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)) || (tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt))),
+        .Gt => !((tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)) || (tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt))),
+        .GtEq => !((tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)) || (tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt))),
+        _ => false,
+    };
+    if bad {
+        ctx = tc_err(ctx, "E_TYPE_MISMATCH", "incompatible operands for `" + ast_binop_sym(op) + "`: `" + ast_type_key(lt) + "` and `" + ast_type_key(rt) + "`");
+    }
+    return ctx;
+}
+
+@intent("Check wrapper taint/secret leaks specifically from struct field expressions into sinks")
+fn tc_check_field_sink(ctx_in: TcCtx, e: BmExpr, kind: Str, sink: Str) -> TcCtx {
+    let is_field = match e { .EField(_, _) => true, _ => false };
+    if !is_field { return ctx_in; }
+    let wk = tc_ty_wrapper_kind(ctx_in.idx, tc_infer_expr(ctx_in, e));
+    if kind == "untrusted" && wk == "untrusted" {
+        return tc_err(ctx_in, "E_TAINT_VIOLATION", "Untrusted<T> field cannot be passed directly to " + sink);
+    }
+    if kind == "secret" && wk == "secret" {
+        return tc_err(ctx_in, "E_SECRET_LEAK", "Secret<T> field cannot be passed directly to " + sink);
+    }
+    return ctx_in;
+}
+
+@intent("Check direct call arity, sink taint/secret fields, and argument wrapper mismatches")
+fn tc_check_call(ctx_in: TcCtx, nm: Str, args: List<BmExpr>) -> TcCtx {
+    var ctx = ctx_in; var i = 1;
+    if nm == "println" || nm == "eprintln" || nm == "print" {
+        while i < args.len() { ctx = tc_check_field_sink(ctx, args[i], "secret", nm); i = i + 1; }
+    } else if nm != "Ok" && nm != "Err" && nm != "Some" && nm != "None" && nm != "assert" && nm != "assert_eq" && nm != "todo" && nm != "unimplemented" && !nm.starts_with(".") {
+        let lk = tc_lookup_fn(ctx.idx, ctx.mod_name, nm);
+        if lk.found {
+            let exp_n = lk.decl.params.len() - 1; let act_n = args.len() - 1;
+            if exp_n != act_n {
+                ctx = tc_err(ctx, "E_TYPE_MISMATCH", "function `" + nm + "` expects " + Str.from_int(exp_n) + " argument(s), got " + Str.from_int(act_n));
+            } else {
+                while i < args.len() {
+                    let pt = lk.decl.params[i].ty; let at = tc_infer_expr(ctx, args[i]);
+                    let pw = tc_ty_wrapper_kind(ctx.idx, pt); let aw = tc_ty_wrapper_kind(ctx.idx, at);
+                    if !tc_is_unknown(ctx.idx, pt) && !tc_is_unknown(ctx.idx, at) && pw != aw && (pw != "" || aw != "") {
+                        ctx = tc_err(ctx, "E_TYPE_MISMATCH", "argument " + Str.from_int(i) + " of `" + nm + "` expects `" + ast_type_key(pt) + "`, got `" + ast_type_key(at) + "`");
+                    }
+                    i = i + 1;
+                }
+            }
+        }
+    }
+    i = 1;
+    while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; }
+    return ctx;
+}
+
+@intent("Check expression tree for exhaustiveness, type mismatches, and wrapped-field leaks")
+fn tc_check_expr(ctx_in: TcCtx, e: BmExpr) -> TcCtx {
+    var ctx = ctx_in;
+    return match e {
+        .EUnary(op, x) => {
+            ctx = tc_check_expr(ctx, x);
+            let xt = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, x));
+            if !tc_is_unknown(ctx.idx, xt) {
+                match op {
+                    .Not => { if !tc_is_bool(ctx.idx, xt) { ctx = tc_err(ctx, "E_TYPE_MISMATCH", "operator `!` expects `Bool`, got `" + ast_type_key(xt) + "`"); } },
+                    .Neg => { if !tc_is_num(ctx.idx, xt) { ctx = tc_err(ctx, "E_TYPE_MISMATCH", "unary `-` expects numeric type, got `" + ast_type_key(xt) + "`"); } },
+                }
+            }
+            yield ctx;
+        },
+        .EBinary(op, l, r) => tc_check_binop(ctx, op, l, r),
+        .ECall(nm, args) => tc_check_call(ctx, nm, args),
+        .ECallGen(_, _, args) => { var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; } yield ctx; },
+        .EMethod(recv, meth, args) => {
+            let ns = match recv { .EIdent(n) => n, _ => "" };
+            if (ns == "fs" || ns == "proc") && args.len() >= 2 { ctx = tc_check_field_sink(ctx, args[1], "untrusted", ns + "." + meth); }
+            if (ns == "Json" || ns == "json") && (meth == "stringify" || meth == "encode") {
+                var k = 1; while k < args.len() { ctx = tc_check_field_sink(ctx, args[k], "secret", ns + "." + meth); k = k + 1; }
+            }
+            if meth == "to_str" || meth == "to_json" { ctx = tc_check_field_sink(ctx, recv, "secret", "." + meth + "()"); }
+            ctx = tc_check_expr(ctx, recv);
+            var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; }
+            yield ctx;
+        },
+        .EMethodGen(recv, _, _, args) => { ctx = tc_check_expr(ctx, recv); var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; } yield ctx; },
+        .EDecide(_, c, q) => tc_check_expr(tc_check_expr(tc_check_field_sink(tc_check_field_sink(ctx, c, "untrusted", "decide<T>"), q, "untrusted", "decide<T>"), c), q),
+        .EAnswer(_, c, p) => tc_check_expr(tc_check_expr(tc_check_field_sink(tc_check_field_sink(ctx, c, "untrusted", "answer<T>"), p, "untrusted", "answer<T>"), c), p),
+        .ETaggedStr(tag, ps) => {
+            var i = 1;
+            while i < ps.len() {
+                if ps[i].is_expr {
+                    ctx = tc_check_field_sink(ctx, ps[i].expr, "secret", tag + "\"...\"");
+                    if tag == "f" { ctx = tc_check_field_sink(ctx, ps[i].expr, "untrusted", "f\"...\""); }
+                    ctx = tc_check_expr(ctx, ps[i].expr);
+                }
+                i = i + 1;
+            }
+            yield ctx;
+        },
+        .EIf(c, th, he, el) => {
+            ctx = tc_check_expr(ctx, c);
+            let ct = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, c));
+            if !tc_is_unknown(ctx.idx, ct) && !tc_is_bool(ctx.idx, ct) { ctx = tc_err(ctx, "E_TYPE_MISMATCH", "`if` condition expects `Bool`, got `" + ast_type_key(ct) + "`"); }
+            let sv = ctx.binds.len(); ctx = tc_pop_binds(tc_check_stmts(ctx, th), sv);
+            if he { let sv2 = ctx.binds.len(); ctx = tc_pop_binds(tc_check_stmts(ctx, el), sv2); }
+            yield ctx;
+        },
+        .EMatch(sc, arms) => tc_check_match(ctx, sc, arms),
+        .EBlock(ss) => { let sv = ctx.binds.len(); yield tc_pop_binds(tc_check_stmts(ctx, ss), sv); },
+        .EField(o, _) => tc_check_expr(ctx, o), .ETry(x) => tc_check_expr(ctx, x), .EProbe(x) => tc_check_expr(ctx, x),
+        .EIndex(o, ix) => tc_check_expr(tc_check_expr(ctx, o), ix),
+        .EList(es) => { var i = 1; while i < es.len() { ctx = tc_check_expr(ctx, es[i]); i = i + 1; } yield ctx; },
+        .EStructLit(_, fs) => { var i = 1; while i < fs.len() { ctx = tc_check_expr(ctx, fs[i].value); i = i + 1; } yield ctx; },
+        .EClosure(ps, hr, rty, b) => {
+            let sv = ctx.binds.len(); var i = 1;
+            while i < ps.len() { ctx.binds.push(TcBind { name: ps[i].name, ty: ps[i].ty }); i = i + 1; }
+            let old_ret = ctx.ret_ty; ctx.ret_ty = if hr { rty } else { tc_unknown() };
+            ctx = tc_check_expr(ctx, b); ctx.ret_ty = old_ret; yield tc_pop_binds(ctx, sv);
+        },
+        .EPar(fs, ht, to) => { var i = 1; while i < fs.len() { ctx = tc_check_expr(ctx, fs[i].expr); i = i + 1; } if ht { ctx = tc_check_expr(ctx, to); } yield ctx; },
+        .EParMap(ls, hl, lm, ht, to, mp) => { ctx = tc_check_expr(ctx, ls); if hl { ctx = tc_check_expr(ctx, lm); } if ht { ctx = tc_check_expr(ctx, to); } yield tc_check_expr(ctx, mp); },
+        .ERace(bs, ht, to) => { var i = 1; while i < bs.len() { ctx = tc_check_expr(ctx, bs[i]); i = i + 1; } if ht { ctx = tc_check_expr(ctx, to); } yield ctx; },
+        _ => ctx,
+    };
+}
+
+@intent("Check statements updating lexical binding types, conditions, and return compatibility")
+fn tc_check_stmts(ctx_in: TcCtx, ss: List<BmStmt>) -> TcCtx {
+    var ctx = ctx_in; var i = 1;
+    while i < ss.len() {
+        ctx = match ss[i] {
+            .SLet(_, nm, ht, ty, v) => {
+                var c1 = tc_check_expr(ctx, v);
+                c1.binds.push(TcBind { name: nm, ty: if ht { ty } else { tc_infer_expr(c1, v) } });
+                yield c1;
+            },
+            .SAssign(l, v) => tc_check_expr(tc_check_expr(ctx, l), v),
+            .SReturn(hv, v) => {
+                var c1 = ctx;
+                if hv {
+                    c1 = tc_check_expr(c1, v); let vt = tc_infer_expr(c1, v);
+                    if !tc_is_unknown(c1.idx, c1.ret_ty) && !tc_is_unit(c1.idx, c1.ret_ty) && !tc_is_unknown(c1.idx, vt) && !tc_types_compat(c1.idx, c1.ret_ty, vt) {
+                        c1 = tc_err(c1, "E_TYPE_MISMATCH", "return type mismatch: expected `" + ast_type_key(c1.ret_ty) + "`, got `" + ast_type_key(vt) + "`");
+                    }
+                }
+                yield c1;
+            },
+            .SYield(v) => tc_check_expr(ctx, v),
+            .SWhile(c, invs, b) => {
+                var c1 = tc_check_expr(ctx, c);
+                let ct = st_peel_alias(c1.idx.aliases, tc_infer_expr(c1, c));
+                if !tc_is_unknown(c1.idx, ct) && !tc_is_bool(c1.idx, ct) { c1 = tc_err(c1, "E_TYPE_MISMATCH", "`while` condition expects `Bool`, got `" + ast_type_key(ct) + "`"); }
+                var k = 1; while k < invs.len() { c1 = tc_check_expr(c1, invs[k]); k = k + 1; }
+                let sv = c1.binds.len(); yield tc_pop_binds(tc_check_stmts(c1, b), sv);
+            },
+            .SFor(nm, it, b) => {
+                var c1 = tc_check_expr(ctx, it); let sv = c1.binds.len();
+                let elem = match st_peel_alias(c1.idx.aliases, tc_infer_expr(c1, it)) { .TyList(el) => el, _ => tc_unknown() };
+                c1.binds.push(TcBind { name: nm, ty: elem }); yield tc_pop_binds(tc_check_stmts(c1, b), sv);
+            },
+            .SDefer(b) => { let sv = ctx.binds.len(); yield tc_pop_binds(tc_check_stmts(ctx, b), sv); },
+            .SExpr(ex, _) => tc_check_expr(ctx, ex),
+            .SBreak => ctx, .SContinue => ctx,
+        };
+        i = i + 1;
+    }
+    return ctx;
+}
+
+@intent("Run static match exhaustiveness, targeted bidirectional type checking, and wrapped-field checks on a module")
+pub fn tc_check_module(m: BmModule, all_mods: List<BmModule>) -> List<SemaIssue> {
+    var ctx = TcCtx { mod_name: m.name, file: m.file, line: 1, idx: tc_build_index(all_mods), binds: [tc_seed_bind()], ret_ty: tc_unknown(), issues: [st_seed_issue()] };
+    var ai = 1;
+    while ai < m.aliases.len() {
+        let al = m.aliases[ai];
+        if al.has_where { ctx.line = al.line; ctx.ret_ty = .TyNamed("Bool"); ctx.binds = [tc_seed_bind(), TcBind { name: "self", ty: al.target }]; ctx = tc_check_expr(ctx, al.where_expr); }
+        ai = ai + 1;
+    }
+    var si = 1;
+    while si < m.structs.len() {
+        let sd = m.structs[si];
+        if sd.has_where {
+            ctx.line = sd.line; ctx.ret_ty = .TyNamed("Bool"); ctx.binds = [tc_seed_bind(), TcBind { name: "self", ty: .TyNamed(sd.name) }];
+            var sfi = 1; while sfi < sd.fields.len() { ctx.binds.push(TcBind { name: sd.fields[sfi].name, ty: sd.fields[sfi].ty }); sfi = sfi + 1; }
+            ctx = tc_check_expr(ctx, sd.where_expr);
+        }
+        si = si + 1;
+    }
+    var fi = 1;
+    while fi < m.fns.len() {
+        let f = m.fns[fi]; ctx.line = f.start_line; ctx.ret_ty = f.ret_ty; ctx.binds = [tc_seed_bind()];
+        var pi = 1; while pi < f.params.len() { ctx.binds.push(TcBind { name: f.params[pi].name, ty: f.params[pi].ty }); pi = pi + 1; }
+        var ri = 1; while ri < f.requires_clauses.len() { ctx.line = f.requires_clauses[ri].line; ctx = tc_check_expr(ctx, f.requires_clauses[ri].expr); ri = ri + 1; }
+        ctx.binds.push(TcBind { name: "result", ty: f.ret_ty });
+        var ei = 1; while ei < f.ensures_clauses.len() { ctx.line = f.ensures_clauses[ei].line; ctx = tc_check_expr(ctx, f.ensures_clauses[ei].expr); ei = ei + 1; }
+        ctx.line = f.start_line; ctx.binds = [tc_seed_bind()];
+        pi = 1; while pi < f.params.len() { ctx.binds.push(TcBind { name: f.params[pi].name, ty: f.params[pi].ty }); pi = pi + 1; }
+        ctx = tc_check_stmts(ctx, f.body); fi = fi + 1;
+    }
+    var ti = 1;
+    while ti < m.tests.len() { ctx.line = m.tests[ti].line; ctx.ret_ty = tc_unknown(); ctx.binds = [tc_seed_bind()]; ctx = tc_check_stmts(ctx, m.tests[ti].body); ti = ti + 1; }
+    return ctx.issues;
+}
+
+@intent("Join issue code and message pairs for compact test assertions")
+fn tc_issues_sig(iss: List<SemaIssue>) -> Str {
+    let sb = StrBuf.new(); var i = 1;
+    while i < iss.len() { sb.push(iss[i].code + ":" + iss[i].msg + "|"); i = i + 1; }
+    return sb.finish();
+}
+
+@intent("Build a three-variant Color enum declaration for exhaustiveness tests")
+fn tc_test_enum() -> BmEnumDecl {
+    var vs: List<BmVariant> = [ast_seed_variant(), BmVariant { name: "Red", fields: [.TyUnit], desc: "" }, BmVariant { name: "Green", fields: [.TyUnit], desc: "" }, BmVariant { name: "Blue", fields: [.TyUnit], desc: "" }];
+    return BmEnumDecl { name: "Color", variants: vs, desc: "", line: 1 };
+}
+
+test "typecheck detects non-exhaustive matches on Bool, Option, Result, and enum" {
+    var m = ast_empty_module("exh", "exh.bm"); m.enums.push(tc_test_enum());
+    var f = ast_seed_fn(); f.name = "bad"; f.start_line = 2; f.ret_ty = .TyNamed("Int");
+    f.params.push(BmParam { name: "b", ty: .TyNamed("Bool") }); f.params.push(BmParam { name: "o", ty: .TyOption(.TyNamed("Int")) });
+    f.params.push(BmParam { name: "r", ty: .TyResult(.TyNamed("Int"), .TyNamed("Str")) }); f.params.push(BmParam { name: "c", ty: .TyNamed("Color") });
+    f.body.push(.SExpr(.EMatch(.EIdent("b"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "bool", name: "true", var_name: "", binds: [""] }, body: .ELitInt(1) }]), true));
+    f.body.push(.SExpr(.EMatch(.EIdent("o"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "builtin_var", name: "Some", var_name: "Some", binds: ["", "v"] }, body: .EIdent("v") }]), true));
+    f.body.push(.SExpr(.EMatch(.EIdent("r"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "builtin_var", name: "Ok", var_name: "Ok", binds: ["", "x"] }, body: .EIdent("x") }]), true));
+    f.body.push(.SExpr(.EMatch(.EIdent("c"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "variant", name: "", var_name: "Red", binds: [""] }, body: .ELitInt(1) }, BmMatchArm { pat: BmPat { kind: "variant", name: "Color", var_name: "Green", binds: [""] }, body: .ELitInt(2) }]), true));
+    f.body.push(.SExpr(.EMatch(.EIdent("unknown_var"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "variant", name: "", var_name: "Red", binds: [""] }, body: .ELitInt(1) }]), true));
+    f.body.push(.SReturn(true, .ELitInt(0))); m.fns.push(f);
+    let sig = tc_issues_sig(tc_check_module(m, [ast_empty_module("", ""), m]));
+    assert(sig.contains("missing: false") && sig.contains("missing: None") && sig.contains("missing: Err") && sig.contains("missing: .Blue"), "all missing arms caught");
+    assert(!sig.contains("unknown_var"), "unknown scrutinee skipped");
+    var gm = ast_empty_module("ok_exh", "ok_exh.bm"); gm.enums.push(tc_test_enum());
+    var gf = ast_seed_fn(); gf.name = "good"; gf.start_line = 2; gf.ret_ty = .TyNamed("Int");
+    gf.params.push(BmParam { name: "b", ty: .TyNamed("Bool") }); gf.params.push(BmParam { name: "c", ty: .TyNamed("Color") });
+    gf.body.push(.SExpr(.EMatch(.EIdent("b"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "bool", name: "true", var_name: "", binds: [""] }, body: .ELitInt(1) }, BmMatchArm { pat: BmPat { kind: "bool", name: "false", var_name: "", binds: [""] }, body: .ELitInt(2) }]), true));
+    gf.body.push(.SExpr(.EMatch(.EIdent("c"), [ast_seed_arm(), BmMatchArm { pat: BmPat { kind: "variant", name: "", var_name: "Red", binds: [""] }, body: .ELitInt(1) }, BmMatchArm { pat: BmPat { kind: "wild", name: "_", var_name: "", binds: [""] }, body: .ELitInt(2) }]), true));
+    gf.body.push(.SReturn(true, .ELitInt(0))); gm.fns.push(gf);
+    assert(tc_check_module(gm, [ast_empty_module("", ""), gm]).len() == 1, "exhaustive matches pass");
+}
+
+test "typecheck detects arity, op, condition, return, and wrapped-field mismatches" {
+    var m = ast_empty_module("tc", "tc.bm");
+    m.structs.push(BmStructDecl { name: "Req", fields: [ast_seed_field(), BmField { name: "raw", ty: .TyUntrusted(.TyNamed("Str")), desc: "" }, BmField { name: "tok", ty: .TySecret(.TyNamed("Str")), desc: "" }], has_where: false, where_expr: .ENone, desc: "", line: 1 });
+    var cal = ast_seed_fn(); cal.name = "take_str"; cal.start_line = 2; cal.params.push(BmParam { name: "s", ty: .TyNamed("Str") }); cal.ret_ty = .TyUnit; cal.body.push(.SReturn(false, .ENone));
+    var f = ast_seed_fn(); f.name = "bad"; f.start_line = 3; f.ret_ty = .TyNamed("Str"); f.params.push(BmParam { name: "req", ty: .TyNamed("Req") });
+    f.body.push(.SExpr(.ECall("take_str", [.ENone, .ELitStr("a"), .ELitStr("b")]), true));
+    f.body.push(.SExpr(.ECall("take_str", [.ENone, .EField(.EIdent("req"), "raw")]), true));
+    f.body.push(.SExpr(.EBinary(.Add, .ELitInt(1), .ELitStr("x")), true));
+    f.body.push(.SExpr(.EBinary(.And, .ELitInt(1), .ELitBool(true)), true));
+    f.body.push(.SExpr(.EUnary(.Not, .ELitInt(5)), true));
+    f.body.push(.SExpr(.EUnary(.Neg, .ELitBool(true)), true));
+    f.body.push(.SExpr(.EIf(.ELitInt(1), [.SBreak], false, [.SBreak]), true));
+    f.body.push(.SWhile(.ELitStr("yes"), [.ENone], [.SBreak]));
+    f.body.push(.SExpr(.EMethod(.EIdent("fs"), "read_to_str", [.ENone, .EField(.EIdent("req"), "raw")]), true));
+    f.body.push(.SExpr(.ECall("println", [.ENone, .EField(.EIdent("req"), "tok")]), true));
+    f.body.push(.SReturn(true, .EField(.EIdent("req"), "raw")));
+    f.body.push(.SReturn(true, .ELitInt(42)));
+    m.fns.push(cal); m.fns.push(f);
+    let sig = tc_issues_sig(tc_check_module(m, [ast_empty_module("", ""), m]));
+    assert(sig.contains("expects 1 argument(s), got 2") && sig.contains("expects `Str`, got `Untrusted_Str`"), "arity and wrapped arg caught");
+    assert(sig.contains("incompatible operands for `+`") && sig.contains("incompatible operands for `&&`"), "binop mismatches caught");
+    assert(sig.contains("operator `!` expects `Bool`") && sig.contains("unary `-` expects numeric type"), "unary mismatches caught");
+    assert(sig.contains("`if` condition expects `Bool`") && sig.contains("`while` condition expects `Bool`"), "cond mismatches caught");
+    assert(sig.contains("E_TAINT_VIOLATION") && sig.contains("E_SECRET_LEAK"), "wrapped field sinks caught");
+    assert(sig.contains("expected `Str`, got `Untrusted_Str`") && sig.contains("expected `Str`, got `Int`"), "return mismatches caught");
+    var gm = ast_empty_module("sc", "sc.bm");
+    gm.aliases.push(BmAliasDecl { name: "Whole", target: .TyNamed("Int"), has_where: false, where_expr: .ENone, line: 1 });
+    var gf = ast_seed_fn(); gf.name = "score_ok"; gf.start_line = 2; gf.ret_ty = .TyNamed("Whole");
+    gf.params.push(BmParam { name: "s", ty: .TyScore(1, 5) }); gf.body.push(.SReturn(true, .EIdent("s"))); gm.fns.push(gf);
+    assert(tc_check_module(gm, [ast_empty_module("", ""), gm]).len() == 1, "Score and aliased Int are compatible");
+}

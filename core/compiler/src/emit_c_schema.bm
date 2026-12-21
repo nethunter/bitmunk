@@ -233,7 +233,7 @@ fn sc_scan_stmt_scores(reg_in: ScoreReg, st: SymTab, ss: List<BmStmt>) -> ScoreR
             .SAssign(_, v) => sc_scan_expr_scores(reg, st, v),
             .SReturn(hv, v) => match hv { true => sc_scan_expr_scores(reg, st, v), false => reg },
             .SYield(v) => sc_scan_expr_scores(reg, st, v),
-            .SWhile(c, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, c), st, b),
+            .SWhile(c, _, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, c), st, b),
             .SFor(_, it, b) => sc_scan_stmt_scores(sc_scan_expr_scores(reg, st, it), st, b),
             .SDefer(b) => sc_scan_stmt_scores(reg, st, b),
             .SExpr(ex, _) => sc_scan_expr_scores(reg, st, ex),

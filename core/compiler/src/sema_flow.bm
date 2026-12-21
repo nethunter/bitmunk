@@ -360,7 +360,7 @@ fn sf_walk_stmts(ctx_in: SfCtx, ss: List<BmStmt>) -> SfCtx {
                 if !ctx.in_val_blk { ctx = sf_err(ctx, "E_YIELD_OUTSIDE_BLOCK", "'yield' is only valid inside a value-producing 'if', 'match', or '{ ... }' block; use 'return' to exit a function"); }
                 ctx = sf_val_expr(ctx, v, ctx.blk_exp); exited = true;
             },
-            .SWhile(c, b) => { ctx = sf_walk_stmts(sf_val_expr(ctx, c, .TyUnit), b); },
+            .SWhile(c, _, b) => { ctx = sf_walk_stmts(sf_val_expr(ctx, c, .TyUnit), b); },
             .SFor(vnm, it, b) => {
                 ctx = sf_val_expr(ctx, it, .TyUnit); let ety = match st_peel_alias(ctx.aliases, sf_infer_ty(ctx, it)) { .TyList(t) => t, _ => .TyUnit };
                 let fsaved = ctx.binds.len(); ctx.binds.push(SfBind { name: vnm, is_var: false, is_buf: sf_is_buf_ty(ctx.aliases, ety), ty: ety });
