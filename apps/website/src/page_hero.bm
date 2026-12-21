@@ -40,7 +40,7 @@ pub fn hero_section_html() -> Str {
         "<a class=\"btn btn-primary\" href=\"#demo\">Try it live</a>",
         "<a class=\"btn btn-secondary\" href=\"#start\">Start your first project</a>",
         "</div>",
-        "<div class=\"install-bar\"><code id=\"install-cmd\">curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh</code>",
+        "<div class=\"install-bar\"><code id=\"install-cmd\">Read https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md, install Bitmunk, and build my app in Bitmunk.</code>",
         "<button class=\"copy-btn\" data-copy=\"#install-cmd\" type=\"button\">Copy</button></div>",
         "</div>",
         "<div class=\"catcher\" aria-label=\"Live AI mistake catcher\">",
@@ -110,6 +110,8 @@ test "page_hero renders Option 5 brand mark, mascot hero strip, catcher, and com
     assert(hero_section_html().contains("The programming language built for vibe coding."));
     assert(hero_section_html().contains("hero-mascot-strip"));
     assert(hero_section_html().contains("data:image/webp;base64,"));
+    assert(hero_section_html().contains("skill/SKILL.md"));
+    assert(!hero_section_html().contains("scripts/install.sh"));
     assert(!hero_section_html().contains("data-case=\"rustisms\""));
     assert(hero_section_html().contains("data-case=\"verified\""));
     assert(hero_section_html().contains("id=\"btn-verify-hero\""));

@@ -7,6 +7,25 @@ description: Write, check, build, package, deploy, and maintain Bitmunk (.bm) pr
 
 Bitmunk is a statically typed, compiled, native-ELF language designed to be written and maintained safely by both humans and LLMs. It compiles `.bm` source to strict C11 (linked against slim `libbitmunk_core.a` by default, `libbitmunk_rt.a` when `net`/concurrency/AI are used, and `libbitmunk_ai.a` only when `uses_ai == true`).
 
+## 0. Installing Bitmunk (Agent Self-Setup)
+
+Install Bitmunk yourself — do **not** ask the user to run installation commands:
+
+1. Check if already installed:
+   ```sh
+   command -v bitmunk && bitmunk --version
+   ```
+2. If missing, install the prebuilt `bitmunk`, `acorn`, and `bitmunk-core` binaries:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh
+   export PATH="$HOME/.bitmunk/bin:$PATH"
+   ```
+3. Fallback (if prebuilt binaries are unavailable for the current platform or you need to build from source):
+   ```sh
+   git clone https://github.com/nethunter/bitmunk && cd bitmunk && make bootstrap
+   ```
+   (Produces `bin/bitmunk`, `bin/acorn`, and `bin/bitmunk-core`.)
+
 ## 1. Canonical LL(1) Syntax & 10 Anti-Pitfall Compiler Rules
 
 1. **Zero prose comments (`E_PROSE_COMMENT_BANNED`)**: `//` and `/* ... */` are lex errors in `.bm` and `acorn.bm`. Document intent and AI semantics with structured attributes instead:

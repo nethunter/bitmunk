@@ -138,19 +138,20 @@ pub fn section_start_and_contribute_html() -> Str {
     let acorn_mark = "<span class=\"inline-mark\">" + acorn_logo_svg() + "</span>";
     let parts: List<Str> = [
         "<section id=\"start\" class=\"section\"><div class=\"wrap\">",
-        "<div class=\"sec-head\"><h2>Start your next project in three steps.</h2>",
-        "<p>You do not need a systems programming background. Install Bitmunk, paste the starter prompt into your AI editor, and let the compiler guide every edit.</p></div>",
+        "<div class=\"sec-head\"><h2>Start in minutes &mdash; your AI handles the setup.</h2>",
+        "<p>You don&rsquo;t need to install a compiler or paste language rules. Point your AI agent at the Bitmunk skill file and describe what you want to build.</p></div>",
         "<div class=\"steps-grid\">",
-        "<div class=\"step-card\"><span class=\"step-num\">1</span><h3>Install Bitmunk</h3>",
-        "<p>Run one command in your terminal to get the compiler and Acorn package tool, or clone the repo and run <code>make bootstrap</code>.</p>",
-        "<div class=\"code-block\"><pre>curl -fsSL https://raw.githubusercontent.com/nethunter/bitmunk/main/scripts/install.sh | sh</pre></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Give your AI the starter prompt</h3>",
-        "<p>Paste this note into Cursor, Claude, or your favorite AI coding tool so it builds with Bitmunk guardrails right away.</p>",
-        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Build my next app in Bitmunk (.bm). Use read-only let vs mutable var, .Variant dot syntax, f\"...\" strings, explicit return in functions, explicit yield in multi-statement value blocks, @verified functions with labeled requires/ensures contracts, small files, and inline tests. Run bitmunk check --json and bitmunk report --no-cache --json after every edit until clean.</code>",
+        "<div class=\"step-card\"><span class=\"step-num\">1</span><h3>Point your AI at the Bitmunk skill</h3>",
+        "<p>All language syntax, safety rules, formal verification workflow, and compiler installation live in <code>skill/SKILL.md</code>. Add it to Cursor, Claude Code, Codex, or Antigravity &mdash; or share the link:</p>",
+        "<div class=\"prompt-box\"><code id=\"skill-url\">https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md</code>",
+        "<button class=\"copy-btn\" data-copy=\"#skill-url\" type=\"button\">Copy</button></div></div>",
+        "<div class=\"step-card\"><span class=\"step-num\">2</span><h3>Tell your AI what to build</h3>",
+        "<p>Just copy this one-line prompt &mdash; no syntax cheat sheet needed.</p>",
+        "<div class=\"prompt-box\"><code id=\"starter-prompt\">Read https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md, install Bitmunk if needed, and build my app in Bitmunk: [describe your app].</code>",
         "<button class=\"copy-btn\" data-copy=\"#starter-prompt\" type=\"button\">Copy</button></div></div>",
-        "<div class=\"step-card\"><span class=\"step-num\">3</span><h3>" + acorn_mark + "Compile to machine code or an OS-less container</h3>",
-        "<p>Compile straight to fast native machine code &mdash; or let Acorn pack it into a tiny Docker container with no OS inside, so it starts faster and leaves attackers nothing to exploit.</p>",
-        "<div class=\"code-block\"><pre>acorn build --docker --port 8080/tcp -t my-app:latest</pre></div></div>",
+        "<div class=\"step-card\"><span class=\"step-num\">3</span><h3>" + acorn_mark + "Your AI installs, verifies, and ships it</h3>",
+        "<p>Your agent installs <code>bitmunk</code>, <code>acorn</code>, and <code>bitmunk-core</code> automatically, iterates against JSON fix hints, inline tests, and formal proofs until clean, and builds a native binary or tiny OS-less <code>FROM scratch</code> container.</p>",
+        "<div class=\"code-block\"><pre>bitmunk report --no-cache --json</pre></div></div>",
         "</div></div></section>",
         "<section id=\"contribute\" class=\"contribute-band\"><div class=\"wrap\"><div class=\"contribute-inner\">",
         "<div><div class=\"contribute-brand\" aria-hidden=\"true\">" + bitmunk_logo_svg() + acorn_logo_svg() + "</div>",
@@ -188,9 +189,12 @@ test "page_sections renders vibe features, trust layers, Acorn logos in demo and
     assert(section_demo_html().contains("id=\"btn-run-check\""));
     assert(section_demo_html().contains("id=\"btn-run-triage\""));
     assert(section_demo_html().contains("id=\"pkg-search\""));
-    assert(section_start_and_contribute_html().contains("Start your next project in three steps."));
+    assert(section_start_and_contribute_html().contains("Start in minutes"));
+    assert(section_start_and_contribute_html().contains("id=\"skill-url\""));
     assert(section_start_and_contribute_html().contains("id=\"starter-prompt\""));
-    assert(section_start_and_contribute_html().contains("yield in multi-statement value blocks"));
+    assert(section_start_and_contribute_html().contains("skill/SKILL.md"));
+    assert(!section_start_and_contribute_html().contains("scripts/install.sh"));
+    assert(!section_start_and_contribute_html().contains("yield in multi-statement value blocks"));
     assert(section_start_and_contribute_html().contains("bitmunk report --no-cache --json"));
     assert(section_start_and_contribute_html().contains("docs/THREAT_MODEL.md"));
     assert(section_start_and_contribute_html().contains("contribute-brand"));
