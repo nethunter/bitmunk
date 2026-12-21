@@ -295,7 +295,7 @@ pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: 
     sb.push_str(cache_control);
     sb.push_str("\r\nX-Content-Type-Options: nosniff");
     sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
-    sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.0");
+    sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.1");
     sb.push_str("\r\nAccess-Control-Allow-Origin: *");
     sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
     sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type");
@@ -429,7 +429,7 @@ test "types helpers handle query parsing, escaping, ports, csv, and HTTP framing
     let resp = http_response("200 OK", "text/plain", "ok");
     assert(resp.starts_with("HTTP/1.1 200 OK\r\n"));
     assert(resp.contains("Cache-Control: no-store"));
-    assert(resp.contains("X-Powered-By: Bitmunk/0.2.0"));
+    assert(resp.contains("X-Powered-By: Bitmunk/0.2.1"));
     let cached = http_response_cached("200 OK", "text/css", "public, max-age=300, s-maxage=3600", "body{}");
     assert(cached.contains("Cache-Control: public, max-age=300, s-maxage=3600"));
 }

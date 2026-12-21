@@ -30,7 +30,7 @@ fn build_runtime_json() -> Str {
     let live_ai = has_live_ai_key();
     let digest = crypto.sha256_hex(Bytes.from_str("bitmunk.ai|" + req_id + "|" + proof_str));
     let sb = StrBuf.new();
-    sb.push_str("{\"ok\":true,\"engine\":\"Bitmunk 0.2.0\",\"container_mode\":\"FROM scratch (bmdock)\",");
+    sb.push_str("{\"ok\":true,\"engine\":\"Bitmunk 0.2.1\",\"container_mode\":\"FROM scratch (bmdock)\",");
     sb.push_str("\"request_id\":\"");
     sb.push_str(req_id);
     sb.push_str("\",\"request_sha256\":\"");

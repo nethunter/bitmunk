@@ -157,7 +157,7 @@ pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
     let cfg = load_fs_config();
     if is_get && path == "/health" {
         let cat = load_catalog(cfg);
-        let payload = f"\{\"status\":\"ok\",\"service\":\"acorns-registry\",\"engine\":\"Bitmunk 0.2.0\",\"database\":\"{json_escape(cfg.database_id)}\",\"region\":\"{json_escape(cfg.region)}\",\"backend\":\"{cat.backend}\",\"package_count\":{cat.pkgs.len()}}";
+        let payload = f"\{\"status\":\"ok\",\"service\":\"acorns-registry\",\"engine\":\"Bitmunk 0.2.1\",\"database\":\"{json_escape(cfg.database_id)}\",\"region\":\"{json_escape(cfg.region)}\",\"backend\":\"{cat.backend}\",\"package_count\":{cat.pkgs.len()}}";
         return http_response("200 OK", "application/json; charset=utf-8", payload);
     }
     if is_get && path == "/v1/packages" {

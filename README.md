@@ -106,7 +106,7 @@ To pin a specific release or custom directory:
 
 ```bash
 curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | \
-  BITMUNK_VERSION=v0.2.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh
+  BITMUNK_VERSION=v0.2.1 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh
 ```
 
 ### Manual Download
@@ -114,8 +114,8 @@ curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install
 Download the tarball for your platform from [Releases](https://github.com/nethunter/bitmunk/releases), verify against `SHA256SUMS.txt`, extract, and add its `bin/` directory to `PATH`:
 
 ```bash
-tar -xzf bitmunk-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-export PATH="$PWD/bitmunk-v0.2.0-x86_64-unknown-linux-gnu/bin:$PATH"
+tar -xzf bitmunk-v0.2.1-x86_64-unknown-linux-gnu.tar.gz
+export PATH="$PWD/bitmunk-v0.2.1-x86_64-unknown-linux-gnu/bin:$PATH"
 ```
 
 Each release archive is self-contained:
@@ -177,8 +177,8 @@ Once bootstrapped, artifacts live in `bin/` and `lib/`:
 Push a version tag matching `v*` (or run the **Release** workflow manually via GitHub Actions):
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 ---

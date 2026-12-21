@@ -9,7 +9,7 @@ import driver_build
 
 @intent("Print CLI usage summary for the offline self-hosted bitmunk compiler")
 pub fn drv_usage() -> Int {
-    println("bitmunk 0.2.0 (self-hosted)");
+    println("bitmunk 0.2.1 (self-hosted)");
     println("usage: bitmunk <command> [path] [options]");
     println("commands: build, check, test, run, verify, report, deadcode, map, version, help");
     println("options: -o/--output <out>, --release, --static, --docker, -t/--tag <img:tag>, --oci-layout <dir>, --port <p>, --user <u:g>, --load, --push, --insecure, --allow-proc, --ai-profile <p>, --emit-c/--emit-llvm/--emit-asm/--emit-cert <p>, --only <prefix>, --step-limit <N>, --allow-holes, --no-cache, --no-liveness, --allow-untested, --skip-tests, --live-ai, --unlocked, --reset, --json");
@@ -147,7 +147,7 @@ pub fn drv_main(args: List<Str>) -> Int {
     if opts.cli_err != "" { db_emit_err("E_CLI_ERROR", opts.cli_err, opts.input_path, opts.json); return 2; }
     if opts.cmd == "help" || opts.cmd == "--help" || opts.cmd == "-h" { return drv_usage(); }
     if opts.cmd == "version" || opts.cmd == "--version" || opts.cmd == "-V" {
-        println("bitmunk 0.2.0 (self-hosted)");
+        println("bitmunk 0.2.1 (self-hosted)");
         return 0;
     }
     if opts.cmd == "verify" { return drv_cmd_verify(opts.input_path, opts.json); }

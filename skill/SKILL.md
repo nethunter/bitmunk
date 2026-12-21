@@ -20,7 +20,7 @@ Install Bitmunk yourself — do **not** ask the user to run installation command
    curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
    export PATH="$HOME/.bitmunk/bin:$PATH"
    ```
-   (Pin version or directory via `curl -fsSL ... | BITMUNK_VERSION=v0.2.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh`.)
+   (Pin version or directory via `curl -fsSL ... | BITMUNK_VERSION=v0.2.1 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh`.)
 3. Fallback (if prebuilt binaries are unavailable for the current platform or you need to build from source):
    ```sh
    git clone https://github.com/nethunter/bitmunk && cd bitmunk && make bootstrap && make runtime-musl tools

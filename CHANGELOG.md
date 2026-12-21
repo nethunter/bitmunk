@@ -5,6 +5,34 @@ All notable changes to Bitmunk are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-21
+
+### Added
+- **Stdlib & Toolchain Documentation Overhaul**:
+  - New [`docs/stdlib-reference.md`](docs/stdlib-reference.md) covering all implemented global builtins, `io`, `env`, `fs`, `proc`, `http` (`http.serve`, `http.get`, `http.post_json`, `http.request`), `crypto`, `Json`, `Str`/`StrBuf`, `Bytes`/`ByteBuf`, `List`/`Map`/`Set`, `Decimal`, `Uuid`, `Duration`, `Instant`, `Option`/`Result`, `Untrusted`/`Secret`, `Interp`, and compile-time-rejected APIs.
+  - Updated [`skill/SKILL.md`](skill/SKILL.md), [`README.md`](README.md), and `docs/*.md` with complete stdlib quick reference, `http.serve` contract, `\{`/`\}` escaping, reserved keyword list, AI profile precedence, QF-LIA `@verified` subset rules, and accurate JSON schemas/CLI flags.
+- **Compiler & Runtime Additions**:
+  - Exposed `io.println` / `io.eprintln`, `Instant.elapsed_ms()`, and safe `Interp` accessors (`.render()`, `.tag_name()`, `.parts()`, `.args()`, `.is_arg_tainted(i)`).
+  - Added `--emit-cert <file>` to `bitmunk report` to persist `.bmcert` v1 bundles for standalone `bitmunk-core check`/`show`.
+  - Added `bmdock --version` and ELF `PT_INTERP` static-linkage validation in `tools/bmdock/` to fail closed when non-static binaries are passed to `FROM scratch`.
+  - Added `lib/musl/*.a` and `bin/bmdock` packaging for Linux targets in `.github/workflows/release.yml`, plus `aarch64-unknown-linux-musl` libunwind fallback in `driver_build.bm`.
+
+### Changed
+- `acorn.bm` `ai_profile` now compiles as a `"default:"` manifest fallback below `BITMUNK_AI_PROFILE` and `BITMUNK_AI_CONFIG` (explicit `--ai-profile` still takes highest precedence).
+- `bitmunk map --json` now emits full parameter types in each symbol's `signature`.
+- `bitmunk` CLI now rejects unknown flags and unknown bare subcommands with exit code `2` (`E_CLI_ERROR`).
+- Improved `fix_hint` guidance for nonlinear `E_VERIFICATION_BUDGET` goals and new call-checking diagnostics.
+- Fixed `README.md` pinned install example so `BITMUNK_VERSION`/`BITMUNK_INSTALL_DIR` are scoped to `sh` instead of `curl`, and unified `skill/SKILL.md` on `releases/latest/download/install.sh`.
+
+### Fixed
+- **Strict Call & Method Typechecking (`core/compiler/src/typecheck_calls.bm`)**: Rejected unknown functions (`print`), unknown namespaces (`bogus_ns.foo`, `pkg.mod.fn`), unknown methods (`fs.read_file`, `http.serve_once`, `Json.encode`), `Option`/`Result` `==`/`!=`, and mismatched `if`/`else` branches instead of silently emitting `= 0;`.
+- **`Interp` HTML Auto-Escaping & Memory Safety**: `html"..."` now escapes `& < > " '` in interpolated arguments on `.render()` and `f"{html_interp}"`; heap-allocated `BmInterp` `args`/`arg_tainted` arrays prevent dangling stack pointers when returning `Interp` values.
+- Forwarded the second message argument in `assert(cond, msg)` instead of ignoring it.
+- Eagerly registered `BmOption_*` monomorphizations for `List<T>`, `Map<K, V>`, `Int`, `Float`, and `Bool`.
+- Rejected `uses_ai` programs configured with `ai_profile: "none"` at compile time (`E_AI_PROFILE_CONFLICT`) while preserving offline mocked tests.
+- Fixed `acorn new -t ai-agent` (`decide<Queue>(context, question)` argument order + `@desc` annotations) and `acorn new -t web` (real `http.serve` handler).
+- Updated `packages/bm_web_kit/src/html.bm` and re-locked `examples/web_primitives_poc`, `apps/website`, and `apps/registry`.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

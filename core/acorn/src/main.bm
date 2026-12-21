@@ -8,7 +8,7 @@ import commands
 
 @intent("Print Acorn standalone package manager usage summary")
 pub fn acorn_usage() -> Int {
-    println("acorn 0.2.0 (standalone Bitmunk package manager)");
+    println("acorn 0.2.1 (standalone Bitmunk package manager)");
     println("usage: acorn <command> [options]");
     println("package commands: new, init, add, install, lock, verify, tree, search, templates, store");
     println("compiler commands: check, test, build, run, deadcode, map (delegates to bitmunk)");
@@ -91,7 +91,7 @@ pub fn acorn_main(args: List<Str>) -> Int {
     let exe = args[0]; let cmd = args[1];
     if cmd == "help" || cmd == "--help" || cmd == "-h" { return acorn_usage(); }
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        println("acorn 0.2.0 (standalone Bitmunk package manager)");
+        println("acorn 0.2.1 (standalone Bitmunk package manager)");
         return 0;
     }
     if cmd == "new" { return dispatch_scaffold(args, false); }

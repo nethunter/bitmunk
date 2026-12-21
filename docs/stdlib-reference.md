@@ -1,6 +1,6 @@
 # Bitmunk Standard Library & Runtime Reference
 
-This reference documents every callable global builtin, namespace function, instance method, and built-in wrapper exposed by the self-hosted Bitmunk compiler (`bin/bitmunk`, v0.2.0) and its native runtime archives (`libbitmunk_core.a`, `libbitmunk_rt.a`, `libbitmunk_ai.a`).
+This reference documents every callable global builtin, namespace function, instance method, and built-in wrapper exposed by the self-hosted Bitmunk compiler (`bin/bitmunk`, v0.2.1) and its native runtime archives (`libbitmunk_core.a`, `libbitmunk_rt.a`, `libbitmunk_ai.a`).
 
 > **Archive boundary:** `io`, `env`, `fs`, `proc`, `crypto`, `Json`, `Str`, `StrBuf`, `Bytes`, `ByteBuf`, `List`, `Map`, `Set`, `Decimal`, `Uuid`, `Duration`, `Instant`, `Option`, `Result`, `Untrusted`, `Secret`, and `Interp` live in slim **`libbitmunk_core.a`** (linked by default). Only `http` and structured concurrency (`par`, `par_map`, `race`) require **`libbitmunk_rt.a`**. AI operators (`decide<T>`, `answer<T>`) require **`libbitmunk_ai.a`**.
 
@@ -117,7 +117,7 @@ http.serve(host: Str, port: Int, handler_fn) -> Result<Unit, Str>
   1. `method: Str` — uppercase HTTP method (`"GET"`, `"POST"`, `"HEAD"`, etc.).
   2. `raw_path: Str` — request target **including `?query` string** (e.g., `"/tickets?status=open"`).
   3. `body: Str` — raw request body bytes as `Str`.
-  - **Request headers are NOT passed** to the handler in v0.2.0.
+  - **Request headers are NOT passed** to the handler in v0.2.1.
 - **Return value formats:**
   1. **Raw `HTTP/1.1` response**: If the returned string starts with `"HTTP/1.1 "` and contains `\r\n\r\n`, it is sent directly as the HTTP head and body. If `Content-Length:` is omitted, the runtime automatically appends `Content-Length: <len>` (and `Connection: close` if no `Connection:` header is present). Use this for non-200 status codes (`404`, `400`, `201`, `302`), redirects, or custom headers.
   2. **Plain body shorthand**: Any other string is sent as `HTTP/1.1 200 OK` with `Connection: close` and an auto-detected `Content-Type`:
