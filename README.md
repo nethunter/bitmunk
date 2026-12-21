@@ -105,8 +105,8 @@ export PATH="$HOME/.bitmunk/bin:$PATH"
 To pin a specific release or custom directory:
 
 ```bash
-BITMUNK_VERSION=v0.2.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" \
-  curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | \
+  BITMUNK_VERSION=v0.2.0 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh
 ```
 
 ### Manual Download
@@ -123,10 +123,11 @@ Each release archive is self-contained:
 - `bin/acorn` — Standalone Acorn package manager & plugin host (`acorn <cmd>` dispatches to `acorn-<cmd>`)
 - `bin/bitmunk-core` — Standalone pure-Bitmunk proof certificate checker (`core/verifier/`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (when packaged)
-- `bin/bmdock` — Optional standalone `FROM scratch` OCI container builder
+- `bin/bmdock` — Standalone `FROM scratch` OCI container builder
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto runtime (ARC, collections, JSON, Decimal, Uuid, gzip, fs/env/proc, liveness, SHA-256/HMAC/Argon2 — zero tokio/reqwest/HTTP/AI)
 - `lib/libbitmunk_rt.a` — Full native runtime (adds M:N scheduler + HTTP client/server)
 - `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
+- `lib/musl/libbitmunk_*.a` — Static musl archives on Linux release tarballs (required for `--static`, `--docker`, and `bmdock build <dir>`)
 - `include/bitmunk_{core,os,crypto,net,ai}.h` — Modular C11 runtime ABI headers
 
 ---
@@ -136,16 +137,19 @@ Each release archive is self-contained:
 The offline Bitmunk compiler lives in [`core/compiler/`](core/compiler/) and the standalone Acorn package manager lives in [`core/acorn/`](core/acorn/) (modular `.bm` files, zero prose comments, every file `< 500` lines, every function `< 100` lines, `ai_profile: "none"` linking zero AI symbols).
 
 ```bash
-# Full bootstrap: builds core/runtime/ + minimal core/stage0/, proves Stage 0 -> 1 -> 2 == 3,
+# Full bootstrap (default target): builds core/runtime/ + minimal core/stage0/, proves Stage 0 -> 1 -> 2 == 3,
 # verifies zero AI/http/par/reqwest/tokio symbols in bin/bitmunk, bin/acorn, and bin/bitmunk-core,
 # runs Stage-2 inline tests, and builds standalone bin/acorn and bin/bitmunk-core
-make
+make bootstrap
+
+# Build bmdock and other standalone tools (plus musl static archives on Linux)
+make runtime-musl tools
 
 # After the initial bootstrap, rebuild bin/bitmunk, bin/acorn, and bin/bitmunk-core using Bitmunk itself (zero Rust/Cargo!)
 make selfhost
 ```
 
-`make` runs [`scripts/bootstrap.sh`](scripts/bootstrap.sh), which verifies:
+`make bootstrap` (alias: `make`) runs [`scripts/bootstrap.sh`](scripts/bootstrap.sh), which verifies:
 1. `stage2.c` and `stage3.c` are **byte-identical** (`diff -u` exits `0`).
 2. `bitmunk-stage2`, `bin/acorn`, and `bin/bitmunk-core` contain **zero** `bm_ai_`, `bm_http_`, `bm_par_run`, `bm_race_run`, `reqwest`, or `tokio` symbols (linked against slim `libbitmunk_core.a`).
 3. All inline self-hosted tests pass (`bin/bitmunk test core/compiler` and `bin/bitmunk test core/verifier`).
@@ -162,10 +166,11 @@ Once bootstrapped, artifacts live in `bin/` and `lib/`:
 - `bin/acorn` — **Standalone Acorn package manager & plugin host** (built from `core/acorn/` by `bin/bitmunk`)
 - `bin/bitmunk-core` — **Standalone pure-Bitmunk proof certificate checker** (built from `core/verifier/`, dual-built by `stage0` and `bin/bitmunk`)
 - `bin/bitmunk-stage0` — Frozen minimal Stage-0 bootstrap seed (from `core/stage0/`, used only to compile `core/compiler/` into Stage 1)
-- `bin/bmdock` — Standalone `FROM scratch` OCI container builder (built with `make tools`)
+- `bin/bmdock` — Standalone `FROM scratch` OCI container builder (built with `make tools`; validates static ELF linkage so dynamic glibc binaries are rejected)
 - `lib/libbitmunk_core.a` — Slim core + OS + crypto native runtime (zero tokio/reqwest/HTTP/AI)
 - `lib/libbitmunk_rt.a` — Full native runtime (adds `bm-net`: M:N scheduler + HTTP client/server)
 - `lib/libbitmunk_ai.a` — Optional AI operator runtime (linked only when `decide` or `answer` is used)
+- `lib/musl/libbitmunk_*.a` — Static musl runtime archives (built via `make runtime-musl` on Linux; bundled in Linux release tarballs)
 
 ### Cutting a New GitHub Release
 
@@ -223,6 +228,7 @@ BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 | [`examples/ai_triage_engine`](examples/ai_triage_engine) | Multi-module support triage using `Untrusted<Str>`, `where`-validated `Decimal`/`Uuid` structs, parallel `par` `decide<Queue>` + `decide<Score<1, 5>>` + `decide<Bool>`, `answer<DraftReply>`, mocked TDD, live AI test, and runtime dead-code demo. | `acorn test examples/ai_triage_engine --json`<br>`acorn test examples/ai_triage_engine --live-ai --json` *(requires `GEMINI_API_KEY`)* |
 | [`packages/bm_web_kit`](packages/bm_web_kit) | Reusable Acorn library (`allow_uses: ["crypto"]`) providing `sql"..."` parameterized queries, `html"..."` XSS escaping, `Secret<Str>` redaction, and SHA-256/HMAC helpers. | `acorn test packages/bm_web_kit --json` |
 | [`examples/web_primitives_poc`](examples/web_primitives_poc) | Multi-package Acorn app consuming `packages/bm_web_kit` via hash-locked `acorn.lock.json`, demonstrating all 8 generic Laravel-enabling primitives (`TypeInfo`, `sql"..."`, `html"..."`, `Secret<T>`, `uses` DI, `defer`, `Decimal`, `par_map`). | `acorn verify examples/web_primitives_poc --json`<br>`acorn run examples/web_primitives_poc` |
+| [`examples/verified_triage_core`](examples/verified_triage_core) | Formally `@verified` pure decision core with `@spec` helpers, `requires`/`ensures`, loop invariants, `.bmcert` v1 certificate generation, and `bitmunk-core` independent verification. | `bitmunk report examples/verified_triage_core --no-cache --json`<br>`bitmunk test examples/verified_triage_core --json` |
 
 ---
 
@@ -233,6 +239,7 @@ bitmunk/
 ├── core/                       # Language Core & Toolchain
 │   ├── compiler/               # Offline self-hosted Bitmunk compiler (acorn.bm + src/*.bm)
 │   ├── acorn/                  # Standalone Acorn package manager, store, templates & plugin host
+│   ├── verifier/               # Standalone pure-Bitmunk .bmcert v1 proof checker (bin/bitmunk-core)
 │   ├── include/                # Modular C11 ABI headers (bitmunk_{core,os,crypto,net,ai}.h)
 │   ├── runtime/                # Modular static runtime workspace
 │   │   ├── bm-core/            # ARC, strings, bytes, gzip, Decimal, Uuid, CoW collections, JSON
@@ -250,20 +257,22 @@ bitmunk/
 ├── apps/                       # First-party applications built with Bitmunk
 │   ├── website/                # Native Bitmunk HTTP server powering bitmunk.ai
 │   └── registry/               # Native Bitmunk Acorn package registry (Firestore + Firebase CDN)
-├── examples/                   # ai_triage_engine, web_primitives_poc
+├── examples/                   # ai_triage_engine, web_primitives_poc, verified_triage_core
 ├── scripts/                    # bootstrap.sh, package-release.sh, install.sh
-├── Makefile                    # Entrypoints: make, selfhost, runtime-musl, tools, test
+├── Makefile                    # Entrypoints: bootstrap (default), selfhost, runtime-musl, tools, test
 ├── skill/SKILL.md              # Agent skill for writing and maintaining Bitmunk code
-└── docs/                       # Full language, AI, Acorn, diagnostic, and compiler documentation
+└── docs/                       # Full language, stdlib, AI, Acorn, verification, and compiler documentation
 ```
 
 ---
 
 ## Documentation
 
-- [**Language Reference**](docs/language-reference.md) — Grammar, 7-pillar data types, `let`/`var`, `where` refinements, `defer`, generics, dot-syntax enums, M:N concurrency, and web primitives.
-- [**AI Operators (`decide` & `answer`)**](docs/ai-operators.md) — Laya, Gemini Decision 2, Cascade, Qwen, Gemini drivers, mocking, compile-time profiles, and runtime configuration.
-- [**Anti-Pitfall Gates, TDD & Dead-Code Telemetry**](docs/anti-pitfall-gates.md) — All compiler diagnostic codes, JSON diagnostics, `.bitmunk/liveness.json`, and `acorn map`.
+- [**Standard Library Reference**](docs/stdlib-reference.md) — Complete callable signatures, return/error types, `http.serve`/`http.request` contracts, `Interp` auto-escaping, and unexposed API table.
+- [**Language Reference**](docs/language-reference.md) — Grammar, escapes, keywords, 7-pillar data types, `let`/`var`, `where` refinements, `defer`, generics, dot-syntax enums, `@verified`/`@spec`, M:N concurrency, and web primitives.
+- [**AI Operators (`decide` & `answer`)**](docs/ai-operators.md) — Laya, Gemini Decision 2, Cascade, Qwen, Gemini drivers, mocking, profile precedence, and runtime configuration.
+- [**Anti-Pitfall Gates, TDD & Dead-Code Telemetry**](docs/anti-pitfall-gates.md) — Complete compiler diagnostic catalog, exact JSON schemas, `.bitmunk/liveness.json`, and `bitmunk map`.
 - [**Acorn Package Manager**](docs/acorn-package-manager.md) — `acorn.bm` manifest specification, `acorn.lock.json` Merkle verification, capability sandboxing, and CLI reference.
-- [**Compiler Architecture & Self-Hosting**](docs/architecture-and-selfhosting.md) — Self-hosted `core/compiler/` compiler, standalone `core/acorn/`, modular C11 ABI (`core/include/`) & `core/runtime/`, frozen `core/stage0/` seed, and the Stage 0 → 1 → 2 == 3 bootstrap.
+- [**Verification Threat Model & TCB**](docs/THREAT_MODEL.md) — What `@verified` and `bitmunk-core` guarantee, LIA solver limits, `--emit-cert` audit workflow, and mutation testing.
+- [**Compiler Architecture & Self-Hosting**](docs/architecture-and-selfhosting.md) — Self-hosted `core/compiler/` (incl. MIR/VC modules), standalone `core/acorn/`, `core/verifier/`, modular C11 ABI & `core/runtime/`, frozen `core/stage0/` seed, and the Stage 0 → 1 → 2 == 3 bootstrap.
 - [**LLM Agent Skill (`skill/SKILL.md`)**](skill/SKILL.md) — Compact prompt/skill reference designed for coding agents.

@@ -67,6 +67,7 @@ To trust a clean verification result, you must trust these components:
    - Non-linear multiplication (`x * y` with two non-constant variables), general bitwise arithmetic, and non-linear `Decimal`/`Float` reasoning are not discharged by Farkas certificates; they stay runtime-checked or return unknown/budget exceeded.
 2. **Bounded solver limits (exit code `3`)**:
    - `vc_solve_lia.bm` enforces hard resource bounds (max 64 atoms, 128 constraints, 96 active rows, plus `--step-limit <N>`).
+   - Default `--step-limit` is **`1000`** for `@verified` functions and **`250`** for non-`@verified` functions (`report.bm`).
    - `core/verifier/src/check.bm` caps `CASE_SPLIT` / `SPEC_UNFOLD` nesting depth at `64` (solver caps `CASE_SPLIT` at `16`).
    - Exceeding a budget fails closed with exit code `3` (`E_VERIFICATION_BUDGET`) rather than claiming success or fabricating a counterexample (e.g., integer-gap cases like `2*x == 1` return `VsBudgetExceeded`/`VsRefuted` soundly).
 3. **Explicit `AND` / `OR` / equality splitting**:
@@ -79,9 +80,9 @@ To trust a clean verification result, you must trust these components:
 
 For high-assurance changes, CI gates, or release reviews, do not rely on a cached `bitmunk check`:
 
-1. **Clean uncached Trust Report**:
+1. **Clean uncached Trust Report (optionally emitting a `.bmcert` bundle)**:
    ```bash
-   bitmunk report <path> --no-cache --json
+   bitmunk report <path> --no-cache --emit-cert audit.bmcert --json
    ```
    Confirm:
    - exit code `0`
@@ -90,10 +91,12 @@ For high-assurance changes, CI gates, or release reviews, do not rely on a cache
    - review `"world_boundaries"` and `"ffi_axioms"` to ensure no unexpected capabilities or runtimes were linked
    - verify `"core_kernel_sha256"` matches the independently built `bin/bitmunk-core`.
 
+   > Note: Cache entries under `.bitmunk/cache/<sha256>.bmcache` are **not** `.bmcert` files. Always pass `--emit-cert <file.bmcert>` when you want to retain the proof bundle for standalone inspection.
+
 2. **Inspect certificate dependencies and unfolded axioms**:
    ```bash
-   bitmunk-core check <cert-file> --json
-   bitmunk-core show <cert-file> --symbol <mod::fn> --json
+   bitmunk-core check audit.bmcert --json
+   bitmunk-core show audit.bmcert --symbol <mod::fn> --json
    ```
    Verify that every `dep` uses `interface` (not unexpected `body` unfolds) and that the `axioms` list contains only intended `@spec` unfolds and runtime axioms.
 

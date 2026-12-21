@@ -50,7 +50,7 @@ When `T` is a Bitmunk `struct` or `enum`:
 |---|---|---|
 | **Laya** (`local`, `laya`, `cascade`) | `decide<T>` | `POST ${BITMUNK_LAYA_URL}/v1/systemone` (`state`, `questions.<id>.{type, instructions, criteria}`). Supports single-pass batching via `bm_ai_decide_batch`. |
 | **Gemini Decision 2** (`cloud`, `gemini-decision-2`, `cascade`) | `decide<T>` | `POST ${BITMUNK_GEMINI_BASE_URL}/v1beta/decisions` (`x-goog-api-key`, `model: "gemini-decision-2"`, `input`, `questions`). Automatically falls back to calibrated JSON Schema on `:generateContent` (`gemini-decision-fallback:<model>`) if `/v1beta/decisions` returns 404/403, unless `BITMUNK_STRICT_DECISIONS_ENDPOINT=1`. |
-| **Cascade** (`cascade`) | `decide<T>` | Queries local **Laya** first; if Laya is unreachable, returns `route_review == true`, or has `confidence < BITMUNK_CASCADE_MIN_CONFIDENCE` (default `0.80`), automatically escalates to **Gemini Decision 2**. |
+| **Cascade** (`cascade`) | `decide<T>` / `answer<T>` | For `decide<T>`, queries local **Laya** first; if unreachable, returns `route_review == true`, or `confidence < BITMUNK_CASCADE_MIN_CONFIDENCE` (default `0.80`), escalates to **Gemini Decision 2**. For `answer<T>`, routes directly to **Gemini** cloud (not local Qwen). |
 | **Qwen** (`local`, `qwen`) | `answer<T>` | OpenAI-compatible `POST ${BITMUNK_QWEN_URL}/v1/chat/completions` (`response_format: json_schema`) and Ollama `POST ${BITMUNK_QWEN_URL}/api/chat` (`format`). |
 | **Gemini** (`cloud`, `gemini`, `cascade`) | `answer<T>` | `POST ${BITMUNK_GEMINI_BASE_URL}/v1beta/models/${MODEL}:generateContent` with `generationConfig.responseMimeType = "application/json"` and `responseJsonSchema`. |
 
@@ -58,19 +58,21 @@ When `T` is a Bitmunk `struct` or `enum`:
 
 ## 4. Compile-Time Profile vs. Runtime Configuration
 
-Bitmunk separates **which drivers are compiled/selected** from **runtime credentials and URLs**:
+Bitmunk separates **which drivers are selected** from **runtime credentials and URLs**:
 
-- **Compile-time flag / manifest**: Set `ai_profile` in `acorn.bm` or pass `--ai-profile <local|cloud|cascade|laya|gemini-decision-2|qwen|gemini>` to `bitmunk build` / `acorn build`.
+- **Profile precedence**:
+  `--ai-profile` (CLI flag) → `BITMUNK_AI_PROFILE` (env var) → `BITMUNK_AI_CONFIG` (JSON config file) → `acorn.bm` `ai_profile` → `cascade` (default).
+- **Conflict guard (`E_AI_PROFILE_CONFLICT`)**: Setting `ai_profile: "none"` (in `acorn.bm` or via `--ai-profile none`) in a package that calls `decide<T>` or `answer<T>` (`uses_ai == true`) is a hard compile-time error.
 - **Runtime startup validation**: At startup, AI-enabled binaries execute `bm_ai_startup_check` to fail fast if required keys/endpoints for the active profile are missing (never logging secret values).
 
 | Environment Variable | Default | Purpose |
 |---|---|---|
-| `BITMUNK_AI_PROFILE` | `cascade` | Runtime override when no `--ai-profile` was compiled in |
+| `BITMUNK_AI_PROFILE` | `cascade` | Runtime AI profile override (takes precedence over `acorn.bm` `ai_profile` and `BITMUNK_AI_CONFIG`, overridden by `--ai-profile`) |
 | `BITMUNK_AI_CONFIG` | *(unset)* | Optional JSON config file path (lower precedence than env vars) |
 | `BITMUNK_LAYA_URL` | `http://127.0.0.1:8000` | Local Laya `/v1/systemone` base URL |
 | `BITMUNK_LAYA_MODEL` | *(auto-route)* | Optional Laya checkpoint (`english`, `multilingual`, `typed-decisions`) |
 | `BITMUNK_QWEN_URL` | `http://127.0.0.1:11434` | Local Qwen OpenAI-compatible or Ollama server URL |
-| `BITMUNK_QWEN_MODEL` | `qwen2.5:7b` | Local Qwen model identifier |
+| `BITMUNK_QWEN_MODEL` | `qwen2.5` | Local Qwen model identifier |
 | `BITMUNK_QWEN_MODE` | `openai` | `openai` (`/v1/chat/completions`) or `ollama` (`/api/chat`) |
 | `GEMINI_API_KEY` / `BITMUNK_GEMINI_API_KEY` | *(required for cloud/cascade)* | Google AI Studio / Gemini API key |
 | `BITMUNK_GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | Override Gemini API base URL |
