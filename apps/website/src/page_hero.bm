@@ -79,7 +79,7 @@ pub fn comparison_section_html() -> Str {
         "<tr><td><strong>Knowing the code does what it&rsquo;s supposed to</strong></td>",
         "<td>Relies on manual spot-checks and whatever tests you remember to ask for.</td>",
         "<td>Types help, while error shortcuts, stale comments, and weak tests still slip through.</td>",
-        "<td>Three interlocking layers &mdash; <code>@intent</code> + gates, mandatory inline TDD, and <code>@verified</code> + <code>bitmunk-core</code> proofs &mdash; so you audit small specs instead of every generated line.</td></tr>",
+        "<td>Three interlocking layers &mdash; <code>@intent</code> + gates, mandatory inline TDD, and <code>@verified</code> + <code>bitmunk-core</code> proofs &mdash; enforce safety, behavior, and math automatically so you never have to review generated code.</td></tr>",
         "<tr><td><strong>Your project grows past a few files</strong></td>",
         "<td>Your AI copies helpers across sprawling files until fixing one screen breaks two others.</td>",
         "<td>Files grow large, boilerplate piles up, and complex rules stall beginners.</td>",
