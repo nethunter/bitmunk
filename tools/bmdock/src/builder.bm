@@ -195,6 +195,75 @@ fn resolve_provenance(cfg: DockConfig, bm_bin: Str) -> Result<Provenance, Str> {
     return .Ok(parse_provenance_json(map_out));
 }
 
+@intent("Read an unsigned 16-bit integer from ELF bytes with specified endianness")
+fn elf_read_u16(b: Bytes, off: Int, le: Bool) -> Int {
+    let b0 = b.byte_at(off);
+    let b1 = b.byte_at(off + 1);
+    if le { return b0 + b1 * 256; }
+    return b0 * 256 + b1;
+}
+
+@intent("Read an unsigned 32-bit integer from ELF bytes with specified endianness")
+fn elf_read_u32(b: Bytes, off: Int, le: Bool) -> Int {
+    let lo = elf_read_u16(b, off, le);
+    let hi = elf_read_u16(b, off + 2, le);
+    if le { return lo + hi * 65536; }
+    return lo * 65536 + hi;
+}
+
+@intent("Read an unsigned 64-bit integer from ELF bytes assuming non-negative file offset")
+fn elf_read_u64_off(b: Bytes, off: Int, le: Bool) -> Result<Int, Str> {
+    let w0 = elf_read_u32(b, off, le);
+    let w1 = elf_read_u32(b, off + 4, le);
+    if le {
+        if w1 != 0 { return .Err("ELF program header offset exceeds supported range"); }
+        return .Ok(w0);
+    }
+    if w0 != 0 { return .Err("ELF program header offset exceeds supported range"); }
+    return .Ok(w1);
+}
+
+@intent("Reject non-ELF inputs, truncated headers, and dynamically linked ELFs containing PT_INTERP")
+pub fn validate_static_elf(elf: Bytes, path: Str) -> Result<Unit, Str> {
+    let n = elf.len();
+    if n < 52 || elf.byte_at(0) != 127 || elf.byte_at(1) != 69 || elf.byte_at(2) != 76 || elf.byte_at(3) != 70 {
+        return .Err("compiled output is not a valid Linux ELF binary: " + path);
+    }
+    let ei_class = elf.byte_at(4);
+    let ei_data = elf.byte_at(5);
+    if (ei_class != 1 && ei_class != 2) || (ei_data != 1 && ei_data != 2) {
+        return .Err("unsupported ELF class or endianness: " + path);
+    }
+    let le = ei_data == 1;
+    var phoff = 0;
+    var phentsize = 0;
+    var phnum = 0;
+    if ei_class == 2 {
+        if n < 64 { return .Err("truncated ELF64 header: " + path); }
+        phoff = elf_read_u64_off(elf, 32, le)?;
+        phentsize = elf_read_u16(elf, 54, le);
+        phnum = elf_read_u16(elf, 56, le);
+    } else {
+        phoff = elf_read_u32(elf, 28, le);
+        phentsize = elf_read_u16(elf, 42, le);
+        phnum = elf_read_u16(elf, 44, le);
+    }
+    if phnum > 0 {
+        if phentsize < 4 || phoff < 0 || phoff + phnum * phentsize > n {
+            return .Err("truncated ELF program header table: " + path);
+        }
+        var i = 0;
+        while i < phnum {
+            let p_type = elf_read_u32(elf, phoff + i * phentsize, le);
+            if p_type == 3 {
+                return .Err("dynamically linked ELF (contains PT_INTERP) cannot run in FROM scratch: " + path + "; rebuild with --static (musl)");
+            }
+            i = i + 1;
+        }
+    }
+    return .Ok(Unit);
+}
+
 @intent("Compile a Bitmunk project statically and package it as a scratch OCI container")
 pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
     let bm_bin = resolve_bitmunk_bin(cfg.bitmunk_bin);
@@ -223,9 +292,7 @@ pub fn run_bmdock_build(cfg: DockConfig) -> Result<Str, Str> {
     }
 
     let elf_bytes = fs.read_bytes(bin_path)?;
-    if elf_bytes.len() < 4 || elf_bytes.byte_at(0) != 127 || elf_bytes.slice(1, 4).to_str() != "ELF" {
-        return .Err("compiled output is not a valid Linux ELF binary: " + bin_path);
-    }
+    validate_static_elf(elf_bytes, bin_path)?;
 
     let bundle = build_oci_bundle(app_name, elf_bytes, img_ref, cfg.user, cfg.exposed_port, prov);
     let out_tar = if cfg.out_tar != "" {
@@ -337,5 +404,56 @@ test "resolve_bitmunk_bin, infer_app_name, format_build_summary, and error paths
     match err_res {
         .Ok(_) => assert(false),
         .Err(msg) => assert(msg.len() > 0),
+    }
+}
+
+test "validate_static_elf accepts static ELF64 and rejects non-ELF and PT_INTERP ELF64/ELF32" {
+    match validate_static_elf(Bytes.from_str("NOT_ELF"), "bad") {
+        .Ok(_) => assert(false),
+        .Err(msg) => assert(msg.contains("not a valid Linux ELF")),
+    }
+    let bb64 = ByteBuf.new();
+    bb64.push_byte(127); bb64.push_str("ELF");
+    bb64.push_byte(2); bb64.push_byte(1); bb64.push_byte(1); bb64.push_zeros(9);
+    bb64.push_zeros(16);
+    bb64.push_byte(64); bb64.push_zeros(7);
+    bb64.push_zeros(14);
+    bb64.push_byte(56); bb64.push_byte(0);
+    bb64.push_byte(1); bb64.push_byte(0);
+    bb64.push_zeros(6);
+    bb64.push_byte(1); bb64.push_zeros(55);
+    var ok_static = false;
+    match validate_static_elf(bb64.finish(), "static64") {
+        .Ok(_) => { ok_static = true; },
+        .Err(e) => assert_eq(e, ""),
+    }
+    assert(ok_static);
+    let bd64 = ByteBuf.new();
+    bd64.push_byte(127); bd64.push_str("ELF");
+    bd64.push_byte(2); bd64.push_byte(1); bd64.push_byte(1); bd64.push_zeros(9);
+    bd64.push_zeros(16);
+    bd64.push_byte(64); bd64.push_zeros(7);
+    bd64.push_zeros(14);
+    bd64.push_byte(56); bd64.push_byte(0);
+    bd64.push_byte(1); bd64.push_byte(0);
+    bd64.push_zeros(6);
+    bd64.push_byte(3); bd64.push_zeros(55);
+    match validate_static_elf(bd64.finish(), "dyn64") {
+        .Ok(_) => assert(false),
+        .Err(msg) => assert(msg.contains("PT_INTERP")),
+    }
+    let bd32 = ByteBuf.new();
+    bd32.push_byte(127); bd32.push_str("ELF");
+    bd32.push_byte(1); bd32.push_byte(1); bd32.push_byte(1); bd32.push_zeros(9);
+    bd32.push_zeros(12);
+    bd32.push_byte(52); bd32.push_zeros(3);
+    bd32.push_zeros(10);
+    bd32.push_byte(32); bd32.push_byte(0);
+    bd32.push_byte(1); bd32.push_byte(0);
+    bd32.push_zeros(6);
+    bd32.push_byte(3); bd32.push_zeros(31);
+    match validate_static_elf(bd32.finish(), "dyn32") {
+        .Ok(_) => assert(false),
+        .Err(msg) => assert(msg.contains("PT_INTERP")),
     }
 }

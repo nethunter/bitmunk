@@ -15,6 +15,7 @@ pub struct BuildOpts {
     pub emit_c_path: Str,
     pub emit_llvm_path: Str,
     pub emit_asm_path: Str,
+    pub emit_cert_path: Str,
     pub is_test: Bool,
     pub json: Bool,
     pub release: Bool,
@@ -81,7 +82,7 @@ fn drv_parse_pos_int(s: Str) -> Int {
 fn drv_default_opts(exe_path: Str) -> BuildOpts {
     return BuildOpts {
         cmd: "build", exe_path: exe_path,
-        input_path: ".", out_path: "", emit_c_path: "", emit_llvm_path: "", emit_asm_path: "",
+        input_path: ".", out_path: "", emit_c_path: "", emit_llvm_path: "", emit_asm_path: "", emit_cert_path: "",
         is_test: false, json: false, release: false, static_musl: false,
         docker: false, tag: "", oci_layout: "", load: false, push: false, insecure: false,
         port: "", user: "", allow_proc: false, ai_profile: "", no_liveness: false,
@@ -97,6 +98,9 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
     var o = drv_default_opts(exe_path);
     var i = 1; let n = args.len();
     if n > 1 && drv_is_cmd(args[1]) { o.cmd = args[1]; i = 2; }
+    else if n > 1 && !args[1].starts_with("-") && !args[1].contains("/") && !args[1].ends_with(".bm") && args[1] != "." && args[1] != ".." && !fs.exists(args[1]) {
+        o.cli_err = "unknown command: " + args[1]; return o;
+    }
     var saw_pos = false;
     while i < n {
         let a = args[i];
@@ -104,35 +108,26 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
             var k = i + 1; while k < n { o.run_args.push(args[k]); k = k + 1; }
             break;
         }
+        if a == "--help" || a == "-h" { o.cmd = "help"; return o; }
         if (a == "-o" || a == "--output") && i + 1 < n { o.out_path = args[i + 1]; i = i + 2; }
         else if a == "--emit-c" && i + 1 < n { o.emit_c_path = args[i + 1]; i = i + 2; }
         else if a == "--emit-llvm" && i + 1 < n { o.emit_llvm_path = args[i + 1]; i = i + 2; }
         else if a == "--emit-asm" && i + 1 < n { o.emit_asm_path = args[i + 1]; i = i + 2; }
+        else if a == "--emit-cert" && i + 1 < n { o.emit_cert_path = args[i + 1]; i = i + 2; }
+        else if a.starts_with("--emit-cert=") { o.emit_cert_path = a.slice(12, a.len()); i = i + 1; }
         else if (a == "-t" || a == "--tag") && i + 1 < n { o.tag = args[i + 1]; i = i + 2; }
         else if a == "--oci-layout" && i + 1 < n { o.oci_layout = args[i + 1]; i = i + 2; }
         else if a == "--port" && i + 1 < n { o.port = args[i + 1]; i = i + 2; }
         else if a == "--user" && i + 1 < n { o.user = args[i + 1]; i = i + 2; }
         else if a == "--ai-profile" && i + 1 < n { o.ai_profile = args[i + 1]; i = i + 2; }
         else if a.starts_with("--ai-profile=") { o.ai_profile = a.slice(13, a.len()); i = i + 1; }
-        else if a == "--only" {
-            if i + 1 >= n || args[i + 1] == "" { o.cli_err = "missing value for --only"; i = n; }
-            else { o.only_prefix = args[i + 1]; i = i + 2; }
-        } else if a.starts_with("--only=") {
-            let v = a.slice(7, a.len());
-            if v == "" { o.cli_err = "empty value for --only"; } else { o.only_prefix = v; }
-            i = i + 1;
-        } else if a == "--step-limit" {
+        else if a == "--only" { if i + 1 >= n || args[i + 1] == "" { o.cli_err = "missing value for --only"; i = n; } else { o.only_prefix = args[i + 1]; i = i + 2; } }
+        else if a.starts_with("--only=") { let v = a.slice(7, a.len()); if v == "" { o.cli_err = "empty value for --only"; } else { o.only_prefix = v; } i = i + 1; }
+        else if a == "--step-limit" {
             if i + 1 >= n { o.cli_err = "missing value for --step-limit"; i = n; }
-            else {
-                let sv = drv_parse_pos_int(args[i + 1]);
-                if sv <= 0 { o.cli_err = "invalid --step-limit value: " + args[i + 1]; i = n; }
-                else { o.step_limit = sv; i = i + 2; }
-            }
-        } else if a.starts_with("--step-limit=") {
-            let vs = a.slice(13, a.len()); let sv = drv_parse_pos_int(vs);
-            if sv <= 0 { o.cli_err = "invalid --step-limit value: " + vs; } else { o.step_limit = sv; }
-            i = i + 1;
-        } else if a == "--release" { o.release = true; i = i + 1; }
+            else { let sv = drv_parse_pos_int(args[i + 1]); if sv <= 0 { o.cli_err = "invalid --step-limit value: " + args[i + 1]; i = n; } else { o.step_limit = sv; i = i + 2; } }
+        } else if a.starts_with("--step-limit=") { let vs = a.slice(13, a.len()); let sv = drv_parse_pos_int(vs); if sv <= 0 { o.cli_err = "invalid --step-limit value: " + vs; } else { o.step_limit = sv; } i = i + 1; }
+        else if a == "--release" { o.release = true; i = i + 1; }
         else if a == "--static" { o.static_musl = true; i = i + 1; }
         else if a == "--docker" { o.docker = true; i = i + 1; }
         else if a == "--load" { o.load = true; i = i + 1; }
@@ -149,6 +144,7 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
         else if a == "--test" { o.is_test = true; i = i + 1; }
         else if a == "--json" { o.json = true; i = i + 1; }
         else if a == "--reset" { o.reset = true; i = i + 1; }
+        else if a.starts_with("-") && (o.cmd != "run" || !saw_pos) { o.cli_err = "unknown option: " + a; return o; }
         else if !saw_pos { o.input_path = a; saw_pos = true; i = i + 1; }
         else { o.run_args.push(a); i = i + 1; }
     }
@@ -478,4 +474,8 @@ test "driver_opts parses bitmunk flags resolves toolchain paths and store deps" 
     assert(drv_find_include_dir(home).contains("include"), "include dir resolved");
     assert(drv_find_lib(home, "libbitmunk_rt.a", false).contains("libbitmunk_rt.a"), "rt lib resolved");
     assert(drv_find_lib(home, "libbitmunk_rt.a", true).contains("musl"), "musl lib resolved");
+    assert_eq(drv_parse_args(["bin/bitmunk", "report", ".", "--emit-cert=/tmp/a.bmcert"]).emit_cert_path, "/tmp/a.bmcert");
+    assert_eq(drv_parse_args(["bin/bitmunk", "build", "--help"]).cmd, "help");
+    assert(drv_parse_args(["bin/bitmunk", "build", "--bogus"]).cli_err.contains("unknown option"), "unknown flag rejected");
+    assert(drv_parse_args(["bin/bitmunk", "nosuchcmd"]).cli_err.contains("unknown command"), "unknown cmd rejected");
 }

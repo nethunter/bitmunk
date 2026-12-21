@@ -211,11 +211,18 @@ impl AiConfig {
             }
         }
 
-        // Profile precedence: compiled profile -> BITMUNK_AI_PROFILE -> config file -> default ("cascade")
-        let chosen_profile = compiled_profile
-            .and_then(non_empty)
+        // Profile precedence: explicit compiled profile (--ai-profile) -> BITMUNK_AI_PROFILE -> config file -> manifest default ("default:<p>") -> "cascade"
+        let (explicit_compiled, default_compiled) = match compiled_profile.and_then(non_empty) {
+            Some(cp) => match cp.strip_prefix("default:") {
+                Some(rest) => (None, non_empty(rest)),
+                None => (Some(cp), None),
+            },
+            None => (None, None),
+        };
+        let chosen_profile = explicit_compiled
             .or_else(|| env.get("BITMUNK_AI_PROFILE").and_then(|s| non_empty(s)))
             .or_else(|| file_cfg.as_ref().and_then(|f| f.profile.as_deref()).and_then(non_empty))
+            .or(default_compiled)
             .unwrap_or_else(|| "cascade".to_string());
 
         let (pname, decide_driver, answer_driver) = parse_profile(&chosen_profile)?;
@@ -374,4 +381,26 @@ fn parse_qwen_mode(raw: &str) -> Result<QwenMode, String> {
 fn looks_like_http_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_prefix_yields_to_env_and_explicit_overrides_env() {
+        let mut env = HashMap::new();
+        let cfg_def = AiConfig::from_env_map(&env, Some("default:local")).unwrap();
+        assert_eq!(cfg_def.profile_name, "local");
+
+        env.insert("BITMUNK_AI_PROFILE".to_string(), "cloud".to_string());
+        let cfg_env = AiConfig::from_env_map(&env, Some("default:local")).unwrap();
+        assert_eq!(cfg_env.profile_name, "cloud");
+
+        let cfg_exp = AiConfig::from_env_map(&env, Some("laya")).unwrap();
+        assert_eq!(cfg_exp.profile_name, "laya");
+
+        let cfg_none = AiConfig::from_env_map(&HashMap::new(), None).unwrap();
+        assert_eq!(cfg_none.profile_name, "cascade");
+    }
 }

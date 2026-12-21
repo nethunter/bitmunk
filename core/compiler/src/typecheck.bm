@@ -4,6 +4,7 @@ import ast
 import manifest_scan
 import sema_types
 import typecheck_expr
+import typecheck_calls
 
 @intent("Check match exhaustiveness on Bool, Option, Result, and user enum scrutinees")
 fn tc_check_match(ctx_in: TcCtx, sc: BmExpr, arms: List<BmMatchArm>) -> TcCtx {
@@ -69,12 +70,21 @@ fn tc_check_match(ctx_in: TcCtx, sc: BmExpr, arms: List<BmMatchArm>) -> TcCtx {
     return ctx;
 }
 
+@intent("Return true if ty is an Option or Result wrapper")
+fn tc_is_opt_or_res(ty: BmType) -> Bool {
+    return match ty { .TyOption(_) => true, .TyResult(_, _) => true, _ => false };
+}
+
 @intent("Check binary operand compatibility when both sides have known concrete types")
 fn tc_check_binop(ctx_in: TcCtx, op: BmBinOp, l: BmExpr, r: BmExpr) -> TcCtx {
     var ctx = tc_check_expr(tc_check_expr(ctx_in, l), r);
     let lt = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, l));
     let rt = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, r));
     if tc_is_unknown(ctx.idx, lt) || tc_is_unknown(ctx.idx, rt) { return ctx; }
+    let eq_bad = match op { .Eq => tc_is_opt_or_res(lt) || tc_is_opt_or_res(rt), .Neq => tc_is_opt_or_res(lt) || tc_is_opt_or_res(rt), _ => false };
+    if eq_bad {
+        return tc_err(ctx, "E_TYPE_MISMATCH", "cannot compare `Option`/`Result` with `" + ast_binop_sym(op) + "`; use `match` or `.is_some()`/`.is_none()`/`.is_ok()`/`.is_err()`");
+    }
     let bad = match op {
         .Add => !((tc_is_str(ctx.idx, lt) && tc_is_str(ctx.idx, rt)) || (tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt))),
         .Sub => !(tc_is_num(ctx.idx, lt) && tc_is_num(ctx.idx, rt)),
@@ -109,12 +119,12 @@ fn tc_check_field_sink(ctx_in: TcCtx, e: BmExpr, kind: Str, sink: Str) -> TcCtx 
     return ctx_in;
 }
 
-@intent("Check direct call arity, sink taint/secret fields, and argument wrapper mismatches")
+@intent("Check direct call validity, arity, sink taint/secret fields, and argument wrapper mismatches")
 fn tc_check_call(ctx_in: TcCtx, nm: Str, args: List<BmExpr>) -> TcCtx {
-    var ctx = ctx_in; var i = 1;
-    if nm == "println" || nm == "eprintln" || nm == "print" {
+    var ctx = tcc_check_direct_call(ctx_in, nm, args); var i = 1;
+    if nm == "println" || nm == "eprintln" {
         while i < args.len() { ctx = tc_check_field_sink(ctx, args[i], "secret", nm); i = i + 1; }
-    } else if nm != "Ok" && nm != "Err" && nm != "Some" && nm != "None" && nm != "assert" && nm != "assert_eq" && nm != "todo" && nm != "unimplemented" && !nm.starts_with(".") {
+    } else if nm != "print" && nm != "Ok" && nm != "Err" && nm != "Some" && nm != "None" && nm != "assert" && nm != "assert_eq" && nm != "todo" && nm != "unimplemented" && !nm.starts_with(".") {
         let lk = tc_lookup_fn(ctx.idx, ctx.mod_name, nm);
         if lk.found {
             let exp_n = lk.decl.params.len() - 1; let act_n = args.len() - 1;
@@ -137,7 +147,7 @@ fn tc_check_call(ctx_in: TcCtx, nm: Str, args: List<BmExpr>) -> TcCtx {
     return ctx;
 }
 
-@intent("Check expression tree for exhaustiveness, type mismatches, and wrapped-field leaks")
+@intent("Check expression tree for exhaustiveness, call validity, type mismatches, and wrapped-field leaks")
 fn tc_check_expr(ctx_in: TcCtx, e: BmExpr) -> TcCtx {
     var ctx = ctx_in;
     return match e {
@@ -162,11 +172,17 @@ fn tc_check_expr(ctx_in: TcCtx, e: BmExpr) -> TcCtx {
                 var k = 1; while k < args.len() { ctx = tc_check_field_sink(ctx, args[k], "secret", ns + "." + meth); k = k + 1; }
             }
             if meth == "to_str" || meth == "to_json" { ctx = tc_check_field_sink(ctx, recv, "secret", "." + meth + "()"); }
+            ctx = tcc_check_method_call(ctx, recv, meth, args);
             ctx = tc_check_expr(ctx, recv);
             var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; }
             yield ctx;
         },
-        .EMethodGen(recv, _, _, args) => { ctx = tc_check_expr(ctx, recv); var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; } yield ctx; },
+        .EMethodGen(recv, meth, _, args) => {
+            ctx = tcc_check_method_call(ctx, recv, meth, args);
+            ctx = tc_check_expr(ctx, recv);
+            var i = 1; while i < args.len() { ctx = tc_check_expr(ctx, args[i]); i = i + 1; }
+            yield ctx;
+        },
         .EDecide(_, c, q) => tc_check_expr(tc_check_expr(tc_check_field_sink(tc_check_field_sink(ctx, c, "untrusted", "decide<T>"), q, "untrusted", "decide<T>"), c), q),
         .EAnswer(_, c, p) => tc_check_expr(tc_check_expr(tc_check_field_sink(tc_check_field_sink(ctx, c, "untrusted", "answer<T>"), p, "untrusted", "answer<T>"), c), p),
         .ETaggedStr(tag, ps) => {
@@ -185,13 +201,20 @@ fn tc_check_expr(ctx_in: TcCtx, e: BmExpr) -> TcCtx {
             ctx = tc_check_expr(ctx, c);
             let ct = st_peel_alias(ctx.idx.aliases, tc_infer_expr(ctx, c));
             if !tc_is_unknown(ctx.idx, ct) && !tc_is_bool(ctx.idx, ct) { ctx = tc_err(ctx, "E_TYPE_MISMATCH", "`if` condition expects `Bool`, got `" + ast_type_key(ct) + "`"); }
-            let sv = ctx.binds.len(); ctx = tc_pop_binds(tc_check_stmts(ctx, th), sv);
-            if he { let sv2 = ctx.binds.len(); ctx = tc_pop_binds(tc_check_stmts(ctx, el), sv2); }
+            let sv = ctx.binds.len(); let c1 = tc_check_stmts(ctx, th);
+            let tt = tc_infer_tail_stmts(c1, th, 0); ctx = tc_pop_binds(c1, sv);
+            if he {
+                let sv2 = ctx.binds.len(); let c2 = tc_check_stmts(ctx, el);
+                let et = tc_infer_tail_stmts(c2, el, 0); ctx = tc_pop_binds(c2, sv2);
+                if !tc_is_unknown(ctx.idx, tt) && !tc_is_unknown(ctx.idx, et) && !tc_types_compat(ctx.idx, tt, et) {
+                    ctx = tc_err(ctx, "E_TYPE_MISMATCH", "`if`/`else` branch type mismatch: `" + ast_type_key(tt) + "` vs `" + ast_type_key(et) + "`");
+                }
+            }
             yield ctx;
         },
         .EMatch(sc, arms) => tc_check_match(ctx, sc, arms),
         .EBlock(ss) => { let sv = ctx.binds.len(); yield tc_pop_binds(tc_check_stmts(ctx, ss), sv); },
-        .EField(o, _) => tc_check_expr(ctx, o), .ETry(x) => tc_check_expr(ctx, x), .EProbe(x) => tc_check_expr(ctx, x),
+        .EField(o, fnm) => tc_check_expr(tcc_check_field(ctx, o, fnm), o), .ETry(x) => tc_check_expr(ctx, x), .EProbe(x) => tc_check_expr(ctx, x),
         .EIndex(o, ix) => tc_check_expr(tc_check_expr(ctx, o), ix),
         .EList(es) => { var i = 1; while i < es.len() { ctx = tc_check_expr(ctx, es[i]); i = i + 1; } yield ctx; },
         .EStructLit(_, fs) => { var i = 1; while i < fs.len() { ctx = tc_check_expr(ctx, fs[i].value); i = i + 1; } yield ctx; },
@@ -337,6 +360,8 @@ test "typecheck detects arity, op, condition, return, and wrapped-field mismatch
     f.body.push(.SWhile(.ELitStr("yes"), [.ENone], [.SBreak]));
     f.body.push(.SExpr(.EMethod(.EIdent("fs"), "read_to_str", [.ENone, .EField(.EIdent("req"), "raw")]), true));
     f.body.push(.SExpr(.ECall("println", [.ENone, .EField(.EIdent("req"), "tok")]), true));
+    f.body.push(.SExpr(.EBinary(.Eq, .ECall("Some", [.ENone, .ELitInt(1)]), .EIdent("None")), true));
+    f.body.push(.SExpr(.EIf(.ELitBool(true), [.SBreak, .SExpr(.ELitInt(1), false)], true, [.SBreak, .SExpr(.ELitStr("x"), false)]), true));
     f.body.push(.SReturn(true, .EField(.EIdent("req"), "raw")));
     f.body.push(.SReturn(true, .ELitInt(42)));
     m.fns.push(cal); m.fns.push(f);
@@ -345,6 +370,7 @@ test "typecheck detects arity, op, condition, return, and wrapped-field mismatch
     assert(sig.contains("incompatible operands for `+`") && sig.contains("incompatible operands for `&&`"), "binop mismatches caught");
     assert(sig.contains("operator `!` expects `Bool`") && sig.contains("unary `-` expects numeric type"), "unary mismatches caught");
     assert(sig.contains("`if` condition expects `Bool`") && sig.contains("`while` condition expects `Bool`"), "cond mismatches caught");
+    assert(sig.contains("cannot compare `Option`/`Result`") && sig.contains("branch type mismatch"), "opt eq and if/else mismatch caught");
     assert(sig.contains("E_TAINT_VIOLATION") && sig.contains("E_SECRET_LEAK"), "wrapped field sinks caught");
     assert(sig.contains("expected `Str`, got `Untrusted_Str`") && sig.contains("expected `Str`, got `Int`"), "return mismatches caught");
     var gm = ast_empty_module("sc", "sc.bm");

@@ -414,7 +414,9 @@ pub fn sema_build_symbol_map_json(proj_dir: Str, mods: List<BmModule>, m: AcornM
         let mm = mods[mi]; var fi = 1;
         while fi < mm.fns.len() {
             let f = mm.fns[fi]; let qn = mm.name + "::" + f.name;
-            let sig = "fn " + f.name + "() -> " + ast_type_key(f.ret_ty);
+            let psb = StrBuf.new(); var pi = 1;
+            while pi < f.params.len() { if pi > 1 { psb.push(", "); } psb.push(ast_type_key(f.params[pi].ty)); pi = pi + 1; }
+            let sig = "fn " + f.name + "(" + psb.finish() + ") -> " + ast_type_key(f.ret_ty);
             if !first_s { ssb.push(","); } first_s = false;
             ssb.push("\"" + man_escape_str(qn) + "\":{\"qualified_name\":\"" + man_escape_str(qn) + "\",\"kind\":\"fn\",\"module\":\"" + man_escape_str(mm.name));
             ssb.push("\",\"file\":\"" + man_escape_str(mm.file) + "\",\"line\":" + Str.from_int(f.start_line) + ",\"end_line\":" + Str.from_int(f.end_line));

@@ -246,6 +246,18 @@ pub fn ec_emit_static_call(ce: CEmit, recv_name: Str, meth: Str, targs: List<BmT
     }
     if recv_name == "Set" && meth == "new" { return ec_std_ok(EVal { ce: ce, code: "bm_set_new()", ty: .TySet(str_ty) }); }
     if recv_name == "Instant" && meth == "now" { return ec_std_ok(EVal { ce: ce, code: "bm_instant_now()", ty: .TyNamed("Instant") }); }
+    if recv_name == "io" && args.len() >= 2 {
+        if meth == "println" {
+            let sv = ec_val_to_bm_str(ce, args[1]);
+            sv.ce.sb.push("    bm_io_println(" + sv.code + ");\n");
+            return ec_std_ok(EVal { ce: sv.ce, code: "BM_UNIT", ty: .TyUnit });
+        }
+        if meth == "eprintln" {
+            let sv = ec_val_to_bm_str(ce, args[1]);
+            sv.ce.sb.push("    bm_io_eprintln(" + sv.code + ");\n");
+            return ec_std_ok(EVal { ce: sv.ce, code: "BM_UNIT", ty: .TyUnit });
+        }
+    }
     return ec_std_none(ce);
 }
 
@@ -281,7 +293,11 @@ test "emit_c_stdlib emits static bindings across fs, crypto, http, Json, proc, B
     two_a.push(EVal { ce: r7.val.ce, code: "argv", ty: .TyList(.TyNamed("Str")) });
     let r8 = ec_emit_static_call(r7.val.ce, "proc", "exec_inherit", no_t, two_a);
     assert(r8.handled && r8.val.code.contains("__bm_ok_Result_Int_Str"), "proc.exec_inherit emitted");
-    let c = r8.val.ce.sb.finish();
+    let r9 = ec_emit_static_call(r8.val.ce, "io", "println", no_t, one_s);
+    let r10 = ec_emit_static_call(r9.val.ce, "io", "eprintln", no_t, one_s);
+    assert(r9.handled && r10.handled && r9.val.code == "BM_UNIT" && r10.val.code == "BM_UNIT", "io.println/eprintln emitted");
+    let c = r10.val.ce.sb.finish();
     assert(c.contains("bm_fs_read_dir("), "bm_fs_read_dir emitted");
     assert(c.contains("bm_proc_exec_inherit("), "bm_proc_exec_inherit emitted");
+    assert(c.contains("bm_io_println(") && c.contains("bm_io_eprintln("), "io calls emitted");
 }

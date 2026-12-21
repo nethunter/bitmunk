@@ -456,15 +456,18 @@ pub fn rpt_verify_project(proj_dir: Str, all_mods: List<BmModule>, opts: BuildOp
     }
     var certified = false;
     if st.all_certs.len() > 1 {
+        let bundle_txt = vc_emit_bundle(st.all_certs);
+        if opts.emit_cert_path != "" {
+            let pdir = drv_dirname(opts.emit_cert_path);
+            if pdir != "" && pdir != "." { match fs.mkdir_all(pdir) { .Ok(_) => {}, .Err(e) => { let _d = e.len(); }, } }
+            match fs.write_str(opts.emit_cert_path, bundle_txt) { .Ok(_) => {}, .Err(e) => { st.diags.push(sema_err("E_IO_ERROR", "failed to write cert: " + e, opts.emit_cert_path, 1, 1)); st.ok = false; st.exit_code = 1; }, }
+        }
         if !core_present {
             if st.matched_ver > 0 { st.diags.push(sema_err("E_VERIFIER_MISSING", "bitmunk-core binary not found; cannot certify @verified functions", proj_dir, 1, 1)); st.ok = false; st.exit_code = 1; st.ver_static = 0; }
         } else {
-            let cerr = rpt_run_core_check(core_bin, vc_emit_bundle(st.all_certs), proj_dir);
+            let cerr = rpt_run_core_check(core_bin, bundle_txt, proj_dir);
             if cerr != "" { st.diags.push(sema_err("E_CERT_INVALID", "bitmunk-core rejected certificates: " + cerr, proj_dir, 1, 1)); st.ok = false; st.exit_code = 1; st.ver_static = 0; }
-            else {
-                certified = true; var pi = 1;
-                while pi < st.pending.len() { let ps = st.pending[pi]; let _s = vcc_store(proj_dir, ps.fn_key, kernel_sha, ps.iface_sha, ps.body_sha, "proved", ps.deps, ps.checks, ps.cert_bundle); pi = pi + 1; }
-            }
+            else { certified = true; var pi = 1; while pi < st.pending.len() { let ps = st.pending[pi]; let _s = vcc_store(proj_dir, ps.fn_key, kernel_sha, ps.iface_sha, ps.body_sha, "proved", ps.deps, ps.checks, ps.cert_bundle); pi = pi + 1; } }
         }
     }
     let proved_checks = rpt_collapse_proved_checks(rpt_collect_raw_proved(bundle, st.solved_gidx, certified), bundle);

@@ -236,13 +236,20 @@ pub fn ec_emit_preamble(sb: StrBuf, uses_ai: Bool, is_test: Bool) {
     sb.push("static inline BmDecimal __bm_dec_lit(const char* l) { BmDecimal d={{0}}; bm_dec_from_str(bm_str_lit(l),&d); return d; }\n");
     sb.push("static inline BmDuration __bm_dur_ns(int64_t ns) { BmDuration d; d.nanos=ns; return d; }\n");
     sb.push("static inline BmStr __bm_char_to_str(uint32_t c) { BmStrBuf* b=bm_strbuf_new(); bm_strbuf_push_char(b,c); BmStr s=bm_strbuf_finish(b); bm_strbuf_free(b); return s; }\n");
-    sb.push("static inline BmStr __bm_interp_to_str(BmInterp ip) { BmStrBuf* b=bm_strbuf_new(); for(uint64_t i=0;i<ip.parts_len;i++){bm_strbuf_push_str(b,ip.parts[i]); if(i<ip.args_len) bm_strbuf_push_str(b,ip.args[i]);} BmStr s=bm_strbuf_finish(b); bm_strbuf_free(b); return s; }\n");
+    sb.push("static inline void __bm_html_push_esc(BmStrBuf* b, BmStr s) { if(!s.ptr) return; for(uint64_t i=0;i<s.len;i++){ uint8_t c=s.ptr[i]; if(c=='&') bm_strbuf_push_cstr(b,\"&amp;\"); else if(c=='<') bm_strbuf_push_cstr(b,\"&lt;\"); else if(c=='>') bm_strbuf_push_cstr(b,\"&gt;\"); else if(c=='\"') bm_strbuf_push_cstr(b,\"&quot;\"); else if(c=='\\'') bm_strbuf_push_cstr(b,\"&#x27;\"); else bm_strbuf_push_char(b,(uint32_t)c); } }\n");
+    sb.push("static inline BmStr __bm_interp_to_str(BmInterp ip) { bool esc=(ip.tag.ptr&&ip.tag.len==4&&memcmp(ip.tag.ptr,\"html\",4)==0); BmStrBuf* b=bm_strbuf_new(); for(uint64_t i=0;i<ip.parts_len;i++){bm_strbuf_push_str(b,ip.parts[i]); if(i<ip.args_len){ if(esc) __bm_html_push_esc(b,ip.args[i]); else bm_strbuf_push_str(b,ip.args[i]); }} BmStr s=bm_strbuf_finish(b); bm_strbuf_free(b); return s; }\n");
+    sb.push("static inline BmList* __bm_interp_parts(BmInterp ip) { BmList* out=bm_list_new(sizeof(BmStr)); for(uint64_t i=0;i<ip.parts_len;i++){ BmStr s=ip.parts[i]; bm_list_push(&out,&s); } return out; }\n");
+    sb.push("static inline BmList* __bm_interp_args(BmInterp ip) { BmList* out=bm_list_new(sizeof(BmStr)); for(uint64_t i=0;i<ip.args_len;i++){ BmStr s=ip.args[i]; bm_list_push(&out,&s); } return out; }\n");
+    sb.push("static inline bool __bm_interp_tainted(BmInterp ip, int64_t idx) { if(idx<0||(uint64_t)idx>=ip.args_len||!ip.arg_tainted) return false; return ip.arg_tainted[idx]!=0; }\n");
     sb.push("static inline void __bm_cov_hit(uint64_t id, size_t max_c, _Atomic uint64_t* cnt) { if (id < max_c) atomic_fetch_add_explicit(&cnt[id], 1ULL, memory_order_relaxed); }\n\n");
     if is_test {
         sb.push("static jmp_buf __bm_test_jmp;\nstatic bool __bm_test_failed = false;\nstatic char __bm_test_fail_msg[1024];\n");
         sb.push("static inline void __bm_test_assert(bool cond, const char* msg, const char* file, int32_t line) {\n");
         sb.push("    if (!cond) { __bm_test_failed = true; snprintf(__bm_test_fail_msg, sizeof(__bm_test_fail_msg), \"%s (%s:%d)\", msg?msg:\"assert\", file?file:\"?\", line); longjmp(__bm_test_jmp, 1); }\n}\n");
+        sb.push("static inline void __bm_assert_bm(bool cond, BmStr msg, const char* file, int32_t line) { if(cond) return; char buf[512]; uint64_t n=msg.len<511?msg.len:511; if(msg.ptr&&n>0) memcpy(buf,msg.ptr,(size_t)n); buf[n]='\\0'; __bm_test_assert(false, n>0?buf:\"assertion failed\", file, line); }\n");
         sb.push("static inline void __bm_print_json_escaped(const char* s) { putchar('\"'); if(s){ for(const unsigned char* p=(const unsigned char*)s; *p; p++){ if(*p=='\"') fputs(\"\\\\\\\"\",stdout); else if(*p=='\\\\') fputs(\"\\\\\\\\\",stdout); else if(*p=='\\n') fputs(\"\\\\n\",stdout); else if(*p=='\\r') fputs(\"\\\\r\",stdout); else if(*p=='\\t') fputs(\"\\\\t\",stdout); else putchar(*p); } } putchar('\"'); }\n\n");
+    } else {
+        sb.push("static inline void __bm_assert_bm(bool cond, BmStr msg, const char* file, int32_t line) { if(cond) return; char buf[512]; uint64_t n=msg.len<511?msg.len:511; if(msg.ptr&&n>0) memcpy(buf,msg.ptr,(size_t)n); buf[n]='\\0'; bm_assert(false, n>0?buf:\"assertion failed\", file, line); }\n\n");
     }
 }
 
@@ -437,6 +444,7 @@ test "emit_c_types peels aliases emits recursive enum ARC helpers and strict C11
     assert(c.contains("__bm_drop_Expr"), "recursive enum emits drop helper");
     assert(c.contains("BmStr e;"), "aliased field uses peeled C type");
     assert(c.contains("BmByteBuf* b;"), "ByteBuf field maps to pointer");
+    assert(c.contains("__bm_html_push_esc") && c.contains("__bm_interp_parts") && c.contains("__bm_interp_args") && c.contains("__bm_interp_tainted") && c.contains("__bm_assert_bm"), "Interp and assert helpers emitted");
     assert(ec_c_bm_str_const("hi").contains("2ULL"), "const BmStr length");
     assert_eq(ec_bm_str("hi"), "bm_str_lit(\"hi\")");
     assert_eq(ec_c_str("└── hello — → ✓"), "\"└── hello — → ✓\"");

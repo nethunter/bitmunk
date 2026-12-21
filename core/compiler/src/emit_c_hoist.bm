@@ -194,6 +194,11 @@ pub fn ec_hoist_call_vals(ce_in: CEmit, name: Str, evals: List<EVal>, exp_ty: Bm
         return EVal { ce: sv.ce, code: "BM_UNIT", ty: .TyUnit };
     }
     if name == "assert" && evals.len() > 1 {
+        if evals.len() > 2 {
+            let mv = ec_val_to_bm_str(ce, evals[2]);
+            mv.ce.sb.push("    __bm_assert_bm(" + evals[1].code + ", " + mv.code + ", __FILE__, __LINE__);\n");
+            return EVal { ce: mv.ce, code: "BM_UNIT", ty: .TyUnit };
+        }
         let afn = match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
         ce.sb.push("    " + afn + "(" + evals[1].code + ", \"assertion failed\", __FILE__, __LINE__);\n");
         return EVal { ce: ce, code: "BM_UNIT", ty: .TyUnit };
@@ -323,6 +328,8 @@ test "emit_c_hoist emits env structs closures par par_map race f-strings calls a
     assert(ec_is_dot_expr(.EPath("", "Red")), "dot expr detected");
     var evs: List<EVal> = [ec_seed_eval(fs.ce)]; evs.push(EVal { ce: fs.ce, code: "7LL", ty: .TyNamed("Int") });
     let okv = ec_hoist_call_vals(fs.ce, "Ok", evs, .TyUnit);
+    var aevs: List<EVal> = [ec_seed_eval(okv.ce)]; aevs.push(EVal { ce: okv.ce, code: "true", ty: .TyNamed("Bool") }); aevs.push(EVal { ce: okv.ce, code: "bm_str_lit(\"bad\")", ty: .TyNamed("Str") });
+    let _av = ec_hoist_call_vals(okv.ce, "assert", aevs, .TyUnit);
     let tryv = ec_hoist_try_val(okv);
     var binds: List<Str> = [""]; binds.push("v");
     let bce0 = ec_hoist_match_binds(tryv.ce, BmPat { kind: "builtin_var", name: "Ok", var_name: "Ok", binds: binds }, "s", .TyResult(.TyNamed("Int"), .TyNamed("Str")));

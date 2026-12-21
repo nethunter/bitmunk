@@ -70,19 +70,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Ensure clang is installed (Linux)
+      - name: Ensure clang and musl-tools are installed (Linux)
         if: runner.os == 'Linux'
         run: |
-          if ! command -v clang >/dev/null 2>&1; then
+          if ! command -v clang >/dev/null 2>&1 || ! command -v musl-gcc >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang
+            sudo apt-get install -y clang musl-tools
           fi
           clang --version
+          musl-gcc --version
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Add matching Linux musl Rust target
+        if: runner.os == 'Linux'
+        run: |
+          MUSL_TARGET="${{ matrix.target }}"
+          MUSL_TARGET="${MUSL_TARGET%-gnu}-musl"
+          rustup target add "$MUSL_TARGET"
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -105,8 +113,19 @@ jobs:
           cargo build --release \
             --manifest-path core/runtime/Cargo.toml \
             --target "${{ matrix.target }}"
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            MUSL_TARGET="${{ matrix.target }}"
+            MUSL_TARGET="${MUSL_TARGET%-gnu}-musl"
+            cargo build --release \
+              --manifest-path core/runtime/Cargo.toml \
+              --target "$MUSL_TARGET"
+            mkdir -p "core/runtime/target/${{ matrix.target }}/release/musl"
+            cp "core/runtime/target/${MUSL_TARGET}/release/libbitmunk_core.a" "core/runtime/target/${{ matrix.target }}/release/musl/libbitmunk_core.a"
+            cp "core/runtime/target/${MUSL_TARGET}/release/libbitmunk_rt.a" "core/runtime/target/${{ matrix.target }}/release/musl/libbitmunk_rt.a"
+            cp "core/runtime/target/${MUSL_TARGET}/release/libbitmunk_ai.a" "core/runtime/target/${{ matrix.target }}/release/musl/libbitmunk_ai.a"
+          fi
 
-      - name: Build self-hosted Bitmunk compiler & Acorn CLI (native fixed-point bootstrap)
+      - name: Build self-hosted Bitmunk compiler, Acorn, Verifier & bmdock (native fixed-point bootstrap)
         if: matrix.native_test
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -148,6 +167,9 @@ jobs:
           VERIFIER_BAD_SYMS="$(nm dist_stage/bin/bitmunk-core | grep -Ec 'bm_ai_|bm_http_|bm_par_run|bm_race_run|reqwest|tokio' || true)"
           test "$VERIFIER_BAD_SYMS" = "0"
           BITMUNK_HOME="$PWD" bin/bitmunk test "$PWD/core/verifier"
+          BITMUNK_HOME="$PWD" bin/bitmunk build "$PWD/tools/bmdock" --release \
+            -o dist_stage/bin/bmdock
+          cp dist_stage/bin/bmdock bin/bmdock
 
       - name: Build self-hosted Bitmunk compiler & standalone Acorn CLI (cross-compile C11)
         if: "!matrix.native_test && runner.os == 'macOS'"

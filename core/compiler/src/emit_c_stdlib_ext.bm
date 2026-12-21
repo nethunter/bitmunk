@@ -233,6 +233,14 @@ pub fn ec_emit_instance_method(ce: CEmit, recv: EVal, meth: Str, args: List<EVal
             if n == "Json" { return ec_inst_json(ce, rc, meth, args); }
             if n == "Decimal" && meth == "to_str" { return ec_std_ok(EVal { ce: ce, code: "bm_dec_to_str(" + rc + ")", ty: .TyNamed("Str") }); }
             if n == "Uuid" && meth == "to_str" { return ec_std_ok(EVal { ce: ce, code: "bm_uuid_to_str(" + rc + ")", ty: .TyNamed("Str") }); }
+            if n == "Instant" && meth == "elapsed_ms" { return ec_std_ok(EVal { ce: ce, code: "bm_instant_elapsed_ms(" + rc + ")", ty: .TyNamed("Int") }); }
+            if n == "Interp" {
+                if meth == "render" { return ec_std_ok(EVal { ce: ce, code: "__bm_interp_to_str(" + rc + ")", ty: .TyNamed("Str") }); }
+                if meth == "tag_name" { return ec_std_ok(EVal { ce: ce, code: "(" + rc + ").tag", ty: .TyNamed("Str") }); }
+                if meth == "parts" { return ec_std_ok(EVal { ce: ce, code: "__bm_interp_parts(" + rc + ")", ty: .TyList(.TyNamed("Str")) }); }
+                if meth == "args" { return ec_std_ok(EVal { ce: ce, code: "__bm_interp_args(" + rc + ")", ty: .TyList(.TyNamed("Str")) }); }
+                if meth == "is_arg_tainted" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce, code: "__bm_interp_tainted(" + rc + ", " + args[1].code + ")", ty: .TyNamed("Bool") }); }
+            }
             if n == "StrBuf" {
                 if (meth == "push" || meth == "push_str") && args.len() >= 2 { ce.sb.push("    bm_strbuf_push_str(" + rc + ", " + args[1].code + ");\n"); return ec_std_ok(EVal { ce: ce, code: "BM_UNIT", ty: .TyUnit }); }
                 if meth == "finish" { return ec_std_ok(EVal { ce: ce, code: "bm_strbuf_finish(" + rc + ")", ty: .TyNamed("Str") }); }
@@ -384,19 +392,18 @@ pub fn ec_emit_tagged_str(ce_in: CEmit, tag: Str, lit_parts: List<Str>, arg_vals
         ce.sb.push("    BmInterp " + id.name + " = { " + ec_bm_str(tag) + ", " + id.name + "_parts, " + Str.from_int(plen) + "ULL, NULL, NULL, 0ULL };\n");
     } else {
         let asb = StrBuf.new();
-        let tsb = StrBuf.new();
         var i = 1;
         while i < arg_vals.len() {
-            if i > 1 { asb.push(", "); tsb.push(", "); }
             let sv = ec_val_to_bm_str(ce, arg_vals[i]);
             ce = sv.ce;
-            asb.push(sv.code);
+            let idx = Str.from_int(i - 1);
             let is_t = i < arg_tainted.len() && arg_tainted[i];
-            tsb.push(match is_t { true => "1", false => "0" });
+            asb.push("    " + id.name + "_args[" + idx + "] = bm_str_retain(" + sv.code + "); " + id.name + "_taint[" + idx + "] = " + (match is_t { true => "1", false => "0" }) + ";\n");
             i = i + 1;
         }
-        ce.sb.push("    BmStr " + id.name + "_args[" + Str.from_int(alen) + "] = { " + asb.finish() + " };\n");
-        ce.sb.push("    uint8_t " + id.name + "_taint[" + Str.from_int(alen) + "] = { " + tsb.finish() + " };\n");
+        ce.sb.push("    BmStr* " + id.name + "_args = (BmStr*)malloc(" + Str.from_int(alen) + "ULL * sizeof(BmStr));\n");
+        ce.sb.push("    uint8_t* " + id.name + "_taint = (uint8_t*)malloc(" + Str.from_int(alen) + "ULL);\n");
+        ce.sb.push(asb.finish());
         ce.sb.push("    BmInterp " + id.name + " = { " + ec_bm_str(tag) + ", " + id.name + "_parts, " + Str.from_int(plen) + "ULL, " + id.name + "_args, " + id.name + "_taint, " + Str.from_int(alen) + "ULL };\n");
     }
     return EVal { ce: ce, code: id.name, ty: .TyNamed("Interp") };
@@ -433,7 +440,19 @@ test "emit_c_stdlib_ext emits instance methods, AI decide/answer, and BmInterp C
     let q = EVal { ce: ts.ce, code: "q", ty: .TyNamed("Str") };
     let dv = ec_emit_decide(ts.ce, .TyScore(1, 5), q, ivs, empty_ns);
     let av = ec_emit_answer(dv.ce, .TyNamed("Str"), q, ivs, empty_ns);
-    let c = av.ce.sb.finish();
+    let inst = EVal { ce: av.ce, code: "t0", ty: .TyNamed("Instant") };
+    let r_el = ec_emit_instance_method(av.ce, inst, "elapsed_ms", no_args);
+    assert(r_el.handled && r_el.val.code == "bm_instant_elapsed_ms(t0)", "Instant.elapsed_ms emitted");
+    let ip = EVal { ce: r_el.val.ce, code: "ip", ty: .TyNamed("Interp") };
+    let r_ir = ec_emit_instance_method(r_el.val.ce, ip, "render", no_args);
+    let r_it = ec_emit_instance_method(r_ir.val.ce, ip, "tag_name", no_args);
+    let r_ip = ec_emit_instance_method(r_it.val.ce, ip, "parts", no_args);
+    let r_ia = ec_emit_instance_method(r_ip.val.ce, ip, "args", no_args);
+    var idx_a: List<EVal> = [ec_seed_eval(r_ia.val.ce)];
+    idx_a.push(EVal { ce: r_ia.val.ce, code: "0LL", ty: .TyNamed("Int") });
+    let r_itn = ec_emit_instance_method(r_ia.val.ce, ip, "is_arg_tainted", idx_a);
+    assert(r_ir.handled && r_it.handled && r_ip.handled && r_ia.handled && r_itn.handled, "Interp methods emitted");
+    let c = r_itn.val.ce.sb.finish();
     assert(c.contains("BmInterp "), "BmInterp emitted");
     assert(c.contains("bm_ai_decide(&__bm_type_Score_1_5"), "decide emitted");
     assert(c.contains("bm_ai_answer(&__bm_type_Str"), "answer emitted");

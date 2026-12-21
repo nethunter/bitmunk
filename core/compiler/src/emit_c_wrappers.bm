@@ -79,9 +79,9 @@ fn wr_reg_type(reg_in: WrapReg, st: SymTab, ty: BmType) -> WrapReg {
                 reg.keys.push(key); reg.kinds.push("sec"); reg.ty_a.push(inner); reg.ty_b.push(.TyUnit);
             }
         },
-        .TyList(a) => { reg = wr_reg_type(reg, st, a); },
+        .TyList(a) => { reg = wr_reg_type(reg, st, a); reg = wr_reg_type(reg, st, .TyOption(a)); },
         .TySet(a) => { reg = wr_reg_type(reg, st, a); },
-        .TyMap(k, v) => { reg = wr_reg_type(wr_reg_type(reg, st, k), st, v); },
+        .TyMap(k, v) => { reg = wr_reg_type(wr_reg_type(reg, st, k), st, v); reg = wr_reg_type(reg, st, .TyOption(v)); },
         .TyFn(ps, r) => {
             var i = 1;
             while i < ps.len() { reg = wr_reg_type(reg, st, ps[i]); i = i + 1; }
@@ -211,6 +211,9 @@ fn wr_scan_expr(reg_in: WrapReg, st: SymTab, e: BmExpr) -> WrapReg {
 fn wr_reg_builtins(reg_in: WrapReg, st: SymTab) -> WrapReg {
     let s: BmType = .TyNamed("Str");
     var r = wr_reg_type(reg_in, st, .TyOption(s));
+    r = wr_reg_type(r, st, .TyOption(.TyNamed("Int")));
+    r = wr_reg_type(r, st, .TyOption(.TyNamed("Float")));
+    r = wr_reg_type(r, st, .TyOption(.TyNamed("Bool")));
     r = wr_reg_type(r, st, .TyResult(s, s));
     r = wr_reg_type(r, st, .TyResult(.TyUnit, s));
     r = wr_reg_type(r, st, .TyResult(.TyNamed("Int"), s));

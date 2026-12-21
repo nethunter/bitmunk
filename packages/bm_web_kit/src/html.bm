@@ -25,10 +25,9 @@ pub fn escape_html(raw: Str) -> Str {
     return sb.finish();
 }
 
-@intent("Render a tagged HTML greeting fragment using escaped user text")
+@intent("Render a tagged HTML greeting fragment using auto-escaped html interpolation")
 pub fn greeting_template(name: Str) -> Interp {
-    let safe_name = escape_html(name);
-    return html"<h1>Hello {safe_name}</h1>";
+    return html"<h1>Hello {name}</h1>";
 }
 
 @intent("Render a full escaped order receipt card as HTML")
@@ -55,5 +54,5 @@ test "escape_html neutralizes XSS payloads" {
     let card = order_card_html("42", "<b>Eve</b>", "19.99");
     assert(card.contains("&lt;b&gt;Eve&lt;/b&gt;"));
     let tpl = greeting_template("<img src=x>");
-    let _tref = tpl;
+    assert_eq(tpl.render(), "<h1>Hello &lt;img src=x&gt;</h1>");
 }

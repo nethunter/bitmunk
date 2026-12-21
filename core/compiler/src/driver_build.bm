@@ -220,6 +220,19 @@ fn db_run_bmdock(opts: BuildOpts, loaded: LoadRes, sr: SemaProjRes, static_bin: 
     return drv_exec_bin(bmdock_bin, bargs);
 }
 
+@intent("Resolve effective AI profile string from CLI flag or manifest default")
+fn db_effective_ai_profile(opts: BuildOpts, manifest_prof: Str) -> Str {
+    if opts.ai_profile != "" { return opts.ai_profile; }
+    return manifest_prof;
+}
+
+@intent("Encode AI profile passed to runtime: explicit CLI overrides env, manifest uses default: prefix")
+fn db_compiled_ai_profile(opts: BuildOpts, manifest_prof: Str) -> Str {
+    if opts.ai_profile != "" { return opts.ai_profile; }
+    if manifest_prof != "" && manifest_prof != "none" { return "default:" + manifest_prof; }
+    return "";
+}
+
 @intent("Compile and execute the inline TDD test binary for a checked project")
 fn db_run_tests_inner(opts: BuildOpts, loaded: LoadRes, sr: SemaProjRes, home: Str, quiet_on_pass: Bool, proved_checks: List<Str>) -> Int {
     let pkg = match loaded.manifest.name != "" { true => loaded.manifest.name, false => man_infer_pkg_name(loaded.proj_dir) };
@@ -227,7 +240,7 @@ fn db_run_tests_inner(opts: BuildOpts, loaded: LoadRes, sr: SemaProjRes, home: S
     let c_path = build_dir + "/" + pkg + "_tests.c";
     let bin_path = build_dir + "/" + pkg + "_tests";
     let liv_path = loaded.proj_dir + "/.bitmunk/liveness.json";
-    let prof = match opts.ai_profile != "" { true => opts.ai_profile, false => loaded.manifest.ai_profile };
+    let prof = db_compiled_ai_profile(opts, loaded.manifest.ai_profile);
     let c_src = emit_program_c_full_proved(loaded.all_mods, sr.uses_ai, true, prof, liv_path, sr.cov_sites, opts.live_ai, opts.json, proved_checks);
     var werr = "";
     match fs.write_str(c_path, c_src) { .Ok(_) => {}, .Err(e) => { werr = e; }, }
@@ -261,6 +274,10 @@ pub fn drv_check(opts: BuildOpts) -> Int {
         if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
         uses_ai = sr.uses_ai;
     }
+    if uses_ai && db_effective_ai_profile(opts, loaded.manifest.ai_profile) == "none" {
+        db_emit_err("E_AI_PROFILE_CONFLICT", "project uses AI primitives (decide/answer) but effective ai_profile is \"none\"", opts.input_path, opts.json);
+        return 1;
+    }
     let vr = rpt_verify_project(loaded.proj_dir, loaded.all_mods, opts, true);
     if !vr.ok { db_print_diags(vr.diags, opts.json); return vr.exit_code; }
     if opts.json {
@@ -292,6 +309,10 @@ pub fn drv_test(opts: BuildOpts) -> Int {
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
     let sr = sema_check_project_opts(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, opts.allow_untested, loaded.is_lib, opts.allow_holes);
     if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
+    if opts.live_ai && sr.uses_ai && db_effective_ai_profile(opts, loaded.manifest.ai_profile) == "none" {
+        db_emit_err("E_AI_PROFILE_CONFLICT", "project uses AI primitives with --live-ai but effective ai_profile is \"none\"", opts.input_path, opts.json);
+        return 1;
+    }
     let vr = rpt_verify_project(loaded.proj_dir, loaded.all_mods, opts, true);
     if !vr.ok { db_print_diags(vr.diags, opts.json); return vr.exit_code; }
     return db_run_tests_inner(opts, loaded, sr, drv_find_home(opts.exe_path), false, vr.proved_checks);
@@ -303,6 +324,10 @@ pub fn drv_build(opts: BuildOpts, quiet: Bool) -> Int {
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
     let sr = sema_check_project_opts(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, opts.allow_untested, loaded.is_lib, opts.allow_holes);
     if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
+    if sr.uses_ai && db_effective_ai_profile(opts, loaded.manifest.ai_profile) == "none" {
+        db_emit_err("E_AI_PROFILE_CONFLICT", "project uses AI primitives (decide/answer) but effective ai_profile is \"none\"", opts.input_path, opts.json);
+        return 1;
+    }
     let vr = rpt_verify_project(loaded.proj_dir, loaded.all_mods, opts, true);
     if !vr.ok { db_print_diags(vr.diags, opts.json); return vr.exit_code; }
     let eff_static = opts.static_musl || opts.docker;
@@ -322,7 +347,7 @@ pub fn drv_build(opts: BuildOpts, quiet: Bool) -> Int {
         }
     }
     let pkg = match loaded.manifest.name != "" { true => loaded.manifest.name, false => man_infer_pkg_name(loaded.proj_dir) };
-    let prof = match opts.ai_profile != "" { true => opts.ai_profile, false => loaded.manifest.ai_profile };
+    let prof = db_compiled_ai_profile(opts, loaded.manifest.ai_profile);
     let liv_path = match eff_no_liv { true => "", false => loaded.proj_dir + "/.bitmunk/liveness.json" };
     let c_src = emit_program_c_full_proved(loaded.all_mods, sr.uses_ai, opts.is_test, prof, liv_path, sr.cov_sites, opts.live_ai, opts.json, vr.proved_checks);
     let work_c = loaded.proj_dir + "/target/.bitmunk_build/" + pkg + ".c";
@@ -449,4 +474,11 @@ test "driver_build helpers parse merkle root, liveness counts, caps, and missing
     assert(db_needs_full_rt(net_caps, false, ""), "net needs full rt");
     assert(db_needs_full_rt(core_caps, true, ""), "ai needs full rt");
     assert(db_needs_full_rt(core_caps, false, "= bm_par_" + "run(__bm_t_1)"), "par call needs full rt");
+    let o_def = drv_parse_args(["bin/bitmunk", "build", "."]);
+    assert_eq(db_effective_ai_profile(o_def, "none"), "none");
+    assert_eq(db_compiled_ai_profile(o_def, "none"), "");
+    assert_eq(db_compiled_ai_profile(o_def, "local"), "default:local");
+    let o_ov = drv_parse_args(["bin/bitmunk", "build", ".", "--ai-profile", "cloud"]);
+    assert_eq(db_effective_ai_profile(o_ov, "none"), "cloud");
+    assert_eq(db_compiled_ai_profile(o_ov, "local"), "cloud");
 }
