@@ -137,10 +137,12 @@ pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
 test "router serves html, llms.txt, assets, runtime, JSON APIs, HTML fragments, and 404" {
     let idx = handle_http_request("GET", "/", "");
     assert(idx.contains("<!DOCTYPE html>"));
+    assert(idx.contains("id=\"benchmarks\""));
     assert(idx.contains("Cache-Control: public, max-age=60, s-maxage=600"));
     let llms = handle_http_request("GET", "/llms.txt", "");
     assert(llms.contains("200 OK"));
     assert(llms.contains("text/plain; charset=utf-8"));
+    assert(llms.contains("943,410"));
     let css = handle_http_request("GET", "/styles.css", "");
     assert(css.contains("text/css"));
     let js = handle_http_request("GET", "/app.js", "");

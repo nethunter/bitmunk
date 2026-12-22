@@ -89,6 +89,7 @@ fn si_responsive_and_motion() -> Str {
     let chunks: List<Str> = [
         "@media(max-width:960px){",
         ".pillars-grid,.trust-layers,.collab-grid{grid-template-columns:repeat(2,minmax(0,1fr));}",
+        ".bench-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));}",
         ".workbench,.explorer-grid{grid-template-columns:minmax(0,1fr);}",
         ".bars-grid{align-items:start;}",
         ".pkg-list{max-height:380px;}",
@@ -102,7 +103,9 @@ fn si_responsive_and_motion() -> Str {
         ".bm-mode-switch{width:168px;height:38px;}",
         ".bm-mode-label{font-size:12px;}",
         ".mascot-stage{width:172px;height:172px;margin:0 auto 14px;}",
-        ".pillars-grid,.trust-layers,.collab-grid,.form-grid,.metric-row{grid-template-columns:minmax(0,1fr);}",
+        ".pillars-grid,.trust-layers,.collab-grid,.form-grid,.metric-row,.bench-kpi-grid{grid-template-columns:minmax(0,1fr);}",
+        ".bench-row{grid-template-columns:76px minmax(0,1fr);}",
+        ".bench-val{grid-column:1 / -1;flex-direction:row;justify-content:space-between;align-items:baseline;text-align:left;}",
         ".bars-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;}",
         ".bar-track{height:140px;padding:0 6px;}",
         ".bar-label{min-height:2.6em;display:flex;align-items:flex-start;justify-content:center;line-height:1.28;}",

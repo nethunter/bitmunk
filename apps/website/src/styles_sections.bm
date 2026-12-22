@@ -111,9 +111,41 @@ fn ss_table_trust_and_collab() -> Str {
     return join_chunks(chunks);
 }
 
+@intent("Emit dark dual-mode CSS rules for the interactive Benchmarks section")
+fn ss_benchmarks() -> Str {
+    let chunks: List<Str> = [
+        ".bench-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:22px;}",
+        ".bench-kpi{padding:16px 18px;background:var(--surface);border:1px solid var(--line);border-radius:14px;min-width:0;}",
+        ".bench-kpi-v{font-family:var(--font-display);font-size:24px;font-weight:700;letter-spacing:-.025em;color:var(--accent-light);font-variant-numeric:tabular-nums;}",
+        ".bench-kpi-k{margin-top:4px;font-size:12.5px;line-height:1.45;color:var(--ink-2);}",
+        ".bench-panel{margin-bottom:22px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:22px;}",
+        ".bench-panel-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;}",
+        ".bench-tabs{margin-bottom:0;}",
+        ".bench-badge{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;background:var(--ok-tint);color:var(--ok);border:1px solid var(--ok-line);font-family:var(--font-mono);font-size:11.5px;font-weight:600;white-space:nowrap;}",
+        ".bench-caption{margin:0 0 18px;font-size:13.5px;line-height:1.55;color:var(--ink-2);}",
+        ".bench-bars{display:flex;flex-direction:column;gap:12px;}",
+        ".bench-row{display:grid;grid-template-columns:86px minmax(0,1fr) 216px;align-items:center;gap:14px;}",
+        ".bench-lang{font-family:var(--font-display);font-size:14px;font-weight:600;color:var(--ink-2);}",
+        ".bench-row.is-bm .bench-lang{color:var(--accent-light);font-weight:700;}",
+        ".bench-track{height:22px;background:var(--surface-2);border:1px solid var(--line);border-radius:6px;overflow:hidden;}",
+        ".bench-fill{height:100%;background:#475569;border-radius:5px;}",
+        ".bench-row.is-bm .bench-fill{background:var(--accent);}",
+        ".bench-val{display:flex;flex-direction:column;align-items:flex-end;text-align:right;font-family:var(--font-mono);font-variant-numeric:tabular-nums;line-height:1.25;}",
+        ".bench-val strong{font-size:13.5px;font-weight:600;color:var(--ink);}",
+        ".bench-row.is-bm .bench-val strong{color:var(--accent-light);}",
+        ".bench-val span{font-size:11px;color:var(--ink-3);}",
+        ".bench-table td,.bench-table th{white-space:nowrap;font-variant-numeric:tabular-nums;}",
+        ".bench-row-bm td{background:rgba(var(--aura-rgb),0.09);color:var(--ink);font-weight:600;}",
+        ".bench-row-bm td:first-child{color:var(--accent-light);}",
+        ".bench-note{margin:14px 0 0;font-size:13px;line-height:1.58;color:var(--ink-2);}",
+        ".bench-note code{font-family:var(--font-mono);font-size:12px;color:var(--ink);}",
+    ];
+    return join_chunks(chunks);
+}
+
 @intent("Combine section CSS modules into a single stylesheet chunk")
 pub fn styles_sections_css() -> Str {
-    return join_chunks([ss_terminal_cards(), ss_bars_and_pillars(), ss_table_trust_and_collab()]);
+    return join_chunks([ss_terminal_cards(), ss_bars_and_pillars(), ss_table_trust_and_collab(), ss_benchmarks()]);
 }
 
 test "styles_sections_css emits terminal cards, footprint bars, pillars, table, compare table, trust, and collab grids" {
@@ -131,6 +163,7 @@ test "styles_sections_css emits terminal cards, footprint bars, pillars, table, 
     assert(css.contains(".lang-logo.is-wide{width:36px;}"));
     assert(css.contains(".trust-callout{border:1px solid var(--accent-line);"));
     assert(css.contains(".collab-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));"));
+    assert(css.contains(".bench-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));"));
     assert(!css.contains("border-left:"));
     assert(!css.contains("text-transform:uppercase"));
 }

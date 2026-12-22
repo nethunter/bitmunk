@@ -1,0 +1,172 @@
+module site.page_benchmarks uses {}
+import bm_web_kit.url;
+import bm_web_kit.ui;
+
+@intent("Render a single horizontal benchmark bar row with optional Bitmunk highlight")
+fn bench_bar_row(lang: Str, val_str: Str, meta: Str, pct_str: Str, is_bm: Bool) -> Str {
+    let cls = if is_bm { "bench-row is-bm" } else { "bench-row" };
+    return join_chunks([
+        "<div class=\"" + cls + "\">",
+        "<div class=\"bench-lang\">" + lang + "</div>",
+        "<div class=\"bench-track\"><div class=\"bench-fill\" style=\"width:" + pct_str + "%\"></div></div>",
+        "<div class=\"bench-val\"><strong>" + val_str + "</strong><span>" + meta + "</span></div>",
+        "</div>",
+    ]);
+}
+
+@intent("Render a single declarative benchmark tab button")
+fn bench_tab_btn(pane_id: Str, label: Str, active: Bool) -> Str {
+    let cls = if active { "tab-btn active" } else { "tab-btn" };
+    let sel = if active { "true" } else { "false" };
+    return "<button class=\"" + cls + "\" data-bm-tab=\"" + pane_id + "\" type=\"button\" role=\"tab\" aria-selected=\"" + sel + "\">" + label + "</button>";
+}
+
+@intent("Render a server-rendered benchmark chart tab pane")
+fn bench_pane_html(pane_id: Str, caption: Str, rows_html: Str, active: Bool) -> Str {
+    let cls = if active { "tab-pane active" } else { "tab-pane" };
+    return join_chunks([
+        "<div id=\"" + pane_id + "\" class=\"" + cls + "\" role=\"tabpanel\">",
+        "<p class=\"bench-caption\">" + caption + "</p>",
+        "<div class=\"bench-bars\" role=\"img\" aria-label=\"Cross-language benchmark comparison chart\">" + rows_html + "</div>",
+        "</div>",
+    ]);
+}
+
+@intent("Render the four headline KPI cards for the cross-language benchmark section")
+fn bench_kpis_html() -> Str {
+    return join_chunks([
+        "<div class=\"bench-kpi-grid\">",
+        "<div class=\"bench-kpi\"><div class=\"bench-kpi-v\">#2 overall</div><div class=\"bench-kpi-k\">on 3 of 4 projects (P2, P3, P4)</div></div>",
+        "<div class=\"bench-kpi\"><div class=\"bench-kpi-v\">943k ev/s</div><div class=\"bench-kpi-k\">P2 Logs (4 workers) &mdash; +7.5% faster than C</div></div>",
+        "<div class=\"bench-kpi\"><div class=\"bench-kpi-v\">4,578 req/s</div><div class=\"bench-kpi-k\">P4 WebApp &mdash; +25% vs Go, 95.6% of C, 15.0 ms p95</div></div>",
+        "<div class=\"bench-kpi\"><div class=\"bench-kpi-v\">34.6k tok</div><div class=\"bench-kpi-k\">4-project prod o200k &mdash; 22.6% fewer than Go</div></div>",
+        "</div>",
+    ]);
+}
+
+@intent("Render the six interactive server-rendered benchmark chart panes")
+fn bench_chart_panes_html() -> Str {
+    let p4_rows = join_chunks([
+        bench_bar_row("C", "4,791", "p95 17.35 ms · 27.5 MiB", "100", false),
+        bench_bar_row("Bitmunk", "4,578", "p95 15.04 ms · 103.9 MiB", "95.6", true),
+        bench_bar_row("Go", "3,664", "p95 23.13 ms · 41.4 MiB", "76.5", false),
+        bench_bar_row("PHP", "395", "p95 161.28 ms · 86.6 MiB", "8.2", false),
+        bench_bar_row("Node.js", "371", "p95 155.48 ms · 90.9 MiB", "7.7", false),
+        bench_bar_row("Python", "170", "p95 333.27 ms · 60.2 MiB", "3.5", false),
+    ]);
+    let p3_rows = join_chunks([
+        bench_bar_row("C", "7,003", "p50 3.41 ms · 4.2 MiB", "100", false),
+        bench_bar_row("Bitmunk", "5,886", "p50 2.72 ms · 18.2 MiB", "84.0", true),
+        bench_bar_row("Go", "4,715", "p50 4.09 ms · 20.3 MiB", "67.3", false),
+        bench_bar_row("PHP", "3,313", "p50 8.04 ms · 67.3 MiB", "47.3", false),
+        bench_bar_row("Python", "2,443", "p50 12.44 ms · 15.0 MiB", "34.9", false),
+        bench_bar_row("Node.js", "1,764", "p50 17.48 ms · 55.3 MiB", "25.2", false),
+    ]);
+    let p2w4_rows = join_chunks([
+        bench_bar_row("Go", "2,046,873", "59.5 MiB · 5.57x scale", "100", false),
+        bench_bar_row("Bitmunk", "943,410", "153.8 MiB · +7.5% vs C", "46.1", true),
+        bench_bar_row("C", "877,614", "51.3 MiB · 1.11x scale", "42.9", false),
+        bench_bar_row("PHP", "440,782", "25.9 MiB · 2.42x scale", "21.5", false),
+        bench_bar_row("Node.js", "376,806", "250.4 MiB · 1.52x scale", "18.4", false),
+        bench_bar_row("Python", "142,726", "111.0 MiB · 2.62x scale", "7.0", false),
+    ]);
+    let p2w1_rows = join_chunks([
+        bench_bar_row("C", "790,090", "64.4 MiB RSS", "100", false),
+        bench_bar_row("Bitmunk", "693,113", "115.0 MiB · 1.88x Go", "87.7", true),
+        bench_bar_row("Go", "367,710", "84.0 MiB RSS", "46.5", false),
+        bench_bar_row("Node.js", "247,525", "122.0 MiB RSS", "31.3", false),
+        bench_bar_row("PHP", "181,986", "79.2 MiB RSS", "23.0", false),
+        bench_bar_row("Python", "54,576", "99.5 MiB RSS", "6.9", false),
+    ]);
+    let p1_rows = join_chunks([
+        bench_bar_row("C", "539,235", "cold 5.8 ms · 22.1 MiB", "100", false),
+        bench_bar_row("Go", "474,271", "cold 2.9 ms · 22.2 MiB", "88.0", false),
+        bench_bar_row("Bitmunk", "398,762", "cold 4.8 ms · 30.1 MiB", "73.9", true),
+        bench_bar_row("PHP", "124,932", "cold 47.5 ms · 29.0 MiB", "23.2", false),
+        bench_bar_row("Node.js", "104,420", "cold 61.5 ms · 65.2 MiB", "19.4", false),
+        bench_bar_row("Python", "61,493", "cold 63.9 ms · 21.9 MiB", "11.4", false),
+    ]);
+    let tok_rows = join_chunks([
+        bench_bar_row("Python", "29,218", "Gemini 36,334", "27.4", false),
+        bench_bar_row("PHP", "31,120", "Gemini 36,166", "29.2", false),
+        bench_bar_row("Bitmunk", "34,616", "Gemini 43,860 · +tests 44,177", "32.4", true),
+        bench_bar_row("Node.js", "37,357", "Gemini 45,219", "35.0", false),
+        bench_bar_row("Go", "44,750", "Gemini 53,932", "41.9", false),
+        bench_bar_row("C", "106,713", "Gemini 132,397", "100", false),
+    ]);
+    return join_chunks([
+        bench_pane_html("bench-p4", "10,000 HTTP requests at 32 concurrency (median req/s — higher is better). Bitmunk posts the lowest p95 (15.04 ms), lowest p99 (23.01 ms), and fastest cold start (24.3 ms).", p4_rows, true),
+        bench_pane_html("bench-p3", "10,000 signed HMAC-SHA256 webhook requests at 32 concurrency (median req/s — higher is better). Bitmunk delivers the lowest p50 latency (2.72 ms) and 18.2 MiB RSS.", p3_rows, false),
+        bench_pane_html("bench-p2w4", "320,000 log events aggregated across 4 parallel workers (median ev/s — higher is better). Bitmunk beats C by +7.5% at 943,410 ev/s.", p2w4_rows, false),
+        bench_pane_html("bench-p2w1", "320,000 log events processed single-threaded (median ev/s — higher is better). Bitmunk runs 1.88x faster than Go and reaches 87.7% of C.", p2w1_rows, false),
+        bench_pane_html("bench-p1", "50,000 exact decimal double-entry ledger transactions (median tx/s — higher is better). Bitmunk cold-starts in 4.8 ms, beating C (5.8 ms).", p1_rows, false),
+        bench_pane_html("bench-tokens", "Total authored production code tokens across all 4 projects (o200k — lower is better). Bitmunk uses 22.6% fewer tokens than Go and 67.6% fewer than C.", tok_rows, false),
+    ]);
+}
+
+@intent("Render the compact 6-language summary matrix table across all 4 benchmark projects")
+fn bench_table_html() -> Str {
+    return join_chunks([
+        "<div class=\"api-table-wrap\"><table class=\"api-table bench-table\"><thead><tr>",
+        "<th>Language</th><th>P1 Ledger (tx/s)</th><th>P2 Logs w=1 (ev/s)</th><th>P2 Logs w=4 (ev/s)</th><th>P3 Webhook (req/s)</th><th>P4 WebApp (req/s)</th><th>Prod Tokens (o200k / Gemini)</th>",
+        "</tr></thead><tbody>",
+        "<tr class=\"bench-row-bm\"><td><strong>Bitmunk</strong></td><td>398,762</td><td>693,113</td><td>943,410</td><td>5,886</td><td>4,578</td><td>34,616 / 43,860</td></tr>",
+        "<tr><td>C</td><td>539,235</td><td>790,090</td><td>877,614</td><td>7,003</td><td>4,791</td><td>106,713 / 132,397</td></tr>",
+        "<tr><td>Go</td><td>474,271</td><td>367,710</td><td>2,046,873</td><td>4,715</td><td>3,664</td><td>44,750 / 53,932</td></tr>",
+        "<tr><td>PHP</td><td>124,932</td><td>181,986</td><td>440,782</td><td>3,313</td><td>395</td><td>31,120 / 36,166</td></tr>",
+        "<tr><td>Node.js</td><td>104,420</td><td>247,525</td><td>376,806</td><td>1,764</td><td>371</td><td>37,357 / 45,219</td></tr>",
+        "<tr><td>Python</td><td>61,493</td><td>54,576</td><td>142,726</td><td>2,443</td><td>170</td><td>29,218 / 36,334</td></tr>",
+        "</tbody></table></div>",
+        "<p class=\"bench-note\">Median of 5 measured runs after 2 warmups on identical Linux hardware (0 errors across all HTTP runs). Bitmunk achieved 0 syntax, type, or capability errors on Attempt 1 across all 4 projects despite zero LLM pretraining on <code>.bm</code>. Including mandatory inline tests, Bitmunk totals 44,177 o200k tokens &mdash; still fewer than untested Go (44,750).</p>",
+    ]);
+}
+
+@intent("Render the full declarative dual-mode Benchmarks section for bitmunk.ai")
+pub fn benchmarks_section_html() -> Str {
+    let lead = dual_mode_el(
+        "p",
+        "",
+        "Four real-world apps — a double-entry ledger, parallel log pipeline, HMAC webhook API, and concurrent incident web app — built in C, Go, Bitmunk, PHP, Node.js, and Python.",
+        "Median of 5 runs (2 warmups), 24/24 hidden adversarial checks passed Round 1, 0 Attempt-1 syntax/type/capability errors on .bm, measured in throughput, tail latency, RSS, and o200k/Gemini tokens.",
+    );
+    let tabs = join_chunks([
+        "<div class=\"panel bench-panel\">",
+        "<div class=\"bench-panel-top\">",
+        "<div class=\"tab-bar bench-tabs\" role=\"tablist\" aria-label=\"Benchmark workload selector\">",
+        bench_tab_btn("bench-p4", "P4 WebApp", true),
+        bench_tab_btn("bench-p3", "P3 Webhook", false),
+        bench_tab_btn("bench-p2w4", "P2 Logs (w=4)", false),
+        bench_tab_btn("bench-p2w1", "P2 Logs (w=1)", false),
+        bench_tab_btn("bench-p1", "P1 Ledger", false),
+        bench_tab_btn("bench-tokens", "LLM Tokens", false),
+        "</div>",
+        "<span class=\"bench-badge\">24/24 adversarial checks passed &middot; Round 1</span>",
+        "</div>",
+        bench_chart_panes_html(),
+        "</div>",
+    ]);
+    return join_chunks([
+        "<section id=\"benchmarks\" class=\"section\"><div class=\"wrap\">",
+        "<div class=\"sec-head\"><h2>Real-world benchmarks across 6 languages.</h2>",
+        lead,
+        "</div>",
+        bench_kpis_html(),
+        tabs,
+        bench_table_html(),
+        "</div></section>",
+    ]);
+}
+
+test "benchmarks_section_html renders dual-mode copy, KPIs, declarative tabs, panes, and summary matrix" {
+    let html = benchmarks_section_html();
+    assert(html.contains("id=\"benchmarks\""));
+    assert(html.contains("data-mode-human="));
+    assert(html.contains("data-mode-agent="));
+    assert(html.contains("data-bm-tab=\"bench-p4\""));
+    assert(html.contains("id=\"bench-p2w4\""));
+    assert(html.contains("943,410"));
+    assert(html.contains("4,578"));
+    assert(html.contains("2,046,873"));
+    assert(html.contains("34,616 / 43,860"));
+    assert(html.contains("bench-row-bm"));
+}
