@@ -148,6 +148,29 @@ pub fn ec_is_dot_expr(e: BmExpr) -> Bool {
     };
 }
 
+@intent("Push one interpolated f-string argument directly into StrBuf without temp BmStr allocs")
+fn ec_push_f_arg(ce_in: CEmit, sb_name: Str, ev: EVal) -> CEmit {
+    let pty = ec_peel_alias(ce_in.tab, ev.ty);
+    match pty {
+        .TyNamed(n) => {
+            if n == "Int" || n == "Byte" { ce_in.sb.push("    bm_strbuf_push_i64(" + sb_name + ", (int64_t)(" + ev.code + "));\n"); return ce_in; }
+            if n == "Bool" { ce_in.sb.push("    bm_strbuf_push_bool(" + sb_name + ", " + ev.code + ");\n"); return ce_in; }
+            if n == "Float" { ce_in.sb.push("    bm_strbuf_push_f64(" + sb_name + ", " + ev.code + ");\n"); return ce_in; }
+            if n == "Str" { ce_in.sb.push("    bm_strbuf_push_str(" + sb_name + ", " + ev.code + ");\n"); return ce_in; }
+            if ec_is_struct_name(ce_in.tab, n) || ec_is_enum_name(ce_in.tab, n) {
+                ce_in.sb.push("    __bm_write_json_" + ec_mangle(n) + "(" + sb_name + ", " + ev.code + ");\n");
+                return ce_in;
+            }
+        },
+        .TyScore(_, _) => { ce_in.sb.push("    bm_strbuf_push_i64(" + sb_name + ", (int64_t)(" + ev.code + "));\n"); return ce_in; },
+        .TyUntrusted(inner) => { return ec_push_f_arg(ce_in, sb_name, EVal { ce: ce_in, code: "(" + ev.code + ").value", ty: inner }); },
+        _ => {},
+    }
+    let sv = ec_val_to_bm_str(ce_in, ev);
+    sv.ce.sb.push("    bm_strbuf_push_str(" + sb_name + ", " + sv.code + ");\n");
+    return sv.ce;
+}
+
 @intent("Emit C11 BmStr concatenation for f\"...\" interpolated strings")
 pub fn ec_emit_f_str(ce_in: CEmit, lit_parts: List<Str>, arg_vals: List<EVal>) -> EVal {
     if arg_vals.len() <= 1 {
@@ -156,18 +179,14 @@ pub fn ec_emit_f_str(ce_in: CEmit, lit_parts: List<Str>, arg_vals: List<EVal>) -
     }
     let id = ec_fresh_tmp(ce_in, "fstr");
     var ce = id.ce;
-    ce.sb.push("    BmStrBuf* " + id.name + "_sb = bm_strbuf_new();\n");
+    ce.sb.push("    uint8_t " + id.name + "_sbuf[256]; BmStrBuf " + id.name + "_sbv = { " + id.name + "_sbuf, 0ULL, 256ULL, 2ULL }; BmStrBuf* " + id.name + "_sb = &" + id.name + "_sbv;\n");
     var i = 1;
     while i < lit_parts.len() {
-        if lit_parts[i] != "" { ce.sb.push("    bm_strbuf_push_str(" + id.name + "_sb, " + ec_bm_str(lit_parts[i]) + ");\n"); }
-        if i < arg_vals.len() {
-            let sv = ec_val_to_bm_str(ce, arg_vals[i]);
-            ce = sv.ce;
-            ce.sb.push("    bm_strbuf_push_str(" + id.name + "_sb, " + sv.code + ");\n");
-        }
+        if lit_parts[i] != "" { ce.sb.push("    bm_strbuf_push_cstr(" + id.name + "_sb, " + ec_c_str(lit_parts[i]) + ");\n"); }
+        if i < arg_vals.len() { ce = ec_push_f_arg(ce, id.name + "_sb", arg_vals[i]); }
         i = i + 1;
     }
-    ce.sb.push("    BmStr " + id.name + " = bm_strbuf_finish(" + id.name + "_sb); bm_strbuf_free(" + id.name + "_sb);\n");
+    ce.sb.push("    BmStr " + id.name + " = bm_strbuf_finish(" + id.name + "_sb); bm_strbuf_drop_stack(" + id.name + "_sb);\n");
     return EVal { ce: ce, code: id.name, ty: .TyNamed("Str") };
 }
 
@@ -312,15 +331,139 @@ pub fn ec_hoist_match_binds(ace_in: CEmit, pat: BmPat, scr_name: Str, scr_ty: Bm
     return ace;
 }
 
-test "emit_c_hoist emits env structs closures par par_map race f-strings calls and try" {
+@intent("Conservatively test whether a type may transitively contain a Json handle")
+pub fn ec_type_has_json(tab: SymTab, ty: BmType, depth: Int) -> Bool {
+    if depth >= 8 { return true; }
+    return match ec_peel_alias(tab, ty) {
+        .TyNamed(n) => {
+            if n == "Json" || n.starts_with("__bm_par_res_") { return true; }
+            var i = 1;
+            while i < tab.structs.len() {
+                if tab.structs[i].name == n {
+                    var fi = 1;
+                    while fi < tab.structs[i].fields.len() { if ec_type_has_json(tab, tab.structs[i].fields[fi].ty, depth + 1) { return true; } fi = fi + 1; }
+                    return false;
+                }
+                i = i + 1;
+            }
+            i = 1;
+            while i < tab.enums.len() {
+                if tab.enums[i].name == n {
+                    var vi = 1;
+                    while vi < tab.enums[i].variants.len() {
+                        var fi = 1;
+                        while fi < tab.enums[i].variants[vi].fields.len() { if ec_type_has_json(tab, tab.enums[i].variants[vi].fields[fi], depth + 1) { return true; } fi = fi + 1; }
+                        vi = vi + 1;
+                    }
+                    return false;
+                }
+                i = i + 1;
+            }
+            yield false;
+        },
+        .TyList(a) => ec_type_has_json(tab, a, depth + 1),
+        .TySet(a) => ec_type_has_json(tab, a, depth + 1),
+        .TyOption(a) => ec_type_has_json(tab, a, depth + 1),
+        .TyResult(o, e) => ec_type_has_json(tab, o, depth + 1) || ec_type_has_json(tab, e, depth + 1),
+        .TyMap(k, v) => ec_type_has_json(tab, k, depth + 1) || ec_type_has_json(tab, v, depth + 1),
+        .TyUntrusted(a) => ec_type_has_json(tab, a, depth + 1),
+        .TySecret(a) => ec_type_has_json(tab, a, depth + 1),
+        .TyDecision(a) => ec_type_has_json(tab, a, depth + 1),
+        _ => false,
+    };
+}
+
+@intent("Check whether any expression in a 1-indexed list may allocate a BmJson root")
+fn ec_exprs_may_alloc_json(tab: SymTab, xs: List<BmExpr>, d: Int) -> Bool {
+    var i = 1;
+    while i < xs.len() { if ec_expr_may_alloc_json(tab, xs[i], d) { return true; } i = i + 1; }
+    return false;
+}
+
+@intent("Check whether named function call may transitively allocate BmJson roots")
+fn ec_fn_may_alloc_json(tab: SymTab, nm: Str, d: Int) -> Bool {
+    if nm == "Ok" || nm == "Err" || nm == "Some" || nm == "assert" || nm == "assert_eq" || nm == "print" || nm == "println" { return false; }
+    if d >= 6 { return true; }
+    var i = 1;
+    while i < tab.fns.len() { if tab.fns[i].name == nm { return ec_stmts_may_alloc_json(tab, tab.fns[i].body, d + 1); } i = i + 1; }
+    return true;
+}
+
+@intent("Return true if expression may call Json.* or a user function allocating BmJson")
+fn ec_expr_may_alloc_json(tab: SymTab, e: BmExpr, d: Int) -> Bool {
+    return match e {
+        .ECall(nm, args) => ec_fn_may_alloc_json(tab, nm, d) || ec_exprs_may_alloc_json(tab, args, d),
+        .ECallGen(nm, _, args) => ec_fn_may_alloc_json(tab, nm, d) || ec_exprs_may_alloc_json(tab, args, d),
+        .EDecide(_, _, _) => true, .EAnswer(_, _, _) => true, .EPar(_, _, _) => true, .EParMap(_, _, _, _, _, _) => true, .ERace(_, _, _) => true,
+        .EMethod(obj, _, args) => (match obj { .EIdent(n) => n == "Json" || n == "json", _ => false }) || ec_expr_may_alloc_json(tab, obj, d) || ec_exprs_may_alloc_json(tab, args, d),
+        .EMethodGen(obj, _, _, args) => (match obj { .EIdent(n) => n == "Json" || n == "json", _ => false }) || ec_expr_may_alloc_json(tab, obj, d) || ec_exprs_may_alloc_json(tab, args, d),
+        .EUnary(_, x) => ec_expr_may_alloc_json(tab, x, d), .ETry(x) => ec_expr_may_alloc_json(tab, x, d),
+        .EField(x, _) => ec_expr_may_alloc_json(tab, x, d), .EProbe(x) => ec_expr_may_alloc_json(tab, x, d),
+        .EBinary(_, l, r) => ec_expr_may_alloc_json(tab, l, d) || ec_expr_may_alloc_json(tab, r, d),
+        .EIndex(l, r) => ec_expr_may_alloc_json(tab, l, d) || ec_expr_may_alloc_json(tab, r, d),
+        .EList(es) => ec_exprs_may_alloc_json(tab, es, d),
+        .EStructLit(_, fs) => { var i = 1; while i < fs.len() { if ec_expr_may_alloc_json(tab, fs[i].value, d) { return true; } i = i + 1; } yield false; },
+        .ETaggedStr(_, ps) => { var i = 1; while i < ps.len() { if ps[i].is_expr && ec_expr_may_alloc_json(tab, ps[i].expr, d) { return true; } i = i + 1; } yield false; },
+        .EClosure(_, _, _, b) => ec_expr_may_alloc_json(tab, b, d),
+        .EIf(c, ts, he, es) => ec_expr_may_alloc_json(tab, c, d) || ec_stmts_may_alloc_json(tab, ts, d) || (he && ec_stmts_may_alloc_json(tab, es, d)),
+        .EMatch(sc, arms) => { if ec_expr_may_alloc_json(tab, sc, d) { return true; } var i = 1; while i < arms.len() { if ec_expr_may_alloc_json(tab, arms[i].body, d) { return true; } i = i + 1; } yield false; },
+        .EBlock(ss) => ec_stmts_may_alloc_json(tab, ss, d),
+        _ => false,
+    };
+}
+
+@intent("Return true if statement list may allocate BmJson handles (false keeps pure loops clean)")
+pub fn ec_stmts_may_alloc_json(tab: SymTab, ss: List<BmStmt>, d: Int) -> Bool {
+    var i = 1;
+    while i < ss.len() {
+        let hit = match ss[i] {
+            .SLet(_, _, _, _, v) => ec_expr_may_alloc_json(tab, v, d),
+            .SAssign(l, r) => ec_expr_may_alloc_json(tab, l, d) || ec_expr_may_alloc_json(tab, r, d),
+            .SReturn(hv, v) => hv && ec_expr_may_alloc_json(tab, v, d),
+            .SYield(v) => ec_expr_may_alloc_json(tab, v, d),
+            .SWhile(c, invs, b) => ec_expr_may_alloc_json(tab, c, d) || ec_exprs_may_alloc_json(tab, invs, d) || ec_stmts_may_alloc_json(tab, b, d),
+            .SFor(_, it, b) => ec_expr_may_alloc_json(tab, it, d) || ec_stmts_may_alloc_json(tab, b, d),
+            .SDefer(b) => ec_stmts_may_alloc_json(tab, b, d),
+            .SExpr(ex, _) => ec_expr_may_alloc_json(tab, ex, d),
+            _ => false,
+        };
+        if hit { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Push loop boundary mark and optional per-iteration BmJson scope defer when statically sound")
+pub fn ec_enter_loop_json_scope(ce_in: CEmit, body: List<BmStmt>) -> CEmit {
+    let ce0 = ec_push_loop_mark(ce_in);
+    if ec_find_var(ce_in, "__yield__") >= 1 || ec_type_has_json(ce_in.tab, ce_in.cur_ret, 0) { return ce0; }
+    var i = 1;
+    while i < ce_in.var_names.len() {
+        let nm = ce_in.var_names[i];
+        if nm != "" && nm != "__defer__" && nm != "__loop__" && !nm.starts_with("__parf::") && ec_type_has_json(ce_in.tab, ce_in.var_types[i], 0) { return ce0; }
+        i = i + 1;
+    }
+    if !ec_stmts_may_alloc_json(ce_in.tab, body, 0) { return ce0; }
+    let jmk = ec_fresh_tmp(ce0, "jmk");
+    jmk.ce.sb.push("    uint64_t " + jmk.name + " = bm_json_scope_mark();\n");
+    return ec_push_defer(jmk.ce, "    bm_json_scope_release(" + jmk.name + ");\n");
+}
+
+@intent("Emit per-iteration BmJson scope defer unless loop body ends with an unconditional jump")
+pub fn ec_exit_loop_json_scope(ce: CEmit, body: List<BmStmt>) {
+    let n = body.len();
+    let ended_jump = match n > 1 { true => match body[n - 1] { .SReturn(_, _) => true, .SYield(_) => true, .SBreak => true, .SContinue => true, _ => false }, false => false };
+    if !ended_jump { ec_emit_defers_to_loop(ce); }
+}
+
+test "emit_c_hoist emits env structs closures par par_map race f-strings json scopes and try" {
     let tab = ec_build_symtab([ast_empty_module("", "")]);
     let ce0 = CEmit { sb: StrBuf.new(), hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1, var_names: [""], var_cnames: [""], var_types: [.TyUnit], cur_ret: .TyResult(.TyNamed("Int"), .TyNamed("Str")), cur_file: "t.bm", in_test: false };
     let ce1 = ec_bind_var(ce0, "x", "_v_x", .TyNamed("Int"));
     let cap = ec_hoist_capture_env(ce1, "par");
     ec_hoist_emit_closure_fn(cap.ce.hoist_sb, "__bm_c_1", cap.env_struct, "BmStr", "BmStr", "    return _arg0;\n");
     ec_hoist_emit_task_fn(cap.ce.hoist_sb, "__bm_par_task_" + cap.hid + "_0", cap.env_struct, "int64_t", "", "1LL");
-    var fns: List<Str> = [""]; fns.push("a");
-    var ftys: List<BmType> = [.TyUnit]; ftys.push(.TyNamed("Int"));
+    var fns: List<Str> = [""]; fns.push("a"); var ftys: List<BmType> = [.TyUnit]; ftys.push(.TyNamed("Int"));
     let pv = ec_hoist_emit_par_call(cap.ce, cap.hid, cap.env_var, fns, ftys, "__bm_dur_ns(1000LL)");
     let pm = ec_hoist_emit_par_map_call(pv.ce, cap.env_var, "__bm_m", "xs", .TyNamed("Str"), .TyNamed("Int"), "4ULL", "__bm_dur_ns(1000LL)");
     let rc = ec_hoist_emit_race_call(pm.ce, cap.hid, cap.env_var, 1, .TyNamed("Int"), "__bm_dur_ns(1000LL)");
@@ -334,12 +477,19 @@ test "emit_c_hoist emits env structs closures par par_map race f-strings calls a
     var binds: List<Str> = [""]; binds.push("v");
     let bce0 = ec_hoist_match_binds(tryv.ce, BmPat { kind: "builtin_var", name: "Ok", var_name: "Ok", binds: binds }, "s", .TyResult(.TyNamed("Int"), .TyNamed("Str")));
     let bce = ec_hoist_match_binds(bce0, BmPat { kind: "ident", name: "c", var_name: "", binds: [""] }, "s2", .TyNamed("Str"));
+    assert(ec_type_has_json(tab, .TyResult(.TyNamed("Json"), .TyNamed("Str")), 0), "Result<Json, Str> has json");
+    assert(!ec_type_has_json(tab, .TyNamed("Int"), 0), "Int has no json");
+    let pure_body: List<BmStmt> = [.SBreak, .SExpr(.EMethod(.EIdent("b"), "byte_at", [.ENone, .ELitInt(0)]), true)];
+    let json_body: List<BmStmt> = [.SBreak, .SExpr(.EMethod(.EIdent("Json"), "parse", [.ENone, .ELitStr("{}")]), true)];
+    assert(!ec_stmts_may_alloc_json(tab, pure_body, 0) && ec_stmts_may_alloc_json(tab, json_body, 0), "json alloc scan works");
+    let lce_skip = ec_enter_loop_json_scope(bce, pure_body); ec_exit_loop_json_scope(lce_skip, pure_body);
+    let lce_on = ec_enter_loop_json_scope(lce_skip, json_body); ec_exit_loop_json_scope(lce_on, json_body);
     assert(ec_find_var(bce, "c") >= 1, "ident pattern bound");
     assert_eq(ec_hoist_lvalue(bce, .EIdent("x")), "_v_x");
     assert_eq(ast_type_key(ec_lvalue_ty(bce, .EIdent("x"))), "Int");
-    let hc = bce.hoist_sb.finish();
-    let sc = bce.sb.finish();
-    assert(sc.contains("bm_strbuf_finish("), "f-string emitted");
+    let hc = lce_on.hoist_sb.finish(); let sc = lce_on.sb.finish();
+    assert(sc.contains("bm_strbuf_push_i64(") && sc.contains("bm_strbuf_finish("), "direct f-string emitted");
+    assert(sc.contains("bm_json_scope_mark()") && sc.contains("bm_json_scope_release("), "loop json scope emitted");
     assert(sc.contains("_b_c_"), "ident pattern binding emitted");
     assert(hc.contains("__bm_par_res_1_1") && sc.contains("bm_par_run(") && sc.contains("bm_par_map_run(") && sc.contains("bm_race_run("), "hoist calls emitted");
 }

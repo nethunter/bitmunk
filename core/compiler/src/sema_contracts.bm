@@ -80,7 +80,7 @@ fn sc_lookup_ret_ty(idx: ScIndex, name: Str) -> BmType {
 
 @intent("Check whether identifier is a forbidden capability namespace in contracts")
 fn sc_is_cap_ns(ns: Str) -> Bool {
-    return ns == "io" || ns == "fs" || ns == "net" || ns == "http" || ns == "env" || ns == "proc" || ns == "crypto" || ns == "secret" || ns == "Secret";
+    return ns == "io" || ns == "fs" || ns == "net" || ns == "http" || ns == "env" || ns == "proc" || ns == "crypto" || ns == "cache" || ns == "secret" || ns == "Secret";
 }
 
 @intent("Check whether direct call name is forbidden as impure in contracts")
@@ -90,7 +90,7 @@ fn sc_is_impure_call(name: Str) -> Bool {
 
 @intent("Check whether method name mutates receiver state")
 fn sc_is_mut_meth(meth: Str) -> Bool {
-    return meth == "push" || meth == "insert" || meth == "set" || meth == "pop" || meth == "remove" || meth == "clear" || meth == "append";
+    return meth == "push" || meth == "push_html" || meth == "push_json" || meth == "insert" || meth == "set" || meth == "sort" || meth == "extend" || meth == "pop" || meth == "remove" || meth == "clear" || meth == "append";
 }
 
 @intent("Check whether method name is a pure built-in supported by contract evaluators")

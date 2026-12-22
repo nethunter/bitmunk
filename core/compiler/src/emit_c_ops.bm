@@ -138,6 +138,82 @@ pub fn ec_emit_unaryop(ce: CEmit, op: Str, val: EVal) -> EVal {
     return EVal { ce: ce, code: "bm_checked_neg_i64((int64_t)(" + val.code + "), __FILE__, __LINE__)", ty: .TyNamed("Int") };
 }
 
+@intent("Check whether an AST leaf is statically known to produce Str")
+fn eco_leaf_is_str(ce: CEmit, e: BmExpr) -> Bool {
+    return match e {
+        .ELitStr(_) => true,
+        .ETaggedStr(t, _) => t == "f",
+        .EIdent(n) => { let ix = ec_find_var(ce, n); yield ix >= 1 && eco_named(ce.tab, ce.var_types[ix]) == "Str"; },
+        .EField(o, f) => match o {
+            .EIdent(vn) => { let ix = ec_find_var(ce, vn); yield ix >= 1 && eco_named(ce.tab, ec_lookup_field_ty_ce(ce, ce.var_types[ix], f)) == "Str"; },
+            _ => false,
+        },
+        .ECall(nm, _) => eco_named(ce.tab, ec_lookup_fn_ret(ce.tab, nm)) == "Str",
+        .EMethod(_, m, _) => m == "slice" || m == "trim" || m == "to_lower" || m == "from_int" || m == "stringify" || m == "to_str",
+        _ => false,
+    };
+}
+
+@intent("Recursively check whether any leaf of an Add tree is statically Str")
+fn eco_add_has_str(ce: CEmit, e: BmExpr) -> Bool {
+    return match e {
+        .EBinary(op, a, b) => op == .Add && (eco_add_has_str(ce, a) || eco_add_has_str(ce, b)),
+        _ => eco_leaf_is_str(ce, e),
+    };
+}
+
+@intent("Return true if Add expression is a 3+ operand Str concatenation chain")
+pub fn ec_is_str_add_chain(ce: CEmit, l: BmExpr, r: BmExpr) -> Bool {
+    let nested = (match l { .EBinary(op, _, _) => op == .Add, _ => false }) || (match r { .EBinary(op, _, _) => op == .Add, _ => false });
+    return nested && (eco_add_has_str(ce, l) || eco_add_has_str(ce, r));
+}
+
+@intent("Flatten nested Add operands left-to-right into a 1-indexed BmExpr list")
+fn eco_push_add_parts(e: BmExpr, out: List<BmExpr>) -> List<BmExpr> {
+    var acc = out;
+    match e {
+        .EBinary(op, a, b) => {
+            if op == .Add {
+                acc = eco_push_add_parts(a, acc);
+                acc = eco_push_add_parts(b, acc);
+                return acc;
+            }
+        },
+        _ => {},
+    }
+    acc.push(e);
+    return acc;
+}
+
+@intent("Collect all operands of a nested Add chain in evaluation order")
+pub fn ec_collect_add_chain(l: BmExpr, r: BmExpr) -> List<BmExpr> {
+    var out: List<BmExpr> = [.ENone];
+    out = eco_push_add_parts(l, out);
+    out = eco_push_add_parts(r, out);
+    return out;
+}
+
+@intent("Emit a flattened Str concatenation chain using a single stack-SBO BmStrBuf")
+pub fn ec_emit_str_concat_vals(ce_in: CEmit, parts: List<BmExpr>, evals: List<EVal>) -> EVal {
+    let id = ec_fresh_tmp(ce_in, "scat");
+    let ce = id.ce;
+    ce.sb.push("    uint8_t " + id.name + "_sbuf[256]; BmStrBuf " + id.name + "_sbv = { " + id.name + "_sbuf, 0ULL, 256ULL, 2ULL }; BmStrBuf* " + id.name + "_sb = &" + id.name + "_sbv;\n");
+    var i = 1;
+    while i < parts.len() {
+        match parts[i] {
+            .ELitStr(lit) => {
+                if lit != "" { ce.sb.push("    bm_strbuf_push_str(" + id.name + "_sb, " + ec_bm_str(lit) + ");\n"); }
+            },
+            _ => {
+                ce.sb.push("    bm_strbuf_push_str(" + id.name + "_sb, " + evals[i].code + ");\n");
+            },
+        }
+        i = i + 1;
+    }
+    ce.sb.push("    BmStr " + id.name + " = bm_strbuf_finish(" + id.name + "_sb); bm_strbuf_drop_stack(" + id.name + "_sb);\n");
+    return EVal { ce: ce, code: id.name, ty: .TyNamed("Str") };
+}
+
 @intent("Emit type-aware C11 assert_eq check for tests and runtime assertions")
 pub fn ec_emit_assert_eq(ce: CEmit, lv: EVal, rv: EVal, line: Int) -> EVal {
     let afn = match ce.in_test { true => "__bm_test_assert", false => "bm_assert" };
@@ -208,4 +284,18 @@ test "emit_c_ops emits decimal, uuid, bytes, float, string, duration, unary, and
     assert_eq(ec_emit_unaryop(pce, "-", i1).code, "(-(int64_t)(a))");
     let pce11 = ec_bind_var(pce, "__parf::__line__", "11", .TyUnit);
     assert(ec_emit_binop(pce11, "+", i1, i2).code.contains("bm_checked_add_i64"), "other line stays checked");
+    let ce_sc = ec_bind_var(ce, "u", "_v_u", .TyNamed("Str"));
+    let ch_l: BmExpr = .EBinary(.Add, .EIdent("u"), .ELitStr(":"));
+    let ch_r: BmExpr = .ELitStr("ok");
+    assert(ec_is_str_add_chain(ce_sc, ch_l, ch_r), "3-part Str+ chain detected");
+    assert(!ec_is_str_add_chain(ce_sc, .EBinary(.Add, .ELitInt(1), .ELitInt(2)), .ELitInt(3)), "Int+ chain ignored");
+    let ps = ec_collect_add_chain(ch_l, ch_r);
+    assert_eq(ps.len(), 4);
+    var evs: List<EVal> = [ec_seed_eval(ce_sc)];
+    evs.push(EVal { ce: ce_sc, code: "_v_u", ty: .TyNamed("Str") });
+    evs.push(EVal { ce: ce_sc, code: "", ty: .TyNamed("Str") });
+    evs.push(EVal { ce: ce_sc, code: "", ty: .TyNamed("Str") });
+    let scv = ec_emit_str_concat_vals(ce_sc, ps, evs);
+    let sco = scv.ce.sb.finish();
+    assert(sco.contains("_sbuf[256]") && sco.contains("bm_strbuf_push_str(") && sco.contains("bm_strbuf_drop_stack("), "flattened Str+ chain emits stack StrBuf");
 }

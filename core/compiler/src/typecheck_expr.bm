@@ -288,7 +288,7 @@ fn tc_infer_static_method(ctx: TcCtx, ns: Str, meth: Str, args: List<BmExpr>) ->
         if meth == "exists" || meth == "is_dir" { return .TyNamed("Bool"); }
         if meth == "read_to_str" || meth == "canonicalize" { return .TyResult(str_ty, str_ty); }
         if meth == "read_bytes" { return .TyResult(.TyNamed("Bytes"), str_ty); }
-        if meth == "write_str" || meth == "write_bytes" || meth == "mkdir_all" || meth == "remove_file" { return .TyResult(unit_ty, str_ty); }
+        if meth == "write_str" || meth == "write_bytes" || meth == "mkdir_all" || meth == "remove_file" || meth == "rename" || meth == "link" { return .TyResult(unit_ty, str_ty); }
         if meth == "read_dir" { return .TyResult(.TyList(str_ty), str_ty); }
         if meth == "mtime_ms" { return .TyNamed("Int"); }
     }
@@ -321,8 +321,18 @@ fn tc_infer_static_method(ctx: TcCtx, ns: Str, meth: Str, args: List<BmExpr>) ->
         if meth == "v4" { return .TyNamed("Uuid"); }
         if meth == "parse" { return .TyResult(.TyNamed("Uuid"), str_ty); }
     }
-    if ns == "Instant" && meth == "now" { return .TyNamed("Instant"); }
+    if ns == "Instant" {
+        if meth == "now" { return .TyNamed("Instant"); }
+        if meth == "unix_ms" || meth == "unix_sec" { return .TyNamed("Int"); }
+    }
     if ns == "Set" && meth == "new" { return .TySet(str_ty); }
+    if ns == "cache" {
+        if meth == "get" { return .TyOption(str_ty); }
+        if meth == "contains" || meth == "put_if_absent" || meth == "put_scored_if_absent" || meth == "remove" { return .TyNamed("Bool"); }
+        if meth == "len" || meth == "version" || meth == "lock_key" { return .TyNamed("Int"); }
+        if meth == "put" || meth == "put_scored" || meth == "clear" || meth == "unlock_key" { return unit_ty; }
+        if meth == "values" || meth == "keys" { return .TyList(str_ty); }
+    }
     return tc_unknown();
 }
 
@@ -342,17 +352,18 @@ fn tc_infer_method(ctx: TcCtx, recv: BmExpr, meth: Str, args: List<BmExpr>) -> B
     }
     if meth == "validate" { return match rty { .TyUntrusted(el) => .TyResult(el, .TyNamed("Str")), _ => tc_unknown() }; }
     if meth == "expose" { return match rty { .TySecret(el) => el, _ => tc_unknown() }; }
-    if meth == "len" || meth == "byte_at" || meth == "kind" || meth == "elapsed_ms" { return .TyNamed("Int"); }
+    if meth == "push" || meth == "push_str" || meth == "push_html" || meth == "push_json" || meth == "set" || meth == "sort" || meth == "extend" { return .TyUnit; }
+    if meth == "len" || meth == "byte_at" || meth == "find_byte" || meth == "hash" || meth == "kind" || meth == "elapsed_ms" { return .TyNamed("Int"); }
     if meth == "is_empty" || meth == "is_some" || meth == "is_none" || meth == "is_ok" || meth == "is_err" || meth == "contains" || meth == "starts_with" || meth == "ends_with" || meth == "is_arg_tainted" { return .TyNamed("Bool"); }
-    if meth == "trim" || meth == "slice" || meth == "to_str" || meth == "to_json" || meth == "stringify" || meth == "render" || meth == "tag_name" {
+    if meth == "trim" || meth == "to_lower" || meth == "html_escape" || meth == "json_escape" || meth == "json_quote" || meth == "slice" || meth == "to_str" || meth == "to_json" || meth == "stringify" || meth == "render" || meth == "tag_name" {
         return match rty { .TyNamed(n) => if n == "Bytes" && meth == "slice" { .TyNamed("Bytes") } else { .TyNamed("Str") }, _ => .TyNamed("Str") };
     }
     if meth == "char_at" { return .TyNamed("Char"); }
-    if meth == "parse_int" || meth == "as_int" { return .TyOption(.TyNamed("Int")); }
+    if meth == "parse_int" || meth == "as_int" || meth == "find" { return .TyOption(.TyNamed("Int")); }
     if meth == "parse_float" || meth == "as_float" { return .TyOption(.TyNamed("Float")); }
     if meth == "as_str" { return .TyOption(.TyNamed("Str")); }
     if meth == "as_bool" { return .TyOption(.TyNamed("Bool")); }
-    if meth == "obj_keys" || meth == "parts" || meth == "args" { return .TyList(.TyNamed("Str")); }
+    if meth == "obj_keys" || meth == "parts" || meth == "args" || meth == "split" { return .TyList(.TyNamed("Str")); }
     if meth == "get_field" || meth == "at" { return .TyNamed("Json"); }
     if meth == "gzip" { return .TyNamed("Bytes"); }
     if meth == "finish" {

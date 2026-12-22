@@ -111,7 +111,6 @@ dependencies = [
 name = "bm-core"
 version = "0.1.0"
 dependencies = [
- "indexmap",
  "libc",
  "rust_decimal",
  "serde_json",

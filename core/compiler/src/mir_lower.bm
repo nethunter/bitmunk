@@ -196,6 +196,7 @@ fn ml_cap_for_ns(ns: Str, meth: Str) -> Str {
     if ns == "env" { return "env"; }
     if ns == "proc" { return "proc"; }
     if ns == "crypto" { return "crypto"; }
+    if ns == "cache" { return "cache"; }
     if ns == "Secret" && meth == "expose" { return "secret.expose"; }
     return "";
 }

@@ -241,7 +241,7 @@ pub fn ec_emit_preamble(sb: StrBuf, uses_ai: Bool, is_test: Bool) {
     sb.push("static inline BmList* __bm_interp_parts(BmInterp ip) { BmList* out=bm_list_new(sizeof(BmStr)); for(uint64_t i=0;i<ip.parts_len;i++){ BmStr s=ip.parts[i]; bm_list_push(&out,&s); } return out; }\n");
     sb.push("static inline BmList* __bm_interp_args(BmInterp ip) { BmList* out=bm_list_new(sizeof(BmStr)); for(uint64_t i=0;i<ip.args_len;i++){ BmStr s=ip.args[i]; bm_list_push(&out,&s); } return out; }\n");
     sb.push("static inline bool __bm_interp_tainted(BmInterp ip, int64_t idx) { if(idx<0||(uint64_t)idx>=ip.args_len||!ip.arg_tainted) return false; return ip.arg_tainted[idx]!=0; }\n");
-    sb.push("static inline void __bm_cov_hit(uint64_t id, size_t max_c, _Atomic uint64_t* cnt) { if (id < max_c) atomic_fetch_add_explicit(&cnt[id], 1ULL, memory_order_relaxed); }\n\n");
+    sb.push("#ifdef BM_NO_LIVENESS\nstatic inline void __bm_cov_hit(uint64_t id, size_t max_c, _Atomic uint64_t* cnt) { (void)id; (void)max_c; (void)cnt; }\n#else\nstatic inline void __bm_cov_hit(uint64_t id, size_t max_c, _Atomic uint64_t* cnt) { if (id < max_c && atomic_load_explicit(&cnt[id], memory_order_relaxed) == 0ULL) atomic_fetch_add_explicit(&cnt[id], 1ULL, memory_order_relaxed); }\n#endif\n\n");
     if is_test {
         sb.push("static jmp_buf __bm_test_jmp;\nstatic bool __bm_test_failed = false;\nstatic char __bm_test_fail_msg[1024];\n");
         sb.push("static inline void __bm_test_assert(bool cond, const char* msg, const char* file, int32_t line) {\n");

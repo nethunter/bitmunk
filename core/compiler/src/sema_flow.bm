@@ -286,7 +286,7 @@ fn sf_check_method(ctx_in: SfCtx, recv: BmExpr, meth: Str, args: List<BmExpr>) -
         return ctx;
     }
     let rty = st_peel_alias(ctx.aliases, sf_infer_ty(ctx, recv));
-    if (meth == "push" || meth == "insert" || meth == "set") && !sf_is_buf_ty(ctx.aliases, rty) {
+    if (meth == "push" || meth == "insert" || meth == "set" || meth == "sort" || meth == "extend") && !sf_is_buf_ty(ctx.aliases, rty) {
         let root = sf_lvalue_root(recv); let ix = sf_find_bind_idx(ctx.binds, root);
         if ix >= 1 && !ctx.binds[ix].is_var { ctx = sf_err(ctx, "E_IMMUTABLE_BINDING", "cannot call '." + meth + "(...)' on read-only 'let' binding '" + root + "'; declare with 'var'"); }
     }

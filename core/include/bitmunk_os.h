@@ -23,6 +23,8 @@ bool bm_fs_exists(BmStr path);
 bool bm_fs_read_dir(BmStr path, BmList** out_entries, BmStr* out_err);
 bool bm_fs_is_dir(BmStr path);
 bool bm_fs_remove_file(BmStr path, BmStr* out_err);
+bool bm_fs_rename(BmStr src, BmStr dst, BmStr* out_err);
+bool bm_fs_hard_link(BmStr src, BmStr dst, BmStr* out_err);
 int64_t bm_fs_mtime_ms(BmStr path);
 bool bm_fs_canonicalize(BmStr path, BmStr* out_val, BmStr* out_err);
 

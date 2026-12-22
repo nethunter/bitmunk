@@ -1,13 +1,14 @@
 //! OS, IO, filesystem, environment, CLI argument, and subprocess helpers for Bitmunk (`bm-os`).
 
 use std::ffi::c_void;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
 use bm_core::{
-    bm_bytes_from_raw, bm_list_get, bm_list_len, bm_list_new, bm_list_push, bm_list_release,
+    bm_arc_alloc, bm_arc_release, bm_bytes_from_raw, bm_list_from_bm_strs, bm_list_get,
+    bm_list_len, bm_list_new, bm_list_push, bm_list_release, bm_str_release, is_valid_utf8_fast,
     list_elem_size, write_err, BmBytes, BmList, BmStr,
 };
 
@@ -31,19 +32,117 @@ pub extern "C" fn bm_io_eprintln(msg: BmStr) {
     let _ = err.flush();
 }
 
+fn with_path<R>(s: BmStr, f: impl FnOnce(&Path) -> R) -> R {
+    if let Ok(utf8) = std::str::from_utf8(s.as_bytes()) {
+        f(Path::new(utf8))
+    } else {
+        let owned = s.as_str_lossy();
+        f(Path::new(owned.as_ref()))
+    }
+}
+
+fn read_file_single_alloc(path: &Path) -> std::io::Result<BmBytes> {
+    let mut file = std::fs::File::open(path)?;
+    let meta_len = file
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+    if meta_len > 0 {
+        let arc = unsafe { bm_arc_alloc(meta_len, None) };
+        let dst = unsafe { std::slice::from_raw_parts_mut(arc as *mut u8, meta_len) };
+        let mut filled = 0usize;
+        while filled < meta_len {
+            match file.read(&mut dst[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    unsafe { bm_arc_release(arc) };
+                    return Err(e);
+                }
+            }
+        }
+        if filled < meta_len {
+            if filled == 0 {
+                unsafe { bm_arc_release(arc) };
+                return Ok(BmBytes::empty());
+            }
+            return Ok(BmBytes {
+                ptr: arc as *const u8,
+                len: filled as u64,
+                arc,
+            });
+        }
+        let mut probe = [0u8; 1];
+        loop {
+            match file.read(&mut probe) {
+                Ok(0) => {
+                    return Ok(BmBytes {
+                        ptr: arc as *const u8,
+                        len: filled as u64,
+                        arc,
+                    });
+                }
+                Ok(n) => {
+                    let mut vec = Vec::with_capacity(filled + n + 4096);
+                    vec.extend_from_slice(&dst[..filled]);
+                    vec.extend_from_slice(&probe[..n]);
+                    unsafe { bm_arc_release(arc) };
+                    file.read_to_end(&mut vec)?;
+                    return Ok(unsafe { bm_bytes_from_raw(vec.as_ptr(), vec.len() as u64) });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    unsafe { bm_arc_release(arc) };
+                    return Err(e);
+                }
+            }
+        }
+    }
+    let mut vec = Vec::new();
+    file.read_to_end(&mut vec)?;
+    if vec.is_empty() {
+        Ok(BmBytes::empty())
+    } else {
+        Ok(unsafe { bm_bytes_from_raw(vec.as_ptr(), vec.len() as u64) })
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn bm_fs_read_to_str(
     path: BmStr,
     out_content: *mut BmStr,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    match std::fs::read_to_string(&p) {
-        Ok(content) => {
-            if !out_content.is_null() {
-                unsafe { *out_content = BmStr::from_rust_str(&content) };
+    let res = with_path(path, read_file_single_alloc);
+    match res {
+        Ok(bytes) => {
+            if is_valid_utf8_fast(bytes.as_bytes()) {
+                if !out_content.is_null() {
+                    unsafe {
+                        *out_content = BmStr {
+                            ptr: bytes.ptr,
+                            len: bytes.len,
+                            arc: bytes.arc,
+                        };
+                    }
+                } else if !bytes.arc.is_null() {
+                    unsafe { bm_arc_release(bytes.arc) };
+                }
+                true
+            } else {
+                let msg = match std::str::from_utf8(bytes.as_bytes()) {
+                    Err(e) => e.to_string(),
+                    Ok(_) => "invalid UTF-8".to_string(),
+                };
+                if !bytes.arc.is_null() {
+                    unsafe { bm_arc_release(bytes.arc) };
+                }
+                unsafe { write_err(out_err, &msg) };
+                false
             }
-            true
         }
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
@@ -58,16 +157,15 @@ pub unsafe extern "C" fn bm_fs_write_str(
     content: BmStr,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    if let Some(parent) = Path::new(&p).parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                unsafe { write_err(out_err, &e.to_string()) };
-                return false;
+    let res = with_path(path, |p| {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
             }
         }
-    }
-    match std::fs::write(&p, content.as_bytes()) {
+        std::fs::write(p, content.as_bytes())
+    });
+    match res {
         Ok(()) => true,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
@@ -82,17 +180,13 @@ pub unsafe extern "C" fn bm_fs_read_bytes(
     out_bytes: *mut BmBytes,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    match std::fs::read(&p) {
+    let res = with_path(path, read_file_single_alloc);
+    match res {
         Ok(data) => {
             if !out_bytes.is_null() {
-                unsafe {
-                    *out_bytes = if data.is_empty() {
-                        BmBytes::empty()
-                    } else {
-                        bm_bytes_from_raw(data.as_ptr(), data.len() as u64)
-                    };
-                }
+                unsafe { *out_bytes = data };
+            } else if !data.arc.is_null() {
+                unsafe { bm_arc_release(data.arc) };
             }
             true
         }
@@ -109,16 +203,15 @@ pub unsafe extern "C" fn bm_fs_write_bytes(
     data: BmBytes,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    if let Some(parent) = Path::new(&p).parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                unsafe { write_err(out_err, &e.to_string()) };
-                return false;
+    let res = with_path(path, |p| {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
             }
         }
-    }
-    match std::fs::write(&p, data.as_bytes()) {
+        std::fs::write(p, data.as_bytes())
+    });
+    match res {
         Ok(()) => true,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
@@ -129,8 +222,8 @@ pub unsafe extern "C" fn bm_fs_write_bytes(
 
 #[no_mangle]
 pub unsafe extern "C" fn bm_fs_mkdir_all(path: BmStr, out_err: *mut BmStr) -> bool {
-    let p = path.to_owned_string();
-    match std::fs::create_dir_all(&p) {
+    let res = with_path(path, |p| std::fs::create_dir_all(p));
+    match res {
         Ok(()) => true,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
@@ -141,7 +234,7 @@ pub unsafe extern "C" fn bm_fs_mkdir_all(path: BmStr, out_err: *mut BmStr) -> bo
 
 #[no_mangle]
 pub extern "C" fn bm_fs_exists(path: BmStr) -> bool {
-    Path::new(path.to_owned_string().as_str()).exists()
+    with_path(path, |p| p.exists())
 }
 
 #[no_mangle]
@@ -150,38 +243,59 @@ pub unsafe extern "C" fn bm_fs_read_dir(
     out_entries: *mut *mut BmList,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    let rd = match std::fs::read_dir(&p) {
+    let rd = match with_path(path, |p| std::fs::read_dir(p)) {
         Ok(rd) => rd,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
             return false;
         }
     };
-    let mut names = Vec::new();
+    let mut items: Vec<BmStr> = Vec::with_capacity(32);
     for entry_res in rd {
         match entry_res {
             Ok(entry) => {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name != "." && name != ".." {
-                    names.push(name);
-                }
+                let fname = entry.file_name();
+                #[cfg(unix)]
+                let s = {
+                    use std::os::unix::ffi::OsStrExt;
+                    let raw = fname.as_bytes();
+                    if raw == b"." || raw == b".." {
+                        continue;
+                    }
+                    if is_valid_utf8_fast(raw) {
+                        BmStr::from_rust_bytes(raw)
+                    } else {
+                        let lossy = fname.to_string_lossy();
+                        BmStr::from_rust_bytes(lossy.as_bytes())
+                    }
+                };
+                #[cfg(not(unix))]
+                let s = {
+                    let lossy = fname.to_string_lossy();
+                    if lossy == "." || lossy == ".." {
+                        continue;
+                    }
+                    BmStr::from_rust_bytes(lossy.as_bytes())
+                };
+                items.push(s);
             }
             Err(e) => {
+                for s in items {
+                    bm_str_release(s);
+                }
                 unsafe { write_err(out_err, &e.to_string()) };
                 return false;
             }
         }
     }
-    names.sort();
-    let mut list = bm_list_new(std::mem::size_of::<BmStr>());
-    for name in names {
-        let s = BmStr::from_rust_str(&name);
-        unsafe { bm_list_push(&mut list, (&s as *const BmStr) as *const c_void) };
-    }
+    items.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    let list = bm_list_from_bm_strs(&items);
     if !out_entries.is_null() {
         unsafe { *out_entries = list };
     } else {
+        for s in items {
+            bm_str_release(s);
+        }
         unsafe { bm_list_release(list) };
     }
     true
@@ -189,13 +303,37 @@ pub unsafe extern "C" fn bm_fs_read_dir(
 
 #[no_mangle]
 pub extern "C" fn bm_fs_is_dir(path: BmStr) -> bool {
-    Path::new(path.to_owned_string().as_str()).is_dir()
+    with_path(path, |p| p.is_dir())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn bm_fs_remove_file(path: BmStr, out_err: *mut BmStr) -> bool {
-    let p = path.to_owned_string();
-    match std::fs::remove_file(&p) {
+    let res = with_path(path, |p| std::fs::remove_file(p));
+    match res {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_rename(src: BmStr, dst: BmStr, out_err: *mut BmStr) -> bool {
+    let res = with_path(src, |sp| with_path(dst, |dp| std::fs::rename(sp, dp)));
+    match res {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_fs_hard_link(src: BmStr, dst: BmStr, out_err: *mut BmStr) -> bool {
+    let res = with_path(src, |sp| with_path(dst, |dp| std::fs::hard_link(sp, dp)));
+    match res {
         Ok(()) => true,
         Err(e) => {
             unsafe { write_err(out_err, &e.to_string()) };
@@ -206,13 +344,14 @@ pub unsafe extern "C" fn bm_fs_remove_file(path: BmStr, out_err: *mut BmStr) -> 
 
 #[no_mangle]
 pub extern "C" fn bm_fs_mtime_ms(path: BmStr) -> i64 {
-    let p = path.to_owned_string();
-    std::fs::metadata(&p)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    with_path(path, |p| {
+        std::fs::metadata(p)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    })
 }
 
 #[no_mangle]
@@ -221,8 +360,8 @@ pub unsafe extern "C" fn bm_fs_canonicalize(
     out_val: *mut BmStr,
     out_err: *mut BmStr,
 ) -> bool {
-    let p = path.to_owned_string();
-    match std::fs::canonicalize(&p) {
+    let res = with_path(path, |p| std::fs::canonicalize(p));
+    match res {
         Ok(canon) => {
             if !out_val.is_null() {
                 unsafe { *out_val = BmStr::from_rust_str(&canon.to_string_lossy()) };
@@ -238,8 +377,8 @@ pub unsafe extern "C" fn bm_fs_canonicalize(
 
 #[no_mangle]
 pub unsafe extern "C" fn bm_env_get(name: BmStr, out_val: *mut BmStr) -> bool {
-    let key = name.to_owned_string();
-    match std::env::var(&key) {
+    let key = name.as_str_lossy();
+    match std::env::var(key.as_ref()) {
         Ok(val) => {
             if !out_val.is_null() {
                 unsafe { *out_val = BmStr::from_rust_str(&val) };
@@ -343,4 +482,55 @@ pub unsafe extern "C" fn bm_proc_exec_inherit(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fs_rename_hard_link_and_read_utf8() {
+        let base = std::env::temp_dir().join(format!("bm_os_opt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src.txt");
+        let linked = base.join("linked.txt");
+        let renamed = base.join("renamed.txt");
+        let bad_utf8 = base.join("bad.bin");
+
+        let src_s = BmStr::from_rust_str(src.to_str().unwrap());
+        let linked_s = BmStr::from_rust_str(linked.to_str().unwrap());
+        let renamed_s = BmStr::from_rust_str(renamed.to_str().unwrap());
+        let bad_s = BmStr::from_rust_str(bad_utf8.to_str().unwrap());
+        let mut err = BmStr::empty();
+
+        unsafe {
+            assert!(bm_fs_write_str(src_s, BmStr::from_rust_str("atomic-ok"), &mut err));
+            assert!(bm_fs_hard_link(src_s, linked_s, &mut err));
+            assert!(!bm_fs_hard_link(src_s, linked_s, &mut err));
+            assert!(!err.to_owned_string().is_empty());
+            bm_core::bm_str_release(err);
+            err = BmStr::empty();
+
+            assert!(bm_fs_rename(linked_s, renamed_s, &mut err));
+            assert!(!bm_fs_exists(linked_s));
+            assert!(bm_fs_exists(renamed_s));
+
+            let mut out = BmStr::empty();
+            assert!(bm_fs_read_to_str(renamed_s, &mut out, &mut err));
+            assert_eq!(out.to_owned_string(), "atomic-ok");
+            bm_core::bm_str_release(out);
+
+            std::fs::write(&bad_utf8, [0xFFu8, 0xFEu8]).unwrap();
+            assert!(!bm_fs_read_to_str(bad_s, &mut out, &mut err));
+            assert!(!err.to_owned_string().is_empty());
+            bm_core::bm_str_release(err);
+
+            bm_core::bm_str_release(src_s);
+            bm_core::bm_str_release(linked_s);
+            bm_core::bm_str_release(renamed_s);
+            bm_core::bm_str_release(bad_s);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 

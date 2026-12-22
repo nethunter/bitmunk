@@ -282,9 +282,11 @@ fn ec_emit_app_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, ai_profile: Str, liv
 pub fn emit_program_c_full_proved(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, ai_profile: Str, liveness_path: Str, cov_sites: List<Str>, live_ai: Bool, json_test: Bool, proved_checks: List<Str>) -> Str {
     let tab = ec_build_symtab(mods);
     let sb = StrBuf.new();
+    if liveness_path == "" { sb.push("#define BM_NO_LIVENESS 1\n"); }
     ec_emit_preamble(sb, uses_ai, is_test);
+    sb.push(ec_emit_wrappers_split(mods, tab, true));
     ec_emit_structs_and_enums(sb, tab);
-    sb.push(ec_collect_and_emit_wrappers(mods, tab));
+    sb.push(ec_emit_wrappers_split(mods, tab, false));
     sb.push(ec_emit_reflection_tables(mods, tab));
     sb.push(ec_emit_validators_and_json_codecs(mods, tab));
     let total_sites = ec_emit_liveness_globals(sb, tab, cov_sites);

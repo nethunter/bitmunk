@@ -1,8 +1,12 @@
-//! Core Bitmunk runtime types, ARC, strings, bytes, gzip, collections, and JSON.
+//! Core Bitmunk runtime types, ARC, request arena, strings, bytes, gzip,
+//! collections, and fast strict RFC 8259 JSON.
 
+pub mod cache_rt;
 pub mod gzip;
+pub mod json_rt;
 pub mod types_rt;
 
+pub use cache_rt::*;
 pub use gzip::*;
 pub use types_rt::*;
 

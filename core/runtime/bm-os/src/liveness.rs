@@ -316,10 +316,7 @@ pub extern "C" fn bm_liveness_flush() {
         _ => PathBuf::from(tmp_name),
     };
 
-    let write_ok = File::create(&tmp_path).and_then(|mut f| {
-        f.write_all(&serialized)?;
-        f.sync_all()
-    });
+    let write_ok = File::create(&tmp_path).and_then(|mut f| f.write_all(&serialized));
     if write_ok.is_ok() {
         let _ = fs::rename(&tmp_path, &path);
     } else {

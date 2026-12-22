@@ -308,6 +308,38 @@ fn wr_emit_one(sb: StrBuf, st: SymTab, kind: Str, k: Str, ta: BmType, tb: BmType
     }
 }
 
+@intent("Return true if a type transitively references any user-defined struct or enum")
+fn wr_type_uses_user_type(st: SymTab, ty: BmType) -> Bool {
+    return match ec_peel_alias(st, ty) {
+        .TyNamed(n) => ec_is_struct_name(st, n) || ec_is_enum_name(st, n),
+        .TyOption(a) => wr_type_uses_user_type(st, a),
+        .TyResult(a, b) => wr_type_uses_user_type(st, a) || wr_type_uses_user_type(st, b),
+        .TyDecision(a) => wr_type_uses_user_type(st, a),
+        .TyUntrusted(a) => wr_type_uses_user_type(st, a),
+        .TySecret(a) => wr_type_uses_user_type(st, a),
+        .TyList(a) => wr_type_uses_user_type(st, a),
+        .TyMap(a, b) => wr_type_uses_user_type(st, a) || wr_type_uses_user_type(st, b),
+        .TySet(a) => wr_type_uses_user_type(st, a),
+        _ => false,
+    };
+}
+
+@intent("Emit primitive-only (before structs) or user-dependent (after structs) wrapper C11 structs")
+pub fn ec_emit_wrappers_split(mods: List<BmModule>, st: SymTab, prim_only: Bool) -> Str {
+    let reg = wr_collect_all(mods, st);
+    let sb = StrBuf.new();
+    var i = 1;
+    while i < reg.keys.len() {
+        let uses_user = wr_type_uses_user_type(st, reg.ty_a[i]) || wr_type_uses_user_type(st, reg.ty_b[i]);
+        if prim_only != uses_user {
+            wr_emit_one(sb, st, reg.kinds[i], reg.keys[i], reg.ty_a[i], reg.ty_b[i]);
+        }
+        i = i + 1;
+    }
+    sb.push("\n");
+    return sb.finish();
+}
+
 @intent("Collect and emit all wrapper C11 structs in dependency-safe topological order")
 pub fn ec_collect_and_emit_wrappers(mods: List<BmModule>, st: SymTab) -> Str {
     let reg = wr_collect_all(mods, st);

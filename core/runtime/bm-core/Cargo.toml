@@ -9,8 +9,9 @@ name = "bm_core"
 crate-type = ["rlib"]
 
 [dependencies]
-serde_json.workspace = true
-indexmap.workspace = true
 rust_decimal.workspace = true
 uuid.workspace = true
 libc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

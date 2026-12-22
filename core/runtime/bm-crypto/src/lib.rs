@@ -1,46 +1,45 @@
 //! Cryptography runtime hooks (SHA-256, HMAC-SHA256, Argon2id) for Bitmunk.
 
+mod sha256_fast;
+
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
 
 use bm_core::{BmBytes, BmStr};
-
-type HmacSha256 = Hmac<Sha256>;
 
 pub fn abi_version() -> u32 {
     1
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
+fn digest_to_hex_bm_str(bytes: &[u8]) -> BmStr {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
+    if bytes.len() == 32 {
+        let mut hex = [0u8; 64];
+        for (i, &b) in bytes.iter().enumerate() {
+            hex[i * 2] = HEX[(b >> 4) as usize];
+            hex[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+        }
+        return BmStr::from_rust_bytes(&hex);
     }
-    out
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize]);
+        out.push(HEX[(b & 0x0f) as usize]);
+    }
+    BmStr::from_rust_bytes(&out)
 }
 
 #[no_mangle]
 pub extern "C" fn bm_crypto_sha256_hex(data: BmBytes) -> BmStr {
-    let mut hasher = Sha256::new();
-    hasher.update(data.as_bytes());
-    let digest = hasher.finalize();
-    BmStr::from_rust_str(&bytes_to_hex(&digest))
+    let digest = sha256_fast::sha256_digest(data.as_bytes());
+    digest_to_hex_bm_str(&digest)
 }
 
 #[no_mangle]
 pub extern "C" fn bm_crypto_hmac_sha256_hex(key: BmBytes, msg: BmBytes) -> BmStr {
-    let mut mac = match HmacSha256::new_from_slice(key.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return BmStr::empty(),
-    };
-    mac.update(msg.as_bytes());
-    let digest = mac.finalize().into_bytes();
-    BmStr::from_rust_str(&bytes_to_hex(&digest))
+    let digest = sha256_fast::hmac_sha256_digest(key.as_bytes(), msg.as_bytes());
+    digest_to_hex_bm_str(&digest)
 }
 
 #[no_mangle]
