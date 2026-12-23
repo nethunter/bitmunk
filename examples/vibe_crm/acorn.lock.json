@@ -1,0 +1,12 @@
+{
+  "bm_json": {
+    "path": "../../packages/bm_json",
+    "sha256_merkle": "a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce",
+    "allowed_uses": []
+  },
+  "bm_web_kit": {
+    "path": "../../packages/bm_web_kit",
+    "sha256_merkle": "25ecde4ef534453d51ad17643d966042da5d07115ea3efa1350f78a97aba878a",
+    "allowed_uses": ["crypto", "fs", "secret.expose"]
+  }
+}

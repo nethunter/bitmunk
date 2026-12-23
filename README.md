@@ -198,8 +198,10 @@ bitmunk build path/to/app -o /tmp/app --emit-c /tmp/app.c
 # Use standalone Acorn for templates, content-addressable store, and package workflows
 acorn templates
 acorn new hello_bm --template cli
-acorn new my_mac_app --template macos-ui
-acorn new my_android_app --template android-app
+acorn new my_tracker --template tracker
+acorn new my_crm --template crm
+acorn new my_saas --template saas
+acorn new my_game --template game
 acorn check hello_bm --json
 acorn test hello_bm --json
 acorn build hello_bm
@@ -217,7 +219,7 @@ docker run --rm --read-only bitmunk/web_primitives_poc:v1
 BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 ```
 
-> **Note**: `bin/bitmunk` (`core/compiler/`) is the offline self-hosted compiler (automatically enforcing `acorn.lock.json` Merkle hashes unless `--unlocked` is passed), and `bin/acorn` (`core/acorn/`) is a standalone Bitmunk package manager with a `pnpm`-style content-addressable store (`~/.acorn/store/v1/<sha256_merkle>`), quick-start/platform binding templates, and `acorn-<cmd>` plugin dispatch. `core/stage0/` is a frozen minimal bootstrap-only seed that never needs new language or CLI features.
+> **Note**: `bin/bitmunk` (`core/compiler/`) is the offline self-hosted compiler (automatically enforcing `acorn.lock.json` Merkle hashes unless `--unlocked` is passed), and `bin/acorn` (`core/acorn/`) is a standalone Bitmunk package manager with a `pnpm`-style content-addressable store (`~/.acorn/store/v1/<sha256_merkle>`), bundled package auto-resolution (`acorn add bm_web_kit`), 11 quick-start/platform templates (including `tracker`, `crm`, `saas`, and `game`), and `acorn-<cmd>` plugin dispatch. `core/stage0/` is a frozen minimal bootstrap-only seed that never needs new language or CLI features.
 
 ---
 
@@ -226,7 +228,7 @@ BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 | Project | Description | Try It |
 |---|---|---|
 | [`examples/ai_triage_engine`](examples/ai_triage_engine) | Multi-module support triage using `Untrusted<Str>`, `where`-validated `Decimal`/`Uuid` structs, parallel `par` `decide<Queue>` + `decide<Score<1, 5>>` + `decide<Bool>`, `answer<DraftReply>`, mocked TDD, live AI test, and runtime dead-code demo. | `acorn test examples/ai_triage_engine --json`<br>`acorn test examples/ai_triage_engine --live-ai --json` *(requires `GEMINI_API_KEY`)* |
-| [`packages/bm_web_kit`](packages/bm_web_kit) | Reusable Acorn library (`allow_uses: ["crypto"]`) providing `sql"..."` parameterized queries, `html"..."` XSS escaping, `Secret<Str>` redaction, and SHA-256/HMAC helpers. | `acorn test packages/bm_web_kit --json` |
+| [`packages/bm_web_kit`](packages/bm_web_kit) | Reusable Acorn library v0.3.0 (`allow_uses: ["crypto", "fs", "secret.expose"]`) providing Bitmunk Typed RPC (`rpc`, paired with compile-time `Json.schema<T>()`), `Secret<Str>` credential auth (`auth`), durable WAL storage (`store`), dual-mode UI components (`components`), arcade game helpers (`game`), `sql"..."`/`html"..."` escaping, and SHA-256/HMAC helpers. | `acorn test packages/bm_web_kit --json` |
 | [`examples/web_primitives_poc`](examples/web_primitives_poc) | Multi-package Acorn app consuming `packages/bm_web_kit` via hash-locked `acorn.lock.json`, demonstrating all 8 generic Laravel-enabling primitives (`TypeInfo`, `sql"..."`, `html"..."`, `Secret<T>`, `uses` DI, `defer`, `Decimal`, `par_map`). | `acorn verify examples/web_primitives_poc --json`<br>`acorn run examples/web_primitives_poc` |
 | [`examples/verified_triage_core`](examples/verified_triage_core) | Formally `@verified` pure decision core with `@spec` helpers, `requires`/`ensures`, loop invariants, `.bmcert` v1 certificate generation, and `bitmunk-core` independent verification. | `bitmunk report examples/verified_triage_core --no-cache --json`<br>`bitmunk test examples/verified_triage_core --json` |
 
@@ -251,7 +253,8 @@ bitmunk/
 │   │   └── ai/                 # Optional libbitmunk_ai.a (Laya, Gemini Decision 2, Cascade, Qwen, Gemini)
 │   └── stage0/                 # Frozen minimal Stage-0 bootstrap-only seed compiler (Rust)
 ├── packages/                   # Reusable ecosystem .bm libraries
-│   └── bm_web_kit/             # SQL/HTML safe interpolation, Secret<T>, crypto helpers
+│   ├── bm_json/                # Pure Bitmunk JSON encoding, escaping, and decoding helpers
+│   └── bm_web_kit/             # v0.3.0: Typed RPC, Secret<Str> auth, WAL store, UI components, game, SQL/HTML escaping
 ├── tools/                      # Standalone Bitmunk tools
 │   └── bmdock/                 # Standalone FROM scratch Docker/OCI container builder (bin/bmdock)
 ├── apps/                       # First-party applications built with Bitmunk

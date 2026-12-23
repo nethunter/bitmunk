@@ -10,6 +10,6 @@ Package {
     },
     deps: [
         Dep { name: "bm_json", path: "../../packages/bm_json", allow_uses: [] },
-        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto"] },
+        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto", "fs", "secret.expose"] },
     ],
 }

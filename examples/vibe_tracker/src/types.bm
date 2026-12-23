@@ -1,0 +1,220 @@
+module types uses {}
+
+@intent("Categorize tracked habits for filtering, styling, and reporting")
+pub enum HabitCategory {
+    @desc("Concentrated cognitive work such as coding, writing, or architecture")
+    DeepWork,
+    @desc("Physical wellness including hydration, exercise, sleep, or stretching")
+    Health,
+    @desc("Skill building, reading documentation, courses, or deliberate practice")
+    Learning,
+    @desc("Recovery rituals, meditation, journaling, or intentional breaks")
+    Mindfulness,
+}
+
+@intent("Represent a single persisted daily habit entry with streak and focus totals")
+pub struct HabitEntry {
+    @desc("Stable slug identifier for the habit")
+    pub id: Str,
+    @desc("Human-readable habit title")
+    pub name: Str,
+    @desc("Category key: deep_work, health, learning, or mindfulness")
+    pub category: Str,
+    @desc("Daily completion target between 1 and 24 check-ins")
+    pub target_per_day: Int,
+    @desc("Number of check-ins logged today")
+    pub completed_today: Int,
+    @desc("Active consecutive-day streak count")
+    pub streak_days: Int,
+    @desc("Highest historical streak achieved")
+    pub best_streak: Int,
+    @desc("Cumulative focus minutes attributed to this habit")
+    pub focus_minutes: Int,
+    @desc("Unix timestamp in seconds of the most recent update")
+    pub updated_sec: Int,
+} where self.id != "" && self.name != "" && self.target_per_day >= 1 && self.target_per_day <= 24 && self.completed_today >= 0 && self.streak_days >= 0 && self.best_streak >= 0 && self.focus_minutes >= 0
+
+@intent("Represent a completed Pomodoro or deep-focus session linked to a habit")
+pub struct FocusSession {
+    @desc("Unique session record identifier")
+    pub session_id: Str,
+    @desc("Linked habit identifier")
+    pub habit_id: Str,
+    @desc("Snapshot of the habit title at log time")
+    pub habit_name: Str,
+    @desc("Session duration in minutes from 1 to 240")
+    pub minutes: Int,
+    @desc("Optional concise reflection or session note")
+    pub note: Str,
+    @desc("Unix timestamp in seconds when the session was logged")
+    pub logged_sec: Int,
+} where self.session_id != "" && self.habit_id != "" && self.minutes >= 1 && self.minutes <= 240
+
+@intent("Validated request DTO for creating a new daily habit")
+pub struct CreateHabitReq {
+    @desc("Display title for the new habit")
+    pub name: Str,
+    @desc("Habit category: deep_work, health, learning, or mindfulness")
+    pub category: Str,
+    @desc("Daily target check-in count between 1 and 24")
+    pub target_per_day: Int,
+} where self.name != "" && self.target_per_day >= 1 && self.target_per_day <= 24
+
+@intent("Validated request DTO for incrementing daily progress on a habit")
+pub struct CheckinReq {
+    @desc("Identifier of the habit to increment")
+    pub habit_id: Str,
+    @desc("Number of check-ins to add today between 1 and 24")
+    pub delta: Int,
+} where self.habit_id != "" && self.delta >= 1 && self.delta <= 24
+
+@intent("Validated request DTO for recording a completed focus session")
+pub struct LogFocusReq {
+    @desc("Identifier of the habit associated with the focus session")
+    pub habit_id: Str,
+    @desc("Focus duration in minutes between 1 and 240")
+    pub minutes: Int,
+    @desc("Short optional note describing what was completed")
+    pub note: Str,
+} where self.habit_id != "" && self.minutes >= 1 && self.minutes <= 240
+
+@intent("Validated request DTO for listing habits and recent focus sessions")
+pub struct HabitListReq {
+    @desc("Maximum number of habit entries to return between 1 and 100")
+    pub max_items: Int,
+} where self.max_items >= 1 && self.max_items <= 100
+
+@intent("Summary response returned by habits.list RPC procedure")
+pub struct HabitListResp {
+    @desc("Total number of habits stored")
+    pub total: Int,
+    @desc("Count of habits that have met their daily target")
+    pub completed_goals: Int,
+    @desc("Total focus minutes across all habits")
+    pub total_focus_minutes: Int,
+    @desc("Aggregate daily goal completion percentage from 0 to 100")
+    pub overall_pct: Int,
+    @desc("JSON array of HabitEntry objects")
+    pub habits_json: Str,
+    @desc("JSON array of recent FocusSession objects")
+    pub sessions_json: Str,
+    @desc("Masked non-secret preview of the export backup token")
+    pub backup_key_preview: Str,
+}
+
+@intent("Response returned after recording a habit check-in")
+pub struct CheckinResp {
+    @desc("Updated HabitEntry snapshot")
+    pub habit: HabitEntry,
+    @desc("Updated daily completion percentage clamped to 0..=100")
+    pub pct: Int,
+    @desc("Remaining check-ins needed to meet the daily target")
+    pub remaining: Int,
+    @desc("True when today's target has been met or exceeded")
+    pub goal_met: Bool,
+}
+
+@intent("Response returned after logging a completed focus session")
+pub struct FocusResp {
+    @desc("Newly persisted FocusSession record")
+    pub session: FocusSession,
+    @desc("Updated cumulative focus minutes for the linked habit")
+    pub habit_focus_minutes: Int,
+    @desc("Updated aggregate focus minutes across all habits")
+    pub total_focus_minutes: Int,
+}
+
+@intent("Convert a habit category key into a canonical HabitCategory enum value")
+pub fn parse_category(raw: Str) -> HabitCategory {
+    let key = raw.trim().to_lower();
+    if key == "health" {
+        return .Health;
+    }
+    if key == "learning" {
+        return .Learning;
+    }
+    if key == "mindfulness" {
+        return .Mindfulness;
+    }
+    return .DeepWork;
+}
+
+@intent("Return the canonical storage key string for a HabitCategory variant")
+pub fn category_key(cat: HabitCategory) -> Str {
+    return match cat {
+        .DeepWork => "deep_work",
+        .Health => "health",
+        .Learning => "learning",
+        .Mindfulness => "mindfulness",
+    };
+}
+
+@intent("Return a display label for a HabitCategory variant")
+pub fn category_label(cat: HabitCategory) -> Str {
+    return match cat {
+        .DeepWork => "Deep Work",
+        .Health => "Health",
+        .Learning => "Learning",
+        .Mindfulness => "Mindfulness",
+    };
+}
+
+@intent("Map a HabitCategory variant to a bm_web_kit badge tone token")
+pub fn category_tone(cat: HabitCategory) -> Str {
+    return match cat {
+        .DeepWork => "ok",
+        .Health => "warn",
+        .Learning => "neutral",
+        .Mindfulness => "ok",
+    };
+}
+
+@intent("Convert a habit title into a lowercase URL-safe slug identifier")
+pub fn make_habit_id(name: Str) -> Str {
+    let bs = Bytes.from_str(name.trim().to_lower());
+    let bb = ByteBuf.new();
+    var prev_dash = true;
+    var i = 0;
+    while i < bs.len() && i < 48 {
+        let b = bs.byte_at(i);
+        let is_alnum = (b >= 97 && b <= 122) || (b >= 48 && b <= 57);
+        if is_alnum {
+            bb.push_byte(b);
+            prev_dash = false;
+        } else if !prev_dash {
+            bb.push_byte(45);
+            prev_dash = true;
+        }
+        i = i + 1;
+    }
+    var out = bb.finish().to_str();
+    while out.ends_with("-") {
+        out = out.slice(0, out.len() - 1);
+    }
+    if out == "" {
+        return "habit";
+    }
+    return out;
+}
+
+test "types helpers normalize categories and build stable habit slugs" {
+    assert(parse_category("health") == .Health);
+    assert(parse_category("LEARNING") == .Learning);
+    assert(parse_category("mindfulness") == .Mindfulness);
+    assert(parse_category("other") == .DeepWork);
+    assert_eq(category_key(.DeepWork), "deep_work");
+    assert_eq(category_key(.Health), "health");
+    assert_eq(category_key(.Learning), "learning");
+    assert_eq(category_key(.Mindfulness), "mindfulness");
+    assert_eq(category_label(.DeepWork), "Deep Work");
+    assert_eq(category_label(.Health), "Health");
+    assert_eq(category_label(.Learning), "Learning");
+    assert_eq(category_label(.Mindfulness), "Mindfulness");
+    assert_eq(category_tone(.DeepWork), "ok");
+    assert_eq(category_tone(.Health), "warn");
+    assert_eq(category_tone(.Learning), "neutral");
+    assert_eq(category_tone(.Mindfulness), "ok");
+    assert_eq(make_habit_id("  Deep Focus Sprint!! "), "deep-focus-sprint");
+    assert_eq(make_habit_id("Read 20 Pages"), "read-20-pages");
+    assert_eq(make_habit_id("!!!"), "habit");
+}

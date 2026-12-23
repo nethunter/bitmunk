@@ -123,10 +123,25 @@ fn wkc_bind_js() -> Str {
         "});\n",
         "bmInitMode();\n",
         "}\n",
+        "function bmToast(msg,tone){\n",
+        "var host=document.getElementById('bm-toast-host');\n",
+        "if(!host){host=document.createElement('div');host.id='bm-toast-host';host.setAttribute('role','status');host.setAttribute('aria-live','polite');host.style.cssText='position:fixed;right:16px;bottom:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none;';document.body.appendChild(host);}\n",
+        "var el=document.createElement('div');var t=tone==='err'?'#b91c1c':(tone==='warn'?'#b45309':'#0f766e');\n",
+        "el.className='bm-toast bm-toast-'+(tone||'ok');el.textContent=String(msg||'');\n",
+        "el.style.cssText='padding:10px 14px;border-radius:10px;color:#fff;font:600 13px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(15,23,42,.22);background:'+t+';opacity:1;transition:opacity .2s;';\n",
+        "host.appendChild(el);window.setTimeout(function(){el.style.opacity='0';window.setTimeout(function(){if(el.parentNode){el.parentNode.removeChild(el);}},220);},2800);\n",
+        "}\n",
+        "function bmPostJson(reqUrl,payload){\n",
+        "return window.fetch(reqUrl,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(payload||{})}).then(function(res){\n",
+        "return res.text().then(function(txt){var data=null;try{data=txt?JSON.parse(txt):null;}catch(err){data={raw:txt};}return {ok:res.ok,status:res.status,data:data};});\n",
+        "});\n",
+        "}\n",
         "window.bmSetMode=function(mode){applyMode(mode,true);};\n",
         "window.bmCopyText=bmCopyText;\n",
         "window.bmFetchHtml=bmFetchHtml;\n",
         "window.bmBindKit=bmBindKit;\n",
+        "window.bmToast=bmToast;\n",
+        "window.bmPostJson=bmPostJson;\n",
         "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',bmBindKit);}else{bmBindKit();}\n",
         "})();\n",
     ]);
@@ -143,6 +158,8 @@ test "web_kit_client_js exposes declarative runtime hooks without unsafe shortha
     assert(js.contains("window.bmCopyText=bmCopyText;"));
     assert(js.contains("window.bmFetchHtml=bmFetchHtml;"));
     assert(js.contains("window.bmBindKit=bmBindKit;"));
+    assert(js.contains("window.bmToast=bmToast;"));
+    assert(js.contains("window.bmPostJson=bmPostJson;"));
     assert(js.contains("bm:modechange"));
     assert(js.contains("data-bm-mode-switch"));
     assert(js.contains("data-bm-copy"));

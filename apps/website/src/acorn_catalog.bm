@@ -66,7 +66,7 @@ fn ac_dep_manifest(name: Str, caps: Str) -> Str {
     return sb.finish();
 }
 
-@intent("Return core Bitmunk repository packages including bm_json and bm_web_kit v0.2.0")
+@intent("Return core Bitmunk repository packages including bm_json and bm_web_kit v0.3.0")
 fn ac_core_packages() -> List<AcornPkg> {
     let p1 = ac_mk_pkg(
         "bitmunk", "0.1.0",
@@ -90,11 +90,11 @@ fn ac_core_packages() -> List<AcornPkg> {
         26, 6, 554,
     );
     let p4 = ac_mk_pkg(
-        "bm_web_kit", "0.2.0",
-        "Declarative Bitmunk web toolkit: HTTP framing, @verified port guards, URL routing, HTML5/llms.txt builders, and Humans/Agents dual-mode UI.",
-        "web", "crypto", "", "none",
+        "bm_web_kit", "0.3.0",
+        "Declarative Bitmunk web framework: Typed RPC, Secret<Str> auth, durable WAL store, UI components, @verified guards, HTML5/llms.txt builders, and arcade game helpers.",
+        "web", "crypto,fs,secret.expose", "", "none",
         "pub fn greeting_template(name: Str) -> Interp {\n    return html\"<h1>Hello {escape_html(name)}</h1>\";\n}",
-        51, 8, 947,
+        101, 13, 2225,
     );
     let p5 = ac_mk_pkg(
         "web_primitives_poc", "0.1.0",
@@ -304,7 +304,7 @@ test "acorn catalog includes bm_json, filters, computes merkle, and verifies pol
     assert(all.contains("verified_triage_core"));
 
     let wk_opt = find_acorn_package("bm_web_kit");
-    assert(match wk_opt { .Some(p) => p.version == "0.2.0", .None => false });
+    assert(match wk_opt { .Some(p) => p.version == "0.3.0", .None => false });
     let filtered = filter_acorn_packages("", "crypto", true);
     assert(filtered.len() >= 1);
     let crypto_only = search_packages_json("", "crypto", true);
@@ -324,12 +324,12 @@ test "acorn catalog includes bm_json, filters, computes merkle, and verifies pol
         .Some(p) => pkg_merkle(p),
         .None => "",
     };
-    let ok_rep = evaluate_policy_verify(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"" + expected + "\"}"));
+    let ok_rep = evaluate_policy_verify(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto,fs,secret.expose\",\"lock_hash\":\"" + expected + "\"}"));
     assert(ok_rep.ok && ok_rep.verified && ok_rep.code == "OK");
     let cap_fail = evaluate_policy_verify(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"io\",\"lock_hash\":\"" + expected + "\"}"));
     assert_eq(cap_fail.code, "E_DEP_CAPABILITY_VIOLATION");
-    assert(cap_fail.missing_csv.contains("crypto"));
-    let hash_fail = verify_policy_json(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"deadbeef\"}"));
+    assert(cap_fail.missing_csv.contains("crypto") && cap_fail.missing_csv.contains("fs") && cap_fail.missing_csv.contains("secret.expose"));
+    let hash_fail = verify_policy_json(Untrusted.new("{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto,fs,secret.expose\",\"lock_hash\":\"deadbeef\"}"));
     assert(hash_fail.contains("E_LOCKFILE_MISMATCH"));
     assert(!evaluate_policy_verify(Untrusted.new("{\"package_name\":\"missing_pkg\",\"allow_uses\":\"\",\"lock_hash\":\"\"}")).ok);
 }

@@ -1,0 +1,243 @@
+module launchpad_ui uses {}
+import types;
+import billing;
+import bm_web_kit.ui;
+import bm_web_kit.components;
+import bm_web_kit.html;
+import bm_web_kit.client;
+
+@intent("Return the inline SVG favicon data URI for LaunchPad")
+fn launchpad_favicon_uri() -> Str {
+    return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d9488'/%3E%3Cpath d='M9 21L16 9l7 12h-4l-3-5-3 5z' fill='%23ffffff'/%3E%3C/svg%3E";
+}
+
+@intent("Build the LaunchPad design system CSS extending bm_web_kit vibe_shell_css")
+pub fn render_styles_css() -> Str {
+    let base = vibe_shell_css("#14b8a6", true);
+    let sb = StrBuf.new();
+    sb.push_str(base);
+    sb.push_str(":root{--lp-amber:#f59e0b;--lp-teal-soft:rgba(20,184,166,.12);--lp-amber-soft:rgba(245,158,11,.14);--lp-panel:#0f172a;--lp-code:#020617;--lp-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,monospace;}");
+    sb.push_str("body{font-family:'Space Grotesk',system-ui,-apple-system,sans-serif;background:radial-gradient(900px 500px at 12% -10%,rgba(20,184,166,.18),transparent 60%),radial-gradient(700px 420px at 90% 0%,rgba(245,158,11,.11),transparent 58%),var(--bm-bg);line-height:1.55;}");
+    sb.push_str("a{color:inherit;text-decoration:none;}.bm-nav{position:sticky;top:0;z-index:40;backdrop-filter:blur(12px);background:rgba(11,17,32,.86);padding:14px 28px;flex-wrap:wrap;}");
+    sb.push_str(".bm-nav nav{display:flex;gap:18px;font-size:13px;color:var(--bm-muted);flex-wrap:wrap;}.bm-nav nav a:hover{color:var(--bm-ink);}");
+    sb.push_str(".bm-nav-actions{display:flex;align-items:center;gap:10px;}.lp-wrap{max-width:1160px;margin:0 auto;padding:0 24px 64px;}");
+    sb.push_str(".lp-hero{padding:64px 0 36px;display:grid;gap:20px;}.lp-eyebrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}");
+    sb.push_str(".lp-hero h1{margin:0;font-size:clamp(34px,5.2vw,58px);line-height:1.05;letter-spacing:-0.03em;max-width:18ch;}");
+    sb.push_str(".lp-lead{margin:0;color:var(--bm-muted);font-size:18px;max-width:62ch;}.lp-cta-row{display:flex;gap:12px;flex-wrap:wrap;padding-top:6px;}");
+    sb.push_str(".lp-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:10px 18px;border-radius:10px;font:600 14px/1.2 inherit;border:1px solid var(--bm-border);background:var(--bm-surface);color:var(--bm-ink);cursor:pointer;transition:transform .12s,border-color .12s,background .12s;}");
+    sb.push_str(".lp-btn:hover{border-color:var(--bm-accent);transform:translateY(-1px);}.lp-btn-primary{background:var(--bm-accent);border-color:var(--bm-accent);color:#042f2e;}.lp-btn-primary:hover{background:#2dd4bf;}");
+    sb.push_str(".lp-btn-sm{padding:6px 12px;font-size:12px;border-radius:8px;}.lp-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:20px 0 40px;}");
+    sb.push_str(".lp-section{margin-top:46px;}.lp-section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px;}");
+    sb.push_str(".lp-section h2{margin:0;font-size:28px;letter-spacing:-0.02em;}.lp-grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;}");
+    sb.push_str(".lp-grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;}.lp-field{display:grid;gap:6px;margin-bottom:12px;}");
+    sb.push_str(".lp-field label{font-size:12px;font-weight:600;color:var(--bm-muted);text-transform:uppercase;letter-spacing:.05em;}");
+    sb.push_str(".lp-input,.lp-select,.lp-textarea{width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--bm-border);background:var(--lp-panel);color:var(--bm-ink);font:14px/1.45 inherit;}");
+    sb.push_str(".lp-textarea{min-height:132px;font-family:var(--lp-mono);font-size:12.5px;resize:vertical;}.lp-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;}");
+    sb.push_str(".lp-code{background:var(--lp-code);border:1px solid var(--bm-border);border-radius:10px;padding:12px 14px;font-family:var(--lp-mono);font-size:12px;overflow-x:auto;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;}");
+    sb.push_str(".lp-secret-box{margin-top:12px;padding:12px;border-radius:10px;border:1px solid rgba(245,158,11,.45);background:var(--lp-amber-soft);}");
+    sb.push_str(".lp-agent-panel{margin:18px 0 10px;border:1px solid rgba(245,158,11,.38);background:linear-gradient(135deg,rgba(245,158,11,.08),rgba(15,23,42,.92));}");
+    sb.push_str("html[data-site-mode='agent'] .lp-hero h1{color:#fde68a;}html[data-site-mode='agent'] .lp-agent-panel{box-shadow:0 0 0 1px rgba(245,158,11,.5),0 18px 42px rgba(245,158,11,.12);}");
+    sb.push_str(".bm-mode-dock{display:flex;align-items:center;}.bm-mode-switch{position:relative;border:1px solid var(--bm-border);background:var(--lp-panel);color:var(--bm-muted);border-radius:999px;padding:3px;cursor:pointer;font:600 12px/1 inherit;}");
+    sb.push_str(".bm-mode-track{position:relative;display:grid;grid-template-columns:1fr 1fr;align-items:center;min-width:146px;}.bm-mode-thumb{position:absolute;top:0;bottom:0;left:0;width:50%;border-radius:999px;background:var(--bm-accent);transition:transform .16s ease;}");
+    sb.push_str(".bm-mode-switch[data-mode='agent'] .bm-mode-thumb{transform:translateX(100%);background:var(--lp-amber);}.bm-mode-label{position:relative;z-index:1;padding:6px 12px;text-align:center;}");
+    sb.push_str(".bm-mode-switch[data-mode='human'] .is-human,.bm-mode-switch[data-mode='agent'] .is-agent{color:#042f2e;}");
+    sb.push_str(".bm-pricing{display:flex;flex-direction:column;gap:8px;}.bm-pricing h3{margin:0;font-size:18px;}.bm-pricing ul{margin:8px 0 14px;padding-left:18px;color:var(--bm-muted);flex:1;}");
+    sb.push_str(".lp-quote-banner{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:14px 0 18px;padding:14px;border-radius:12px;border:1px solid var(--bm-border);background:var(--lp-panel);}");
+    sb.push_str(".lp-list{margin:8px 0;padding-left:18px;}.lp-status{font-size:13px;color:var(--bm-muted);margin-top:8px;}.lp-footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--bm-border);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--bm-muted);font-size:12.5px;}");
+    return sb.finish();
+}
+
+@intent("Render the LaunchPad top navigation bar with Humans/Agents mode switch")
+fn render_navbar() -> Str {
+    let nav_links = "<a href=\"#playground\">Playground</a><a href=\"#keys\">API Keys</a><a href=\"#pricing\">Pricing</a><a href=\"#waitlist\">Waitlist</a><a href=\"/llms.txt\">llms.txt</a><a href=\"/rpc/schema.json\">schema.json</a>";
+    let actions = mode_switch_html("Humans", "Agents");
+    return ui_navbar("LaunchPad", "Release Brief API", nav_links, actions);
+}
+
+@intent("Render the dual-mode hero section and four KPI summary cards")
+fn render_hero() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"lp-hero\">");
+    sb.push_str("<div class=\"lp-eyebrow\">");
+    sb.push_str(ui_badge("bitmunk-rpc/1.0", "ok"));
+    sb.push_str(ui_badge("Secret<Str> API Keys", "warn"));
+    sb.push_str(ui_badge("128-bit Decimal Billing", "neutral"));
+    sb.push_str("</div>");
+    sb.push_str(dual_mode_el("h1", "", "Turn raw release notes into launch-ready briefs.", "POST /rpc/saas.generate_brief -> ReleaseBrief"));
+    sb.push_str(dual_mode_el("p", "lp-lead", "Built natively in Bitmunk for engineering teams. Mint HMAC-signed API keys with one-time reveal, calculate exact seat pricing with zero float drift, and extract validated release briefs with AI or deterministic fallback.", "Machine-readable schema manifest at GET /rpc/schema.json, validating SDK at GET /rpc/client.js, and Authorization: Bearer lp_live_<id>_<sig16> authentication enforced with rate limiting."));
+    sb.push_str("<div class=\"lp-cta-row\"><a class=\"lp-btn lp-btn-primary\" href=\"#playground\">Try Brief Generator</a><a class=\"lp-btn\" href=\"#keys\">Mint API Key</a><a class=\"lp-btn\" href=\"/rpc/schema.json\">Inspect RPC Schema</a></div>");
+    sb.push_str("</section>");
+    sb.push_str("<section class=\"lp-stats\">");
+    sb.push_str(ui_stat_card("Pricing Precision", "128-bit", "Exact Decimal USD", "ok"));
+    sb.push_str(ui_stat_card("Key Hygiene", "Secret<Str>", "Masked at rest", "ok"));
+    sb.push_str(ui_stat_card("Verified Bounds", "QF-LIA", "Seats 1..500 proven", "neutral"));
+    sb.push_str(ui_stat_card("AI Pipeline", "answer<T>", "Offline fallback ready", "warn"));
+    sb.push_str("</section>");
+    return sb.finish();
+}
+
+@intent("Render the machine-readable Agent Mode protocol discovery card")
+fn render_agent_panel() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"bm-card lp-agent-panel\">");
+    sb.push_str("<div class=\"lp-section-head\"><div>");
+    sb.push_str(dual_mode_el("h2", "", "Agent & Automation Endpoints", "Agent Discovery Protocol"));
+    sb.push_str("<p class=\"bm-sub\">Single source of truth generated from compile-time Json.schema&lt;T&gt;() metadata.</p></div>");
+    sb.push_str("<div class=\"lp-row\"><a class=\"lp-btn lp-btn-sm\" href=\"/llms.txt\">/llms.txt</a><a class=\"lp-btn lp-btn-sm\" href=\"/rpc/schema.json\">/rpc/schema.json</a><a class=\"lp-btn lp-btn-sm\" href=\"/rpc/client.js\">/rpc/client.js</a><button type=\"button\" class=\"lp-btn lp-btn-sm\" data-bm-copy=\"#lp-curl-snippet\">Copy curl</button></div></div>");
+    sb.push_str("<pre class=\"lp-code\" id=\"lp-curl-snippet\">curl -sS -X POST http://127.0.0.1:8080/rpc/saas.generate_brief -H \"Content-Type: application/json\" -H \"Authorization: Bearer lp-live_YOUR_KEY\" -d '{\"product_name\":\"LaunchPad\",\"version\":\"v2.4.0\",\"raw_notes\":\"- Added typed RPC schema endpoint\",\"demo_mode\":false}'</pre>");
+    sb.push_str("</section>");
+    return sb.finish();
+}
+
+@intent("Render the interactive micro-SaaS brief generator playground and API key console")
+fn render_playground_and_keys() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"lp-section\" id=\"playground\">");
+    sb.push_str("<div class=\"lp-section-head\"><div><h2>Release Brief Playground</h2><p class=\"bm-sub\">Calls POST /rpc/saas.generate_brief with your minted Bearer token or sandbox demo mode.</p></div><span id=\"lp-auth-badge\">");
+    sb.push_str(ui_badge("Auth: demo mode", "neutral"));
+    sb.push_str("</span></div>");
+    sb.push_str("<div class=\"lp-grid-2\"><div class=\"bm-card\"><form id=\"lp-brief-form\">");
+    sb.push_str("<div class=\"lp-grid-2\"><div class=\"lp-field\"><label for=\"lp-product\">Product</label><input class=\"lp-input\" id=\"lp-product\" value=\"LaunchPad\" required></div>");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-version\">Version</label><input class=\"lp-input\" id=\"lp-version\" value=\"v2.4.0\"></div></div>");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-notes\">Raw Release Notes</label><textarea class=\"lp-textarea\" id=\"lp-notes\" required># Release v2.4.0\n- Shipped compile-time Json.schema&lt;T&gt;() Typed RPC manifest\n- Added Secret&lt;Str&gt; HMAC-signed lp_live API key issuance\n- BREAKING: removed unsigned legacy query-string tokens\n- Cut cold start latency by 38% with static musl build</textarea></div>");
+    sb.push_str("<div class=\"lp-row\"><label class=\"bm-sub\"><input type=\"checkbox\" id=\"lp-demo\" checked> Allow demo_mode when no API key is loaded</label><button class=\"lp-btn lp-btn-primary\" type=\"submit\">Generate Brief</button></div>");
+    sb.push_str("</form></div>");
+    sb.push_str("<div class=\"bm-card\" id=\"lp-brief-output\"><div class=\"bm-sub\">Structured ReleaseBrief output will appear here.</div></div></div></section>");
+    sb.push_str("<section class=\"lp-section\" id=\"keys\">");
+    sb.push_str("<div class=\"lp-section-head\"><div><h2>Mint a Signed API Key</h2><p class=\"bm-sub\">Calls POST /rpc/keys.issue. Only secret_masked_preview is stored; the raw key is revealed strictly once.</p></div></div>");
+    sb.push_str("<div class=\"bm-card\"><form id=\"lp-key-form\" class=\"lp-grid-3\">");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-key-email\">Owner Email</label><input class=\"lp-input\" id=\"lp-key-email\" type=\"email\" placeholder=\"eng@acme.dev\" required></div>");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-key-label\">Key Label</label><input class=\"lp-input\" id=\"lp-key-label\" placeholder=\"ci-release-bot\" required></div>");
+    sb.push_str("<div class=\"lp-field\"><label>&nbsp;</label><button class=\"lp-btn lp-btn-primary\" type=\"submit\">Issue lp_live Key</button></div></form>");
+    sb.push_str("<div id=\"lp-key-result\" class=\"lp-status\"></div></div></section>");
+    return sb.finish();
+}
+
+@intent("Render the interactive exact Decimal pricing calculator and tier cards")
+fn render_pricing_section() -> Str {
+    let free_q = compute_quote(QuoteRequest { plan: .Free, cycle: .Monthly, seats: 1 });
+    let pro_q = compute_quote(QuoteRequest { plan: .Pro, cycle: .Annual, seats: 1 });
+    let team_q = compute_quote(QuoteRequest { plan: .Team, cycle: .Annual, seats: 1 });
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"lp-section\" id=\"pricing\">");
+    sb.push_str("<div class=\"lp-section-head\"><div><h2>Exact Decimal Pricing</h2><p class=\"bm-sub\">Live quotes computed server-side via POST /rpc/pricing.quote with 20% annual savings.</p></div>");
+    sb.push_str("<div class=\"lp-row\"><label class=\"bm-sub\" for=\"lp-seats\">Seats</label><input class=\"lp-input\" style=\"width:92px\" id=\"lp-seats\" type=\"number\" min=\"1\" max=\"500\" value=\"5\">");
+    sb.push_str("<select class=\"lp-select\" style=\"width:130px\" id=\"lp-cycle\"><option value=\"Annual\" selected>Annual (-20%)</option><option value=\"Monthly\">Monthly</option></select>");
+    sb.push_str("<select class=\"lp-select\" style=\"width:110px\" id=\"lp-quote-plan\"><option value=\"Free\">Free</option><option value=\"Pro\" selected>Pro</option><option value=\"Team\">Team</option></select></div></div>");
+    sb.push_str("<div class=\"lp-quote-banner\" id=\"lp-quote-banner\"><div><div class=\"bm-sub\">Effective Monthly</div><strong id=\"lp-q-monthly\">$116.00</strong></div><div><div class=\"bm-sub\">Annual Total</div><strong id=\"lp-q-annual\">$1392.00</strong></div><div><div class=\"bm-sub\">Yearly Savings</div><strong id=\"lp-q-savings\">$348.00</strong></div><div><div class=\"bm-sub\">Brief Quota / mo</div><strong id=\"lp-q-quota\">2500</strong></div></div>");
+    sb.push_str("<div class=\"lp-grid-3\">");
+    sb.push_str(ui_pricing_card("Free", free_q.unit_monthly, "/mo", "For solo builders evaluating structured release briefs.", ["25 structured briefs / mo", "Typed RPC schema manifest", "Deterministic offline fallback"], "<a class=\"lp-btn\" href=\"#waitlist\">Start Free</a>", false));
+    sb.push_str(ui_pricing_card("Pro", pro_q.unit_monthly, "/seat/mo", "For shipping teams automating changelogs in CI.", [Str.from_int(pro_q.monthly_brief_quota) + " briefs / seat / mo", "HMAC-signed Secret<Str> API keys", "20% off billed annually"], "<a class=\"lp-btn lp-btn-primary\" href=\"#waitlist\">Choose Pro</a>", true));
+    sb.push_str(ui_pricing_card("Team", team_q.unit_monthly, "/seat/mo", "For multi-repo orgs requiring high-volume automation.", [Str.from_int(team_q.monthly_brief_quota) + " briefs / seat / mo", "Priority rate limit windows", "Audit-ready masked key store"], "<a class=\"lp-btn\" href=\"#waitlist\">Talk to Us</a>", false));
+    sb.push_str("</div></section>");
+    return sb.finish();
+}
+
+@intent("Render the Email-refined waitlist capture section and footer")
+fn render_waitlist_and_footer() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"lp-section\" id=\"waitlist\"><div class=\"bm-card\">");
+    sb.push_str("<div class=\"lp-section-head\"><div><h2>Join the Production Waitlist</h2><p class=\"bm-sub\">Validated against Bitmunk's Email refinement via POST /rpc/waitlist.join.</p></div></div>");
+    sb.push_str("<form id=\"lp-waitlist-form\" class=\"lp-grid-3\">");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-wl-email\">Work Email</label><input class=\"lp-input\" id=\"lp-wl-email\" type=\"email\" placeholder=\"lead@company.com\" required></div>");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-wl-team\">Team Name</label><input class=\"lp-input\" id=\"lp-wl-team\" placeholder=\"Acme Platform\" required></div>");
+    sb.push_str("<div class=\"lp-field\"><label for=\"lp-wl-plan\">Target Plan</label><div class=\"lp-row\"><select class=\"lp-select\" id=\"lp-wl-plan\"><option value=\"Free\">Free</option><option value=\"Pro\" selected>Pro</option><option value=\"Team\">Team</option></select><button class=\"lp-btn lp-btn-primary\" type=\"submit\">Join</button></div></div></form>");
+    sb.push_str("<div id=\"lp-waitlist-status\" class=\"lp-status\"></div></div></section>");
+    sb.push_str("<footer class=\"lp-footer\"><span>LaunchPad — Native Bitmunk Micro-SaaS Reference App</span><span><a href=\"/health\">/health</a> · <a href=\"/llms.txt\">/llms.txt</a> · <a href=\"/rpc/schema.json\">/rpc/schema.json</a></span></footer>");
+    return sb.finish();
+}
+
+@intent("Render the full server-side HTML5 dual-mode LaunchPad landing page")
+pub fn render_landing_page() -> Str {
+    let body = StrBuf.new();
+    body.push_str(render_navbar());
+    body.push_str("<main class=\"lp-wrap\">");
+    body.push_str(render_hero());
+    body.push_str(render_agent_panel());
+    body.push_str(render_playground_and_keys());
+    body.push_str(render_pricing_section());
+    body.push_str(render_waitlist_and_footer());
+    body.push_str("</main><script src=\"/rpc/client.js\" defer></script>");
+    let meta = PageMeta {
+        title: "LaunchPad — Release Notes to Structured Brief API",
+        description: "Dual-mode micro-SaaS built in Bitmunk with exact Decimal billing, Secret<Str> API keys, and Typed RPC.",
+        favicon_uri: launchpad_favicon_uri(),
+        fonts_url: "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;600;700&display=swap",
+        css_path: "/styles.css",
+        js_path: "/app.js",
+        default_mode: "human",
+    };
+    return render_html_document(meta, body.finish());
+}
+
+@intent("Emit the browser JS wiring bm_web_kit mode switching with LaunchPad Typed RPC calls")
+pub fn render_app_js() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str(web_kit_client_js());
+    sb.push_str("\n(function(){\n");
+    sb.push_str("function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n");
+    sb.push_str("function byId(id){return document.getElementById(id);}\n");
+    sb.push_str("function refreshQuote(){\n");
+    sb.push_str("var seats=parseInt((byId('lp-seats')||{}).value||'1',10);if(!isFinite(seats)||seats<1){seats=1;}if(seats>500){seats=500;}\n");
+    sb.push_str("var plan=(byId('lp-quote-plan')||{}).value||'Pro';var cycle=(byId('lp-cycle')||{}).value||'Annual';\n");
+    sb.push_str("if(!window.rpc){return;}\n");
+    sb.push_str("window.rpc.call('pricing.quote',{plan:plan,cycle:cycle,seats:seats}).then(function(q){\n");
+    sb.push_str("byId('lp-q-monthly').textContent=q.effective_monthly;byId('lp-q-annual').textContent=q.annual_total;\n");
+    sb.push_str("byId('lp-q-savings').textContent=q.savings_yearly;byId('lp-q-quota').textContent=String(q.monthly_brief_quota);\n");
+    sb.push_str("}).catch(function(err){window.bmToast(err.message||'Quote failed','err');});}\n");
+    sb.push_str("function renderBrief(resp){var b=resp.brief;var tone=b.risk_level==='high'?'is-err':(b.risk_level==='medium'?'is-warn':'is-ok');\n");
+    sb.push_str("var hi=(b.highlights||[]).map(function(x){return '<li>'+esc(x)+'</li>';}).join('');\n");
+    sb.push_str("var br=(b.breaking_changes||[]).map(function(x){return '<li>'+esc(x)+'</li>';}).join('');\n");
+    sb.push_str("return '<div class=\"lp-row\"><span class=\"bm-badge '+tone+'\">risk: '+esc(b.risk_level)+'</span><span class=\"bm-badge is-neutral\">'+esc(resp.source_mode)+'</span><span class=\"bm-badge is-ok\">'+esc(resp.auth_subject)+'</span></div>'");
+    sb.push_str("+'<h3 style=\"margin:12px 0 6px\">'+esc(b.headline)+'</h3><p class=\"bm-sub\">'+esc(b.summary)+'</p>'");
+    sb.push_str("+'<strong>Highlights</strong><ul class=\"lp-list\">'+hi+'</ul>'");
+    sb.push_str("+(br?'<strong>Breaking Changes</strong><ul class=\"lp-list\">'+br+'</ul>':'')");
+    sb.push_str("+'<div class=\"lp-code\">Upgrade Action: '+esc(b.upgrade_action)+'</div>';}\n");
+    sb.push_str("function initLaunchPad(){\n");
+    sb.push_str("['lp-seats','lp-cycle','lp-quote-plan'].forEach(function(id){var el=byId(id);if(el){el.addEventListener('change',refreshQuote);el.addEventListener('input',refreshQuote);}});\n");
+    sb.push_str("var wf=byId('lp-waitlist-form');if(wf){wf.addEventListener('submit',function(ev){ev.preventDefault();window.rpc.call('waitlist.join',{email:byId('lp-wl-email').value.trim(),team_name:byId('lp-wl-team').value.trim(),plan:byId('lp-wl-plan').value}).then(function(r){byId('lp-waitlist-status').textContent='Joined waitlist at position #'+r.position+' ('+r.plan+').';window.bmToast('Waitlist confirmed (# '+r.position+')','ok');}).catch(function(err){byId('lp-waitlist-status').textContent=err.message;window.bmToast(err.message,'err');});});}\n");
+    sb.push_str("var kf=byId('lp-key-form');if(kf){kf.addEventListener('submit',function(ev){ev.preventDefault();window.rpc.call('keys.issue',{owner_email:byId('lp-key-email').value.trim(),label:byId('lp-key-label').value.trim()}).then(function(r){window.rpc.setBearerToken(r.api_key);byId('lp-auth-badge').innerHTML='<span class=\"bm-badge is-ok\">Auth: '+esc(r.masked_preview)+'</span>';byId('lp-key-result').innerHTML='<div class=\"lp-secret-box\"><div class=\"lp-row\"><strong>One-time API key (stored masked as '+esc(r.masked_preview)+')</strong><button type=\"button\" class=\"lp-btn lp-btn-sm\" data-bm-copy=\"#lp-raw-key\">Copy Key</button></div><pre class=\"lp-code\" id=\"lp-raw-key\">'+esc(r.api_key)+'</pre><div class=\"bm-sub\">'+esc(r.warning)+' Loaded automatically into window.rpc.</div></div>';window.bmToast('Signed API key issued','ok');}).catch(function(err){byId('lp-key-result').textContent=err.message;window.bmToast(err.message,'err');});});}\n");
+    sb.push_str("var bf=byId('lp-brief-form');if(bf){bf.addEventListener('submit',function(ev){ev.preventDefault();window.rpc.call('saas.generate_brief',{product_name:byId('lp-product').value.trim(),version:byId('lp-version').value.trim(),raw_notes:byId('lp-notes').value,demo_mode:!!byId('lp-demo').checked}).then(function(r){byId('lp-brief-output').innerHTML=renderBrief(r);window.bmToast('Release brief generated','ok');}).catch(function(err){byId('lp-brief-output').innerHTML='<div class=\"bm-badge is-err\">'+esc(err.message)+'</div>';window.bmToast(err.message,'err');});});}\n");
+    sb.push_str("refreshQuote();}\n");
+    sb.push_str("if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',initLaunchPad);}else{initLaunchPad();}\n");
+    sb.push_str("})();\n");
+    return sb.finish();
+}
+
+@intent("Render the standard llms.txt document linking schema.json and documenting RPC procs")
+pub fn render_llms_document() -> Str {
+    return render_llms_txt(
+        "LaunchPad",
+        "Release-Notes-to-Structured-Brief micro-SaaS built in Bitmunk with Typed RPC and Secret<Str> API keys.",
+        [
+            "## Machine-Readable RPC Protocol\n- Schema manifest: GET /rpc/schema.json\n- Validating browser SDK: GET /rpc/client.js\n- Endpoint pattern: POST /rpc/<proc>\n- Health check: GET /health",
+            "## Procedures\n- pricing.quote (public): Exact 128-bit Decimal quote with 20% annual discount and verified seat/quota bounds.\n- waitlist.join (public): Email-refined waitlist capture stored in bm_web_kit.store.\n- keys.issue (public): Mints an HMAC-signed lp_live API key; stores only masked preview and reveals raw key once.\n- saas.generate_brief (auth required via Authorization: Bearer or demo_mode: true): Transforms raw release notes into a validated ReleaseBrief.",
+        ],
+    );
+}
+
+test "ui renders dual-mode LaunchPad page, styles, app JS, and llms.txt" {
+    let html = render_landing_page();
+    assert(html.contains("<!DOCTYPE html>"));
+    assert(html.contains("data-bm-mode-switch"));
+    assert(html.contains("data-mode-agent=\"POST /rpc/saas.generate_brief"));
+    assert(html.contains("/rpc/client.js"));
+    assert(html.contains("/rpc/schema.json"));
+    assert(html.contains("/llms.txt"));
+    assert(html.contains("is-featured"));
+    assert(html.contains("Release Brief Playground"));
+    let css = render_styles_css();
+    assert(css.contains("--bm-accent:#14b8a6"));
+    assert(css.contains("data-site-mode='agent'"));
+    let js = render_app_js();
+    assert(js.contains("window.bmToast"));
+    assert(js.contains("window.rpc.call('saas.generate_brief'"));
+    assert(js.contains("window.rpc.setBearerToken(r.api_key)"));
+    assert(js.contains("window.rpc.call('pricing.quote'"));
+    assert(js.contains("window.rpc.call('waitlist.join'"));
+    assert(js.contains("window.rpc.call('keys.issue'"));
+    let llms = render_llms_document();
+    assert(llms.contains("# LaunchPad"));
+    assert(llms.contains("GET /rpc/schema.json"));
+    assert(llms.contains("saas.generate_brief"));
+}

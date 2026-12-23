@@ -175,6 +175,33 @@ pub unsafe extern "C" fn bm_fs_write_str(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn bm_fs_append_str(
+    path: BmStr,
+    content: BmStr,
+    out_err: *mut BmStr,
+) -> bool {
+    let res = with_path(path, |p| {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)?;
+        file.write_all(content.as_bytes())
+    });
+    match res {
+        Ok(()) => true,
+        Err(e) => {
+            unsafe { write_err(out_err, &e.to_string()) };
+            false
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn bm_fs_read_bytes(
     path: BmStr,
     out_bytes: *mut BmBytes,
@@ -528,6 +555,29 @@ mod tests {
             bm_core::bm_str_release(linked_s);
             bm_core::bm_str_release(renamed_s);
             bm_core::bm_str_release(bad_s);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fs_append_str_creates_parent_and_appends() {
+        let base = std::env::temp_dir().join(format!("bm_os_append_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let log = base.join("nested").join("events.log");
+        let log_s = BmStr::from_rust_str(log.to_str().unwrap());
+        let a_s = BmStr::from_rust_str("line1\n");
+        let b_s = BmStr::from_rust_str("line2\n");
+        let mut err = BmStr::empty();
+        unsafe {
+            assert!(bm_fs_append_str(log_s, a_s, &mut err));
+            assert!(bm_fs_append_str(log_s, b_s, &mut err));
+            let mut out = BmStr::empty();
+            assert!(bm_fs_read_to_str(log_s, &mut out, &mut err));
+            assert_eq!(out.to_owned_string(), "line1\nline2\n");
+            bm_core::bm_str_release(out);
+            bm_core::bm_str_release(log_s);
+            bm_core::bm_str_release(a_s);
+            bm_core::bm_str_release(b_s);
         }
         let _ = std::fs::remove_dir_all(&base);
     }

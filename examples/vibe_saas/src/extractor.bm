@@ -1,0 +1,203 @@
+module extractor uses { ai.answer, env }
+import types;
+
+@intent("Check whether a live Gemini API key is configured without logging or exposing it")
+pub fn has_live_ai_key() -> Bool {
+    let k1 = env.get("GEMINI_API_KEY").unwrap_or("").trim();
+    if k1 != "" {
+        return true;
+    }
+    let k2 = env.get("BITMUNK_GEMINI_API_KEY").unwrap_or("").trim();
+    return k2 != "";
+}
+
+@intent("Strip leading markdown bullet markers and whitespace from a release note line")
+pub fn clean_note_line(raw: Str) -> Str {
+    var line = raw.trim();
+    if line.starts_with("- ") || line.starts_with("* ") {
+        line = line.slice(2, line.len()).trim();
+    } else if line.starts_with("• ") {
+        line = line.slice(4, line.len()).trim();
+    }
+    return line;
+}
+
+@intent("Return true when a release note line signals a breaking change or deprecation")
+pub fn is_breaking_line(line: Str) -> Bool {
+    let low = line.to_lower();
+    return low.contains("breaking")
+        || low.contains("removed")
+        || low.contains("deprecat")
+        || low.contains("migration")
+        || low.contains("renamed");
+}
+
+@intent("Build the sanitized prompt context string passed to answer<ReleaseBrief>")
+pub fn build_brief_context(req: BriefRequest) -> Str {
+    let ver = if req.version.trim() == "" { "unreleased" } else { req.version.trim() };
+    let sb = StrBuf.new();
+    sb.push_str("Product: ");
+    sb.push_str(req.product_name.trim());
+    sb.push_str("\nVersion: ");
+    sb.push_str(ver);
+    sb.push_str("\nRelease Notes:\n");
+    sb.push_str(req.raw_notes.trim());
+    return sb.finish();
+}
+
+@intent("Generate a deterministic structured ReleaseBrief locally when offline or without API keys")
+pub fn deterministic_fallback_brief(req: BriefRequest) -> ReleaseBrief {
+    let ver = if req.version.trim() == "" { "latest" } else { req.version.trim() };
+    let prod = req.product_name.trim();
+    let lines = req.raw_notes.split("\n");
+    var highlights: List<Str> = [];
+    var breaking: List<Str> = [];
+    var i = 0;
+    while i < lines.len() {
+        let cleaned = clean_note_line(lines[i]);
+        if cleaned != "" && !cleaned.starts_with("#") {
+            if is_breaking_line(cleaned) {
+                breaking.push(cleaned);
+            } else if highlights.len() < 5 {
+                highlights.push(cleaned);
+            }
+        }
+        i = i + 1;
+    }
+    if highlights.len() == 0 {
+        highlights.push("General reliability, performance, and maintenance improvements.");
+    }
+    let risk = if breaking.len() >= 2 {
+        "high"
+    } else if breaking.len() == 1 {
+        "medium"
+    } else {
+        "low"
+    };
+    let audience = if breaking.len() > 0 {
+        "Platform engineers and integration maintainers"
+    } else {
+        "Product users and application developers"
+    };
+    let upgrade = if breaking.len() > 0 {
+        "Review breaking changes and run integration checks before promoting " + ver + "."
+    } else {
+        "Safe to roll out " + prod + " " + ver + " directly with standard smoke checks."
+    };
+    let headline = prod + " " + ver + ": " + highlights[0];
+    let summary = "Structured summary of "
+        + Str.from_int(highlights.len())
+        + " highlight(s) and "
+        + Str.from_int(breaking.len())
+        + " breaking change(s) extracted from release notes.";
+    return ReleaseBrief {
+        headline: headline,
+        audience: audience,
+        summary: summary,
+        highlights: highlights,
+        breaking_changes: breaking,
+        upgrade_action: upgrade,
+        risk_level: risk,
+    };
+}
+
+@intent("Extract a validated ReleaseBrief using first-party Bitmunk answer<ReleaseBrief>")
+pub fn extract_release_brief_ai(req: BriefRequest) -> Result<ReleaseBrief, Str> {
+    let ctx = build_brief_context(req);
+    let prompt = "Transform the release notes into a concise executive ReleaseBrief JSON with headline, audience, summary, highlights (max 5), breaking_changes, upgrade_action, and risk_level (low, medium, or high).";
+    return answer<ReleaseBrief>(ctx, prompt);
+}
+
+@intent("Generate a BriefResponse using live AI when configured with deterministic offline fallback")
+pub fn generate_brief_with_fallback(req: BriefRequest, auth_subject: Str) -> BriefResponse {
+    let ver = if req.version.trim() == "" { "latest" } else { req.version.trim() };
+    let prod = req.product_name.trim();
+    if has_live_ai_key() {
+        match extract_release_brief_ai(req) {
+            .Ok(ai_brief) => {
+                return BriefResponse {
+                    product_name: prod,
+                    version: ver,
+                    source_mode: "ai_answer",
+                    auth_subject: auth_subject,
+                    brief: ai_brief,
+                };
+            },
+            .Err(_err) => {
+                let fallback = deterministic_fallback_brief(req);
+                return BriefResponse {
+                    product_name: prod,
+                    version: ver,
+                    source_mode: "local_structured_fallback",
+                    auth_subject: auth_subject,
+                    brief: fallback,
+                };
+            },
+        }
+    }
+    let local_brief = deterministic_fallback_brief(req);
+    return BriefResponse {
+        product_name: prod,
+        version: ver,
+        source_mode: "local_structured_fallback",
+        auth_subject: auth_subject,
+        brief: local_brief,
+    };
+}
+
+test "line cleanup, breaking detection, and deterministic fallback brief work" {
+    assert_eq(clean_note_line("  - Added SSO  "), "Added SSO");
+    assert_eq(clean_note_line("* Faster build"), "Faster build");
+    assert_eq(clean_note_line("• Bullet"), "Bullet");
+    assert(is_breaking_line("BREAKING: removed legacy v1 webhook"));
+    assert(is_breaking_line("Deprecated older auth header"));
+    assert(!is_breaking_line("Improved cold start latency by 35%"));
+    let req = BriefRequest {
+        product_name: "LaunchPad",
+        version: "v2.1.0",
+        raw_notes: "# Changes\n- Added typed RPC schema endpoint\n- BREAKING: removed v0 query auth\n- Improved cache hit rate",
+        demo_mode: true,
+    };
+    let ctx = build_brief_context(req);
+    assert(ctx.contains("LaunchPad") && ctx.contains("v2.1.0"));
+    let brief = deterministic_fallback_brief(req);
+    assert_eq(brief.highlights.len(), 2);
+    assert_eq(brief.breaking_changes.len(), 1);
+    assert_eq(brief.risk_level, "medium");
+    assert(brief.upgrade_action.contains("v2.1.0"));
+    let _has_key = has_live_ai_key();
+    let low_req = BriefRequest {
+        product_name: "Core",
+        version: "",
+        raw_notes: "Minor polish",
+        demo_mode: true,
+    };
+    let low_brief = deterministic_fallback_brief(low_req);
+    assert_eq(low_brief.risk_level, "low");
+    assert_eq(low_brief.breaking_changes.len(), 0);
+}
+
+test "extract_release_brief_ai works under deterministic answer mock" with mock {
+    answer<ReleaseBrief> => "{\"headline\":\"LaunchPad 2.1 ships Typed RPC\",\"audience\":\"API teams\",\"summary\":\"Adds validated RPC endpoints and stronger Secret hygiene.\",\"highlights\":[\"Typed RPC schema\",\"Secret masked previews\"],\"breaking_changes\":[],\"upgrade_action\":\"Upgrade seamlessly to v2.1.0.\",\"risk_level\":\"low\"}",
+} {
+    let req = BriefRequest {
+        product_name: "LaunchPad",
+        version: "v2.1.0",
+        raw_notes: "- Added Typed RPC schema\n- Secret masked previews",
+        demo_mode: false,
+    };
+    match extract_release_brief_ai(req) {
+        .Ok(b) => {
+            assert_eq(b.headline, "LaunchPad 2.1 ships Typed RPC");
+            assert_eq(b.highlights.len(), 2);
+            assert_eq(b.risk_level, "low");
+        },
+        .Err(err) => {
+            assert(err == "");
+        },
+    }
+    let resp = generate_brief_with_fallback(req, "key:demo1");
+    assert_eq(resp.product_name, "LaunchPad");
+    assert_eq(resp.auth_subject, "key:demo1");
+    assert(resp.source_mode == "ai_answer" || resp.source_mode == "local_structured_fallback");
+}

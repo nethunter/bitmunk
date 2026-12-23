@@ -1,4 +1,4 @@
-module lib uses { crypto }
+module lib uses { crypto, fs, secret.expose }
 import sql;
 import html;
 import security;
@@ -6,12 +6,17 @@ import url;
 import http;
 import ui;
 import client;
+import store;
+import auth;
+import rpc;
+import components;
+import game;
 
 @intent("Return package version label for bm_web_kit")
 pub fn kit_version() -> Str {
-    return "bm_web_kit/0.2.0";
+    return "bm_web_kit/0.3.0";
 }
 
-test "kit_version returns 0.2.0 version string" {
-    assert_eq(kit_version(), "bm_web_kit/0.2.0");
+test "kit_version returns 0.3.0 version string" {
+    assert_eq(kit_version(), "bm_web_kit/0.3.0");
 }

@@ -1,0 +1,246 @@
+module store uses { fs }
+
+@intent("Store a JSON value in an in-memory concurrent table under key")
+pub fn store_put(table: Str, key: Str, json_val: Str) {
+    cache.put(table, key, json_val);
+}
+
+@intent("Store a JSON value in an in-memory concurrent table with descending integer rank score")
+pub fn store_ranked_put(table: Str, key: Str, score: Int, json_val: Str) {
+    cache.put_scored(table, key, score, json_val);
+}
+
+@intent("Fetch a stored JSON value by table and key")
+pub fn store_get(table: Str, key: Str) -> Option<Str> {
+    return cache.get(table, key);
+}
+
+@intent("Remove a stored entry by table and key returning true if it existed")
+pub fn store_delete(table: Str, key: Str) -> Bool {
+    return cache.remove(table, key);
+}
+
+@intent("List all stored JSON values in table ordered by descending rank score")
+pub fn store_list(table: Str) -> List<Str> {
+    return cache.values(table);
+}
+
+@intent("List all stored keys in table ordered by descending rank score")
+pub fn store_keys(table: Str) -> List<Str> {
+    return cache.keys(table);
+}
+
+@intent("Return up to max_items top-ranked JSON values from table")
+pub fn store_ranked_top(table: Str, max_items: Int) -> List<Str> {
+    if max_items <= 0 {
+        return [];
+    }
+    let all = cache.values(table);
+    if all.len() <= max_items {
+        return all;
+    }
+    var out: List<Str> = [];
+    var i = 0;
+    while i < max_items {
+        out.push(all[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Return the number of entries stored in table")
+pub fn store_count(table: Str) -> Int {
+    return cache.len(table);
+}
+
+@intent("Remove all entries from table")
+pub fn store_clear(table: Str) {
+    cache.clear(table);
+}
+
+@intent("Join pre-encoded JSON item strings into a JSON array string")
+pub fn store_json_array(items: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    var i = 0;
+    while i < items.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(items[i]);
+        i = i + 1;
+    }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+@intent("Replace tabs and line breaks so a WAL record stays strictly single-line tab-separated")
+fn wks_wal_clean(raw: Str) -> Str {
+    return raw.replace("\t", " ").replace("\r", " ").replace("\n", " ");
+}
+
+@intent("Split a string on a single-character separator returning all segments")
+fn wks_split_char(raw: Str, sep: Str) -> List<Str> {
+    var out: List<Str> = [];
+    let n = raw.len();
+    var start = 0;
+    var i = 0;
+    while i < n {
+        if raw.slice(i, i + 1) == sep {
+            out.push(raw.slice(start, i));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    out.push(raw.slice(start, n));
+    return out;
+}
+
+@intent("Join the trailing segments starting at idx using tab delimiters")
+fn wks_join_tabs(parts: List<Str>, idx: Int) -> Str {
+    let sb = StrBuf.new();
+    var i = idx;
+    while i < parts.len() {
+        if i > idx {
+            sb.push_str("\t");
+        }
+        sb.push_str(parts[i]);
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Update a ranked table entry and append a single-line TSV WAL record when wal_path is set")
+pub fn store_put_durable(wal_path: Str, table: Str, key: Str, score: Int, json_val: Str) -> Result<Unit, Str> {
+    let clean_key = wks_wal_clean(key);
+    let clean_val = wks_wal_clean(json_val);
+    cache.put_scored(table, clean_key, score, clean_val);
+    if wal_path.trim() == "" {
+        return .Ok();
+    }
+    let rec = "PUT\t" + clean_key + "\t" + Str.from_int(score) + "\t" + clean_val + "\n";
+    return fs.append_str(wal_path, rec);
+}
+
+@intent("Delete a table entry and append a single-line DEL WAL record when wal_path is set")
+pub fn store_delete_durable(wal_path: Str, table: Str, key: Str) -> Result<Bool, Str> {
+    let clean_key = wks_wal_clean(key);
+    let removed = cache.remove(table, clean_key);
+    if wal_path.trim() == "" {
+        return .Ok(removed);
+    }
+    let rec = "DEL\t" + clean_key + "\n";
+    match fs.append_str(wal_path, rec) {
+        .Ok(_) => {
+            return .Ok(removed);
+        },
+        .Err(err) => {
+            return .Err(err);
+        },
+    }
+}
+
+@intent("Replay PUT and DEL records from a TSV WAL file into table returning applied record count")
+pub fn store_hydrate_wal(wal_path: Str, table: Str) -> Result<Int, Str> {
+    if !fs.exists(wal_path) {
+        return .Ok(0);
+    }
+    let content = fs.read_to_str(wal_path)?;
+    let lines = wks_split_char(content, "\n");
+    var applied = 0;
+    var i = 0;
+    while i < lines.len() {
+        let line = lines[i].replace("\r", "");
+        if line != "" {
+            let parts = wks_split_char(line, "\t");
+            let op = parts[0];
+            if op == "PUT" && parts.len() >= 4 {
+                let score = parts[2].parse_int().unwrap_or(0);
+                let val = wks_join_tabs(parts, 3);
+                cache.put_scored(table, parts[1], score, val);
+                applied = applied + 1;
+            } else if op == "DEL" && parts.len() >= 2 {
+                let _del = cache.remove(table, parts[1]);
+                applied = applied + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return .Ok(applied);
+}
+
+@intent("Atomically persist table contents as a JSON object snapshot via temp file rename")
+pub fn store_save_snapshot(snap_path: Str, table: Str) -> Result<Unit, Str> {
+    let ks = cache.keys(table);
+    let sb = StrBuf.new();
+    sb.push_str("{");
+    var i = 0;
+    var wrote = 0;
+    while i < ks.len() {
+        match cache.get(table, ks[i]) {
+            .Some(v) => {
+                if wrote > 0 {
+                    sb.push_str(",");
+                }
+                let esc_k = ks[i].replace("\\", "\\\\").replace("\"", "\\\"");
+                sb.push_str("\"");
+                sb.push_str(esc_k);
+                sb.push_str("\":");
+                sb.push_str(v);
+                wrote = wrote + 1;
+            },
+            .None => {},
+        }
+        i = i + 1;
+    }
+    sb.push_str("}");
+    let tmp = snap_path + ".tmp";
+    fs.write_str(tmp, sb.finish())?;
+    return fs.rename(tmp, snap_path);
+}
+
+test "store in-memory, ranked, WAL durability, hydrate, and snapshot operations work" {
+    let tbl = "bm_web_kit_store_test";
+    store_clear(tbl);
+    assert_eq(store_count(tbl), 0);
+    store_put(tbl, "a", "{\"n\":1}");
+    assert_eq(store_get(tbl, "a").unwrap_or(""), "{\"n\":1}");
+    store_ranked_put(tbl, "low", 10, "{\"id\":\"low\"}");
+    store_ranked_put(tbl, "high", 90, "{\"id\":\"high\"}");
+    store_ranked_put(tbl, "mid", 50, "{\"id\":\"mid\"}");
+    assert_eq(store_count(tbl), 4);
+    let top2 = store_ranked_top(tbl, 2);
+    assert_eq(top2.len(), 2);
+    assert_eq(top2[0], "{\"id\":\"high\"}");
+    assert_eq(top2[1], "{\"id\":\"mid\"}");
+    assert_eq(store_ranked_top(tbl, 0).len(), 0);
+    assert_eq(store_list(tbl).len(), 4);
+    assert_eq(store_keys(tbl)[0], "high");
+    assert_eq(store_json_array(top2), "[{\"id\":\"high\"},{\"id\":\"mid\"}]");
+    assert(store_delete(tbl, "a"));
+    assert(!store_delete(tbl, "missing"));
+
+    let wal = "/tmp/bm_web_kit_store_test.wal";
+    let snap = "/tmp/bm_web_kit_store_test.snap.json";
+    if fs.exists(wal) { let _rm1 = fs.remove_file(wal); }
+    if fs.exists(snap) { let _rm2 = fs.remove_file(snap); }
+    assert_eq(store_hydrate_wal(wal, tbl).unwrap_or(-1), 0);
+    store_clear(tbl);
+    assert(store_put_durable(wal, tbl, "k1\tbad", 20, "{\"msg\":\"a\nb\"}").is_ok());
+    assert(store_put_durable(wal, tbl, "k2", 75, "{\"ok\":true}").is_ok());
+    assert(store_delete_durable(wal, tbl, "k1 bad").unwrap_or(false));
+    assert(store_put_durable("", tbl, "mem", 1, "{\"m\":1}").is_ok());
+    assert(!store_delete_durable("", tbl, "nope").unwrap_or(true));
+    assert(store_save_snapshot(snap, tbl).is_ok());
+    let snap_txt = fs.read_to_str(snap).unwrap_or("");
+    assert(snap_txt.contains("\"k2\":{\"ok\":true}"));
+
+    store_clear(tbl);
+    let replayed = store_hydrate_wal(wal, tbl).unwrap_or(-1);
+    assert_eq(replayed, 3);
+    assert(store_get(tbl, "k1 bad").is_none());
+    assert_eq(store_get(tbl, "k2").unwrap_or(""), "{\"ok\":true}");
+    if fs.exists(wal) { let _rm3 = fs.remove_file(wal); }
+    if fs.exists(snap) { let _rm4 = fs.remove_file(snap); }
+    store_clear(tbl);
+}

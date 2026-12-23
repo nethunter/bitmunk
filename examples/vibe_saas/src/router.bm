@@ -1,0 +1,315 @@
+module router uses { crypto, fs, env, secret.expose, ai.answer }
+import types;
+import billing;
+import extractor;
+import ui;
+import bm_json.encode;
+import bm_web_kit.rpc;
+import bm_web_kit.auth;
+import bm_web_kit.store;
+import bm_web_kit.http;
+import bm_web_kit.url;
+
+@intent("Return the registered Bitmunk Typed RPC procedures backed by Json.schema<T>()")
+pub fn rpc_procedures() -> List<RpcProc> {
+    var out: List<RpcProc> = [];
+    out.push(rpc_proc(
+        "pricing.quote",
+        "Compute an exact 128-bit Decimal SaaS quote with verified seat and quota bounds",
+        false,
+        Json.schema<QuoteRequest>(),
+        Json.schema<QuoteResponse>(),
+    ));
+    out.push(rpc_proc(
+        "waitlist.join",
+        "Join the LaunchPad waitlist with validated Email refinement",
+        false,
+        Json.schema<WaitlistRequest>(),
+        Json.schema<WaitlistResponse>(),
+    ));
+    out.push(rpc_proc(
+        "keys.issue",
+        "Mint an HMAC-signed lp_live API key storing only masked preview and revealing once",
+        false,
+        Json.schema<KeyIssueRequest>(),
+        Json.schema<KeyIssueResponse>(),
+    ));
+    out.push(rpc_proc(
+        "saas.generate_brief",
+        "Convert raw release notes into a validated ReleaseBrief using Bearer auth or demo_mode",
+        true,
+        Json.schema<BriefRequest>(),
+        Json.schema<BriefResponse>(),
+    ));
+    return out;
+}
+
+@intent("Load the HMAC signing secret from environment or development fallback wrapped as Secret<Str>")
+fn resolve_signing_key() -> Secret<Str> {
+    return load_signing_secret(env.get("LAUNCHPAD_SIGNING_SECRET"), "lp-dev-local-hmac-key-v1");
+}
+
+@intent("Resolve caller actor key for fixed-window rate limiting")
+fn resolve_actor_key(fallback_tag: Str) -> Str {
+    let forwarded = http.req_header("x-forwarded-for").unwrap_or("").trim();
+    if forwarded != "" {
+        return forwarded;
+    }
+    let ua = http.req_header("user-agent").unwrap_or("").trim();
+    if ua != "" {
+        return ua;
+    }
+    return fallback_tag;
+}
+
+@intent("Handle POST /rpc/pricing.quote returning exact Decimal quote JSON")
+fn handle_pricing_quote(body: Str) -> Str {
+    let parsed = Json.decode_validated<QuoteRequest>(Untrusted.new(body));
+    return match parsed {
+        .Ok(req) => {
+            let quote = compute_quote(req);
+            yield rpc_ok("pricing.quote", f"{quote}");
+        },
+        .Err(err) => rpc_validation_err("pricing.quote", err),
+    };
+}
+
+@intent("Handle POST /rpc/waitlist.join persisting validated Email entries in bm_web_kit.store")
+fn handle_waitlist_join(body: Str) -> Str {
+    let parsed = Json.decode_validated<WaitlistRequest>(Untrusted.new(body));
+    return match parsed {
+        .Ok(req) => {
+            let key = req.email.to_lower().trim();
+            let existed = store_get("lp_waitlist", key).is_some();
+            let pos = if existed {
+                store_count("lp_waitlist")
+            } else {
+                store_count("lp_waitlist") + 1
+            };
+            let resp = WaitlistResponse {
+                email: req.email,
+                team_name: req.team_name.trim(),
+                plan: plan_label(req.plan),
+                position: pos,
+                status: if existed { "already_enrolled" } else { "enrolled" },
+            };
+            store_put("lp_waitlist", key, f"{resp}");
+            yield rpc_ok("waitlist.join", f"{resp}");
+        },
+        .Err(err) => rpc_validation_err("waitlist.join", err),
+    };
+}
+
+@intent("Handle POST /rpc/keys.issue storing only masked preview and revealing raw key once")
+fn handle_keys_issue(body: Str) -> Str {
+    let parsed = Json.decode_validated<KeyIssueRequest>(Untrusted.new(body));
+    return match parsed {
+        .Ok(req) => {
+            let signing_key = resolve_signing_key();
+            let seq = store_count("lp_keys") + 1;
+            let key_id = "k" + Str.from_int(seq) + "-" + Str.from_int(Instant.unix_sec());
+            let secret_key = issue_signed_api_key("lp_live", signing_key, key_id);
+            let masked = secret_masked_preview(secret_key);
+            let rec = KeyRecord {
+                key_id: key_id,
+                owner_email: req.owner_email,
+                label: req.label.trim(),
+                masked_preview: masked,
+                created_unix: Instant.unix_sec(),
+            };
+            store_put("lp_keys", key_id, f"{rec}");
+            let payload = "{\"key_id\":"
+                + json_quote(key_id)
+                + ",\"label\":"
+                + json_quote(req.label.trim())
+                + ",\"masked_preview\":"
+                + json_quote(masked)
+                + ","
+                + reveal_once_json_field("api_key", secret_key)
+                + ",\"warning\":\"Save this key now. It is never stored or displayed again.\"}";
+            yield rpc_ok("keys.issue", payload);
+        },
+        .Err(err) => rpc_validation_err("keys.issue", err),
+    };
+}
+
+@intent("Handle POST /rpc/saas.generate_brief enforcing rate limits and Secret<Str> bearer auth")
+fn handle_generate_brief(body: Str) -> Str {
+    let actor = resolve_actor_key("brief-anon");
+    if !rate_limit_check("lp_brief", actor, 20, 60, Instant.unix_sec()) {
+        return rpc_rate_limited("saas.generate_brief");
+    }
+    let parsed = Json.decode_validated<BriefRequest>(Untrusted.new(body));
+    let req = match parsed {
+        .Ok(r) => r,
+        .Err(err) => {
+            return rpc_validation_err("saas.generate_brief", err);
+        },
+    };
+    let signing_key = resolve_signing_key();
+    let auth_subject = match req_bearer_token() {
+        .Some(tok) => {
+            match verify_signed_api_key("lp_live", signing_key, tok) {
+                .Some(key_id) => {
+                    yield "key:" + key_id;
+                },
+                .None => {
+                    return rpc_unauthorized("saas.generate_brief", "Invalid or tampered lp_live API key.");
+                },
+            }
+        },
+        .None => {
+            if !req.demo_mode {
+                return rpc_unauthorized(
+                    "saas.generate_brief",
+                    "Missing Authorization: Bearer API key (or set demo_mode: true for sandbox preview).",
+                );
+            }
+            yield "demo";
+        },
+    };
+    let resp = generate_brief_with_fallback(req, auth_subject);
+    return rpc_ok("saas.generate_brief", f"{resp}");
+}
+
+@intent("Dispatch typed RPC procedures mounted under POST /rpc/<proc>")
+fn dispatch_rpc(proc_name: Str, body: Str) -> Str {
+    if proc_name == "pricing.quote" {
+        return handle_pricing_quote(body);
+    }
+    if proc_name == "waitlist.join" {
+        return handle_waitlist_join(body);
+    }
+    if proc_name == "keys.issue" {
+        return handle_keys_issue(body);
+    }
+    if proc_name == "saas.generate_brief" {
+        return handle_generate_brief(body);
+    }
+    return rpc_err("404 Not Found", proc_name, "E_RPC_UNKNOWN_PROC", "Unknown RPC procedure.");
+}
+
+@intent("Top-level HTTP request router serving UI, discovery endpoints, and Typed RPC")
+pub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let m = to_lower(method.trim());
+    let path = strip_query(raw_path);
+    if m == "options" {
+        return respond_no_content();
+    }
+    if is_get_or_head(m) {
+        if path == "/" || path == "/index.html" {
+            return respond_html(render_landing_page(), "public, max-age=60");
+        }
+        if path == "/styles.css" {
+            return respond_css(render_styles_css());
+        }
+        if path == "/app.js" {
+            return respond_js(render_app_js());
+        }
+        if path == "/llms.txt" {
+            return respond_text(render_llms_document(), "public, max-age=300");
+        }
+        if path == "/rpc/schema.json" {
+            return respond_json("200 OK", rpc_schema_manifest_json("launchpad", rpc_procedures()));
+        }
+        if path == "/rpc/client.js" {
+            return respond_js(rpc_client_js(rpc_procedures()));
+        }
+        if path == "/health" {
+            return respond_json("200 OK", "{\"ok\":true,\"service\":\"vibe_saas\",\"name\":\"LaunchPad\"}");
+        }
+        return respond_not_found("Route not found.");
+    }
+    if m == "post" {
+        match rpc_match_proc(raw_path) {
+            .Some(proc_name) => {
+                return dispatch_rpc(proc_name, body);
+            },
+            .None => {
+                return respond_not_found("Expected POST /rpc/<proc>.");
+            },
+        }
+    }
+    return respond_bad_request("E_METHOD_NOT_ALLOWED", "Unsupported HTTP method.");
+}
+
+test "router serves discovery routes, assets, health, and 404 handling" {
+    let procs = rpc_procedures();
+    assert_eq(procs.len(), 4);
+    assert(handle_request("GET", "/", "").contains("LaunchPad"));
+    assert(handle_request("GET", "/styles.css", "").contains("text/css"));
+    assert(handle_request("GET", "/app.js", "").contains("window.rpc.call"));
+    assert(handle_request("GET", "/llms.txt", "").contains("GET /rpc/schema.json"));
+    let schema = handle_request("GET", "/rpc/schema.json", "");
+    assert(schema.contains("pricing.quote") && schema.contains("saas.generate_brief"));
+    assert(handle_request("GET", "/rpc/client.js", "").contains("window.rpc="));
+    assert(handle_request("GET", "/health", "").contains("\"ok\":true"));
+    assert(handle_request("OPTIONS", "/rpc/pricing.quote", "").starts_with("HTTP/1.1 204 No Content"));
+    assert(handle_request("GET", "/missing", "").starts_with("HTTP/1.1 404 Not Found"));
+    assert(handle_request("POST", "/rpc/nope", "{}").contains("E_RPC_UNKNOWN_PROC"));
+    assert(handle_request("DELETE", "/health", "").contains("E_METHOD_NOT_ALLOWED"));
+}
+
+test "router handles pricing, waitlist, masked key storage, and bearer auth" {
+    store_clear("lp_waitlist");
+    store_clear("lp_keys");
+    cache.clear("bm_rl_lp_brief");
+    http.clear_test_headers();
+
+    let q_resp = handle_request("POST", "/rpc/pricing.quote", "{\"plan\":\"Pro\",\"cycle\":\"Annual\",\"seats\":5}");
+    assert(q_resp.contains("\"effective_monthly\":\"$116.00\"") && q_resp.contains("\"monthly_brief_quota\":2500"));
+    assert(handle_request("POST", "/rpc/pricing.quote", "{\"plan\":\"Pro\",\"cycle\":\"Annual\",\"seats\":0}").contains("E_RPC_VALIDATION"));
+
+    let w_ok = handle_request("POST", "/rpc/waitlist.join", "{\"email\":\"ada@acme.dev\",\"team_name\":\"Acme\",\"plan\":\"Team\"}");
+    assert(w_ok.contains("\"position\":1") && w_ok.contains("\"status\":\"enrolled\""));
+    let w_dup = handle_request("POST", "/rpc/waitlist.join", "{\"email\":\"ada@acme.dev\",\"team_name\":\"Acme\",\"plan\":\"Team\"}");
+    assert(w_dup.contains("\"status\":\"already_enrolled\""));
+    assert(handle_request("POST", "/rpc/waitlist.join", "{\"email\":\"not-an-email\",\"team_name\":\"Acme\",\"plan\":\"Free\"}").contains("E_RPC_VALIDATION"));
+
+    let k_resp = handle_request("POST", "/rpc/keys.issue", "{\"owner_email\":\"ada@acme.dev\",\"label\":\"ci-bot\"}");
+    assert(k_resp.contains("\"api_key\":\"lp-live_") && k_resp.contains("\"masked_preview\":\"lp-live_"));
+    let k_body_idx = str_find(k_resp, "\r\n\r\n");
+    let k_json = k_resp.slice(k_body_idx + 4, k_resp.len());
+    var raw_key = "";
+    var key_id = "";
+    match Json.parse(k_json) {
+        .Ok(k_doc) => {
+            let data_obj = k_doc.get_field("data");
+            raw_key = data_obj.get_field("api_key").as_str().unwrap_or("");
+            key_id = data_obj.get_field("key_id").as_str().unwrap_or("");
+        },
+        .Err(parse_err) => {
+            assert(parse_err == "");
+        },
+    }
+    assert(raw_key != "" && key_id != "");
+    let stored = store_get("lp_keys", key_id).unwrap_or("");
+    assert(stored.contains("masked_preview"));
+    assert(!stored.contains(raw_key));
+
+    let brief_payload = "{\"product_name\":\"LaunchPad\",\"version\":\"v2.4.0\",\"raw_notes\":\"- Added Typed RPC\\n- BREAKING: removed v0 auth\",\"demo_mode\":false}";
+    let unauth = handle_request("POST", "/rpc/saas.generate_brief", brief_payload);
+    assert(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+
+    var bad_hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    bad_hdrs.insert("authorization", "Bearer lp-live_fake_0000000000000000");
+    http.set_test_headers(bad_hdrs);
+    assert(handle_request("POST", "/rpc/saas.generate_brief", brief_payload).starts_with("HTTP/1.1 401 Unauthorized"));
+
+    var good_hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    good_hdrs.insert("authorization", "Bearer " + raw_key);
+    good_hdrs.insert("x-forwarded-for", "198.51.100.7");
+    http.set_test_headers(good_hdrs);
+    let ok_brief = handle_request("POST", "/rpc/saas.generate_brief", brief_payload);
+    assert(ok_brief.starts_with("HTTP/1.1 200 OK"));
+    assert(ok_brief.contains("\"auth_subject\":\"key:" + key_id + "\""));
+    assert(ok_brief.contains("\"risk_level\":\"medium\""));
+
+    http.clear_test_headers();
+    let demo_brief = handle_request("POST", "/rpc/saas.generate_brief", "{\"product_name\":\"Demo\",\"version\":\"v1.0\",\"raw_notes\":\"- Fast build\",\"demo_mode\":true}");
+    assert(demo_brief.starts_with("HTTP/1.1 200 OK") && demo_brief.contains("\"auth_subject\":\"demo\""));
+
+    store_clear("lp_waitlist");
+    store_clear("lp_keys");
+    cache.clear("bm_rl_lp_brief");
+}

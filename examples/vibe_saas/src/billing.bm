@@ -1,0 +1,146 @@
+module billing uses {}
+import types;
+
+@intent("Clamp requested workspace seats to the valid 1..=500 billing range")
+@verified
+pub fn clamp_seats(requested: Int) -> Int
+    requires(in_bounds) requested >= -1000 && requested <= 10000
+    ensures(lo) result >= 1
+    ensures(hi) result <= 500
+{
+    if requested < 1 {
+        return 1;
+    }
+    if requested > 500 {
+        return 500;
+    }
+    return requested;
+}
+
+@intent("Map a PlanTier variant to its integer tier code for linear verification")
+pub fn plan_tier_code(plan: PlanTier) -> Int {
+    return match plan {
+        .Free => 0,
+        .Pro => 1,
+        .Team => 2,
+    };
+}
+
+@intent("Compute monthly brief quota linearly from tier code (0=Free, 1=Pro, 2=Team) and seats")
+@verified
+pub fn monthly_quota(tier_code: Int, seats: Int) -> Int
+    requires(bounds) tier_code >= 0 && tier_code <= 2 && seats >= 1 && seats <= 500
+    ensures(pos) result >= 25
+    ensures(max_cap) result <= 1250000
+{
+    if tier_code == 0 {
+        return 25;
+    }
+    if tier_code == 1 {
+        return 500 * seats;
+    }
+    return 2500 * seats;
+}
+
+@intent("Return the exact 128-bit Decimal monthly list price per seat")
+pub fn unit_monthly_price(plan: PlanTier) -> Decimal {
+    return match plan {
+        .Free => 0.00d,
+        .Pro => 29.00d,
+        .Team => 99.00d,
+    };
+}
+
+@intent("Format an exact Decimal value to a USD currency string with two decimal places")
+pub fn format_usd(amount: Decimal) -> Str {
+    let raw = Str.from_decimal(amount);
+    let dot = raw.find(".");
+    return match dot {
+        .Some(idx) => {
+            let whole = raw.slice(0, idx);
+            let frac = raw.slice(idx + 1, raw.len());
+            if frac.len() == 0 {
+                yield "$" + whole + ".00";
+            }
+            if frac.len() == 1 {
+                yield "$" + whole + "." + frac + "0";
+            }
+            yield "$" + whole + "." + frac.slice(0, 2);
+        },
+        .None => "$" + raw + ".00",
+    };
+}
+
+@intent("Compute an exact 128-bit Decimal pricing quote applying the 20 percent annual discount")
+pub fn compute_quote(req: QuoteRequest) -> QuoteResponse {
+    let seats = clamp_seats(req.seats);
+    let tier_code = plan_tier_code(req.plan);
+    let quota = monthly_quota(tier_code, seats);
+    let unit = unit_monthly_price(req.plan);
+    let seats_dec = Decimal.parse(Str.from_int(seats)).unwrap_or(1.00d);
+    let base_monthly = unit * seats_dec;
+    let annual_list = base_monthly * 12.00d;
+    let is_annual = match req.cycle {
+        .Annual => true,
+        .Monthly => false,
+    };
+    let effective_monthly = if is_annual {
+        base_monthly * 0.80d
+    } else {
+        base_monthly
+    };
+    let annual_total = if is_annual {
+        annual_list * 0.80d
+    } else {
+        annual_list
+    };
+    let savings = if is_annual {
+        annual_list - annual_total
+    } else {
+        0.00d
+    };
+    return QuoteResponse {
+        plan: plan_label(req.plan),
+        cycle: cycle_label(req.cycle),
+        seats: seats,
+        unit_monthly: format_usd(unit),
+        effective_monthly: format_usd(effective_monthly),
+        annual_total: format_usd(annual_total),
+        savings_yearly: format_usd(savings),
+        monthly_brief_quota: quota,
+    };
+}
+
+test "verified seat clamps and linear monthly quotas hold" {
+    assert_eq(clamp_seats(-5), 1);
+    assert_eq(clamp_seats(1), 1);
+    assert_eq(clamp_seats(12), 12);
+    assert_eq(clamp_seats(999), 500);
+    assert_eq(plan_tier_code(.Free), 0);
+    assert_eq(plan_tier_code(.Pro), 1);
+    assert_eq(plan_tier_code(.Team), 2);
+    assert_eq(monthly_quota(0, 5), 25);
+    assert_eq(monthly_quota(1, 3), 1500);
+    assert_eq(monthly_quota(2, 4), 10000);
+}
+
+test "exact Decimal pricing avoids float drift across cycles and tiers" {
+    assert_eq(unit_monthly_price(.Free), 0.00d);
+    assert_eq(unit_monthly_price(.Pro), 29.00d);
+    assert_eq(unit_monthly_price(.Team), 99.00d);
+    assert_eq(format_usd(0.00d), "$0.00");
+    assert_eq(format_usd(23.2000d), "$23.20");
+    let pro_annual = compute_quote(QuoteRequest { plan: .Pro, cycle: .Annual, seats: 5 });
+    assert_eq(pro_annual.unit_monthly, "$29.00");
+    assert_eq(pro_annual.effective_monthly, "$116.00");
+    assert_eq(pro_annual.annual_total, "$1392.00");
+    assert_eq(pro_annual.savings_yearly, "$348.00");
+    assert_eq(pro_annual.monthly_brief_quota, 2500);
+    let team_monthly = compute_quote(QuoteRequest { plan: .Team, cycle: .Monthly, seats: 2 });
+    assert_eq(team_monthly.effective_monthly, "$198.00");
+    assert_eq(team_monthly.annual_total, "$2376.00");
+    assert_eq(team_monthly.savings_yearly, "$0.00");
+    let free_q = compute_quote(QuoteRequest { plan: .Free, cycle: .Annual, seats: 10 });
+    assert_eq(free_q.effective_monthly, "$0.00");
+    assert_eq(free_q.monthly_brief_quota, 25);
+}

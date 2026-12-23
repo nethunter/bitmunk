@@ -2,6 +2,8 @@ module acorn.templates uses { fs, io }
 
 import scan
 import manifest
+import store
+import templates_vibe
 
 @desc("Quick-start project or platform binding template metadata")
 pub struct TemplateInfo {
@@ -23,6 +25,10 @@ pub fn list_templates() -> List<TemplateInfo> {
     out.push(TemplateInfo { id: "macos-ui", platform: "macos", is_lib: false, ai_profile: "none", summary: "macOS AppKit/SwiftUI declarative window and action starter.", recommended_bindings: "macos_ui" });
     out.push(TemplateInfo { id: "android-app", platform: "android", is_lib: false, ai_profile: "none", summary: "Android NDK/Jetpack lifecycle and intent router starter.", recommended_bindings: "android_sdk" });
     out.push(TemplateInfo { id: "ffi-binding", platform: "native", is_lib: true, ai_profile: "none", summary: "C/Objective-C/JNI native platform binding library starter.", recommended_bindings: "" });
+    out.push(TemplateInfo { id: "tracker", platform: "web-app", is_lib: false, ai_profile: "none", summary: "Habit & focus tracker with Typed RPC, WAL store, and @verified streak math.", recommended_bindings: "bm_web_kit,bm_json" });
+    out.push(TemplateInfo { id: "crm", platform: "web-app", is_lib: false, ai_profile: "cascade", summary: "Kanban deal CRM with Decimal ARR, Secret<Str> sessions, Typed RPC, and AI triage.", recommended_bindings: "bm_web_kit,bm_json" });
+    out.push(TemplateInfo { id: "saas", platform: "web-app", is_lib: false, ai_profile: "cascade", summary: "Dual-mode micro-SaaS MVP with Email waitlist, Secret<Str> API keys, and Typed RPC.", recommended_bindings: "bm_web_kit,bm_json" });
+    out.push(TemplateInfo { id: "game", platform: "game", is_lib: false, ai_profile: "none", summary: "HTML5 Canvas arcade game with daily seed, @verified anti-cheat, and Typed RPC.", recommended_bindings: "bm_web_kit,bm_json" });
     return out;
 }
 
@@ -131,6 +137,7 @@ fn tpl_write_files(dir: Str, tpl: TemplateInfo, pkg_name: Str, is_init: Bool, js
     if tpl.id == "macos-ui" { pairs = tpl_macos_files(pkg_name); }
     else if tpl.id == "android-app" { pairs = tpl_android_files(pkg_name); }
     else if tpl.id == "ffi-binding" { pairs = tpl_ffi_files(pkg_name); }
+    else if vibe_is_template(tpl.id) { pairs = vibe_template_files(tpl.id, pkg_name); }
     else {
         let entry = if tpl.is_lib { "src/lib.bm" } else { "src/main.bm" };
         pairs.push(entry); pairs.push(tpl_core_entry(tpl.id, pkg_name));
@@ -176,15 +183,20 @@ pub fn scaffold_package(dir: Str, tpl_id: Str, is_lib_flag: Bool, is_init: Bool,
     }
     let pkg_name = man_infer_pkg_name(dir);
     let man_path = dir + "/acorn.bm";
-    if !is_init || !fs.exists(man_path) {
-        var m = manifest_default(pkg_name); m.ai_profile = tpl.ai_profile;
-        let we = tpl_write(man_path, manifest_format_bm(m));
-        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, man_path, json); return 1; }
-    }
     let lock_path = dir + "/acorn.lock.json";
-    if !is_init || !fs.exists(lock_path) {
-        let we = tpl_write(lock_path, "{}\n");
-        if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, lock_path, json); return 1; }
+    if vibe_is_template(tpl.id) && (!is_init || !fs.exists(man_path)) {
+        let ve = vibe_write_manifest_and_lock(dir, pkg_name, tpl.ai_profile);
+        if ve != "" { ac_emit_err("E_SCAFFOLD_ERROR", ve, man_path, json); return 1; }
+    } else {
+        if !is_init || !fs.exists(man_path) {
+            var m = manifest_default(pkg_name); m.ai_profile = tpl.ai_profile;
+            let we = tpl_write(man_path, manifest_format_bm(m));
+            if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, man_path, json); return 1; }
+        }
+        if !is_init || !fs.exists(lock_path) {
+            let we = tpl_write(lock_path, "{}\n");
+            if we != "" { ac_emit_err("E_SCAFFOLD_ERROR", we, lock_path, json); return 1; }
+        }
     }
     let rc = tpl_write_files(dir, tpl, pkg_name, is_init, json);
     if rc != 0 { return rc; }
@@ -196,18 +208,26 @@ pub fn scaffold_package(dir: Str, tpl_id: Str, is_lib_flag: Bool, is_init: Bool,
     return 0;
 }
 
-test "templates list lookup and scaffold all seven quick-start templates" {
-    assert_eq(list_templates().len(), 7);
+test "templates list lookup and scaffold all eleven quick-start templates" {
+    assert_eq(list_templates().len(), 11);
     assert_eq(find_template("macos-ui").platform, "macos");
+    assert_eq(find_template("tracker").platform, "web-app");
+    assert_eq(find_template("game").platform, "game");
     assert_eq(find_template("nope").id, "");
     assert_eq(cmd_templates(true), 0);
     assert_eq(cmd_templates(false), 0);
     let root = "/tmp/acorn_tpl_unit_test"; let tpls = list_templates(); var i = 0;
     while i < tpls.len() {
         let t = tpls[i]; let dir = root + "/" + t.id;
+        let _ = fs.remove_file(dir + "/acorn.bm");
+        let _ = fs.remove_file(dir + "/acorn.lock.json");
         assert_eq(scaffold_package(dir, t.id, false, true, true), 0);
         assert(fs.exists(dir + "/acorn.bm"), "manifest exists");
         assert(fs.exists(dir + "/acorn.lock.json"), "lockfile exists");
+        if vibe_is_template(t.id) && store_find_bundled_pkg("bm_web_kit") != "" {
+            let man = manifest_load(dir);
+            assert(man.deps.len() >= 3, "vibe template pins bm_json and bm_web_kit");
+        }
         i = i + 1;
     }
     assert_eq(scaffold_package(root + "/bad", "unknown-tpl", false, true, true), 1);

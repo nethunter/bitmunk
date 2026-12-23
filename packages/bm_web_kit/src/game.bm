@@ -1,0 +1,95 @@
+module game uses {}
+
+@intent("Carry the next deterministic PRNG seed alongside a bounded output value")
+pub struct RngStep {
+    @desc("Updated LCG seed state after advancing one step")
+    pub seed: Int,
+    @desc("Generated pseudo-random integer in 0..<bound")
+    pub value: Int,
+}
+
+@intent("Derive a stable positive daily PRNG seed from a UTC unix timestamp")
+pub fn rng_seed_from_day(unix_sec: Int) -> Int {
+    let day = (if unix_sec < 0 { 0 } else { unix_sec }) / 86400;
+    let mixed = (day * 1103515245 + 12345) % 2147483647;
+    if mixed < 0 {
+        return -mixed;
+    }
+    return if mixed == 0 { 1 } else { mixed };
+}
+
+@intent("Advance a deterministic LCG PRNG returning the new seed and a value in 0..<bound")
+pub fn rng_next(seed: Int, bound: Int) -> RngStep {
+    let safe_seed = if seed < 0 { -seed } else { seed };
+    let next_raw = (safe_seed * 1103515245 + 12345) % 2147483647;
+    let next_seed = if next_raw < 0 { -next_raw } else { next_raw };
+    if bound <= 0 {
+        return RngStep { seed: next_seed, value: 0 };
+    }
+    return RngStep { seed: next_seed, value: next_seed % bound };
+}
+
+@intent("Clamp a grid coordinate into 0..<max_exclusive")
+@verified
+pub fn clamp_coord(pos: Int, max_exclusive: Int) -> Int
+    requires(valid_grid) pos >= -1000 && pos <= 1000 && max_exclusive >= 1 && max_exclusive <= 1000
+    ensures(lo) result >= 0
+    ensures(hi) result < max_exclusive
+{
+    if pos < 0 {
+        return 0;
+    }
+    if pos >= max_exclusive {
+        return max_exclusive - 1;
+    }
+    return pos;
+}
+
+@intent("Compute non-negative Manhattan distance between two grid coordinates")
+@verified
+pub fn manhattan_dist(x1: Int, y1: Int, x2: Int, y2: Int) -> Int
+    requires(coords) x1 >= 0 && x1 <= 10000 && y1 >= 0 && y1 <= 10000 && x2 >= 0 && x2 <= 10000 && y2 >= 0 && y2 <= 10000
+    ensures(non_neg) result >= 0
+{
+    if x1 >= x2 {
+        if y1 >= y2 {
+            return (x1 - x2) + (y1 - y2);
+        }
+        return (x1 - x2) + (y2 - y1);
+    }
+    if y1 >= y2 {
+        return (x2 - x1) + (y1 - y2);
+    }
+    return (x2 - x1) + (y2 - y1);
+}
+
+@intent("Verify an arcade score submission against collected items and combo bonus cap")
+@verified
+pub fn verify_arcade_score(collected: Int, combo_bonus: Int, max_bonus: Int, claimed_score: Int) -> Bool
+    requires(bounds) collected >= 0 && collected <= 10000 && combo_bonus >= 0 && max_bonus >= 0 && max_bonus <= 100000 && claimed_score >= 0 && claimed_score <= 10000000
+{
+    if combo_bonus > max_bonus {
+        return false;
+    }
+    return claimed_score == collected * 10 + combo_bonus;
+}
+
+test "game PRNG, grid clamps, manhattan distance, and anti-cheat score verification work" {
+    let s1 = rng_seed_from_day(1700000000);
+    let s2 = rng_seed_from_day(1700000100);
+    assert_eq(s1, s2);
+    assert(s1 > 0);
+    let step1 = rng_next(s1, 20);
+    let step2 = rng_next(step1.seed, 20);
+    assert(step1.value >= 0 && step1.value < 20);
+    assert(step2.value >= 0 && step2.value < 20);
+    assert_eq(rng_next(s1, 0).value, 0);
+    assert_eq(clamp_coord(-5, 16), 0);
+    assert_eq(clamp_coord(7, 16), 7);
+    assert_eq(clamp_coord(16, 16), 15);
+    assert_eq(manhattan_dist(1, 2, 4, 6), 7);
+    assert_eq(manhattan_dist(5, 5, 2, 1), 7);
+    assert(verify_arcade_score(12, 50, 100, 170));
+    assert(!verify_arcade_score(12, 150, 100, 270));
+    assert(!verify_arcade_score(12, 50, 100, 999));
+}

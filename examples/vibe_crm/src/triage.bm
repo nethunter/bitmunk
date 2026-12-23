@@ -1,0 +1,198 @@
+module triage uses { env, ai.decide }
+import types;
+
+@intent("Check whether a live Gemini API key or local Laya AI profile is configured")
+pub fn has_live_ai_config() -> Bool {
+    let key_set = match env.get("GEMINI_API_KEY") {
+        .Some(v) => v.trim() != "",
+        .None => false,
+    };
+    if key_set {
+        return true;
+    }
+    let bm_key_set = match env.get("BITMUNK_GEMINI_API_KEY") {
+        .Some(v) => v.trim() != "",
+        .None => false,
+    };
+    if bm_key_set {
+        return true;
+    }
+    let prof = env.get("BITMUNK_AI_PROFILE").unwrap_or("").trim().to_lower();
+    return prof == "local" || prof == "laya";
+}
+
+@intent("Build sanitized prompt context string from a validated LeadIntakeReq")
+pub fn build_lead_context(req: LeadIntakeReq) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("Company: ");
+    sb.push_str(req.company);
+    sb.push_str("\nContact: ");
+    sb.push_str(req.contact_name);
+    sb.push_str(" <");
+    sb.push_str(req.contact_email);
+    sb.push_str(">\nEstimated ARR USD: ");
+    sb.push_str(Str.from_decimal(req.arr));
+    sb.push_str("\nNotes: ");
+    sb.push_str(req.notes);
+    return sb.finish();
+}
+
+@intent("Compute the minimum of two floating-point confidence scores")
+pub fn min_confidence(a: Float, b: Float) -> Float {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+@intent("Recommend an initial pipeline stage from classified tier and urgency score")
+pub fn suggest_stage(tier: LeadTier, urgency: Int) -> Stage {
+    if tier == .Enterprise && urgency >= 4 {
+        return .Qualified;
+    }
+    if tier == .MidMarket && urgency >= 5 {
+        return .Qualified;
+    }
+    return .Lead;
+}
+
+@intent("Deterministic rule-based lead triage fallback used offline or when AI fails")
+pub fn fallback_triage(req: LeadIntakeReq, reason_code: Str) -> TriageResp {
+    let lower_notes = req.notes.to_lower();
+    let ent_kw = lower_notes.contains("soc2") || lower_notes.contains("hipaa") || lower_notes.contains("sso") || lower_notes.contains("enterprise") || lower_notes.contains("rfp");
+    let urg_kw = lower_notes.contains("urgent") || lower_notes.contains("deadline") || lower_notes.contains("asap") || lower_notes.contains("this week") || lower_notes.contains("cfo");
+    let tier: LeadTier = if req.arr >= 100000.00d || ent_kw {
+        .Enterprise
+    } else if req.arr >= 25000.00d {
+        .MidMarket
+    } else {
+        .SelfServe
+    };
+    let urgency = if urg_kw && req.arr >= 80000.00d {
+        5
+    } else if urg_kw || req.arr >= 100000.00d {
+        4
+    } else if req.arr >= 25000.00d {
+        3
+    } else {
+        2
+    };
+    let stage = suggest_stage(tier, urgency);
+    return TriageResp {
+        tier: tier,
+        urgency: urgency,
+        confidence: 0.78,
+        mode: "rule-fallback",
+        reason: reason_code + ": classified via ARR threshold and buying-signal rules",
+        model_used: "deterministic-rules-v1",
+        suggested_stage: stage,
+        suggested_arr: req.arr,
+    };
+}
+
+@intent("Run concurrent AI lead triage via par decide<LeadTier> and decide<Score<1, 5>> with 8s timeout")
+pub fn run_live_triage(req: LeadIntakeReq) -> Result<TriageResp, Str> {
+    let ctx = build_lead_context(req);
+    let batch = par {
+        tier: decide<LeadTier>(ctx, "Which buyer segment tier owns this inbound CRM lead?"),
+        urgency: decide<Score<1, 5>>(ctx, "Rate inbound sales urgency from 1 (low) to 5 (immediate executive follow-up)."),
+    } timeout(8s);
+    let tier_dec = batch.tier?;
+    let urg_dec = batch.urgency?;
+    let conf = min_confidence(tier_dec.confidence, urg_dec.confidence);
+    let stage = suggest_stage(tier_dec.value, urg_dec.value);
+    let model = if tier_dec.model_used != "" { tier_dec.model_used } else { "bitmunk-decide" };
+    let note = if tier_dec.route_review || urg_dec.route_review || conf < 0.70 {
+        "human_review_recommended: low AI decision confidence"
+    } else {
+        "auto_classified: concurrent par decide<LeadTier> + decide<Score<1, 5>>"
+    };
+    return .Ok(TriageResp {
+        tier: tier_dec.value,
+        urgency: urg_dec.value,
+        confidence: conf,
+        mode: "live-ai",
+        reason: note,
+        model_used: model,
+        suggested_stage: stage,
+        suggested_arr: req.arr,
+    });
+}
+
+@intent("Triage an inbound lead using live AI when configured with safe offline rule-based fallback")
+pub fn triage_lead(req: LeadIntakeReq) -> TriageResp {
+    if !has_live_ai_config() {
+        return fallback_triage(req, "sandbox_offline");
+    }
+    return match run_live_triage(req) {
+        .Ok(resp) => resp,
+        .Err(err) => fallback_triage(req, "ai_fallback(" + err + ")"),
+    };
+}
+
+test "deterministic fallback triage classifies Enterprise, MidMarket, and SelfServe" {
+    let ent = LeadIntakeReq {
+        company: "Acme Corp",
+        contact_name: "Jordan Lee",
+        contact_email: "jlee@acme.io",
+        arr: 150000.00d,
+        notes: "Urgent SOC2 and SSO review for Q1 rollout with CFO deadline.",
+    };
+    let r_ent = fallback_triage(ent, "unit_test");
+    assert(r_ent.tier == .Enterprise);
+    assert_eq(r_ent.urgency, 5);
+    assert(r_ent.suggested_stage == .Qualified);
+    assert_eq(r_ent.mode, "rule-fallback");
+    assert(build_lead_context(ent).contains("Acme Corp"));
+    assert(min_confidence(0.84, 0.71) == 0.71);
+    let mid = LeadIntakeReq {
+        company: "Beacon Labs",
+        contact_name: "Samira Rao",
+        contact_email: "sam@beacon.dev",
+        arr: 40000.00d,
+        notes: "Evaluating team CRM workflow.",
+    };
+    let r_mid = fallback_triage(mid, "unit_test");
+    assert(r_mid.tier == .MidMarket);
+    assert(r_mid.suggested_stage == .Lead);
+    let ss = LeadIntakeReq {
+        company: "Tiny Studio",
+        contact_name: "Pat Kim",
+        contact_email: "pat@tinystudio.co",
+        arr: 6000.00d,
+        notes: "Looking for 3 seats.",
+    };
+    let r_ss = fallback_triage(ss, "unit_test");
+    assert(r_ss.tier == .SelfServe);
+    assert_eq(r_ss.urgency, 2);
+}
+
+test "concurrent par decide<LeadTier> and decide<Score<1, 5>> executes deterministically under mock" with mock {
+    decide<LeadTier> => .Enterprise,
+    decide<Score<1, 5>> => 4,
+} {
+    let req = LeadIntakeReq {
+        company: "Vertex Cloud",
+        contact_name: "Elena Cruz",
+        contact_email: "ecruz@vertexcloud.io",
+        arr: 112000.00d,
+        notes: "Enterprise RFP with security questionnaire attached.",
+    };
+    match run_live_triage(req) {
+        .Ok(resp) => {
+            assert(resp.tier == .Enterprise);
+            assert_eq(resp.urgency, 4);
+            assert(resp.suggested_stage == .Qualified);
+            assert_eq(resp.mode, "live-ai");
+            assert(resp.suggested_arr == 112000.00d);
+        },
+        .Err(e) => {
+            let _msg = e;
+            assert(false);
+        },
+    }
+    let live_flag = has_live_ai_config();
+    let via_entry = triage_lead(req);
+    assert(via_entry.urgency >= 1 && via_entry.urgency <= 5);
+    assert(if live_flag { via_entry.mode == "live-ai" || via_entry.mode == "rule-fallback" } else { via_entry.mode == "rule-fallback" });
+}

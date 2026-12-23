@@ -1,0 +1,241 @@
+module acorn.templates_vibe uses { fs, env, crypto }
+
+import scan
+import manifest
+import store
+
+@desc("Accumulator for attaching bundled dependencies and lockfile entries")
+struct VibeDepAcc {
+    deps: List<AcornDep>,
+    lock: List<AcornLockEntry>,
+    err: Str,
+}
+
+@intent("Return true when tpl_id is one of the four vibe quick-start templates")
+pub fn vibe_is_template(tpl_id: Str) -> Bool {
+    return tpl_id == "tracker" || tpl_id == "crm" || tpl_id == "saas" || tpl_id == "game";
+}
+
+@intent("Import a bundled package into the local Acorn store and append manifest and lock entries")
+fn vibe_attach_bundled_dep(dep_name: Str, default_ver: Str, allow_uses: List<Str>, acc: VibeDepAcc) -> VibeDepAcc {
+    if acc.err != "" { return acc; }
+    let dep_dir = store_find_bundled_pkg(dep_name);
+    if dep_dir == "" { return acc; }
+    let dm = manifest_load(dep_dir);
+    let ver = if dm.found && dm.version != "" { dm.version } else { default_ver };
+    var next_deps = acc.deps;
+    var next_lock = acc.lock;
+    match store_import_dir(dep_dir) {
+        .Ok(sha) => {
+            let caps = man_sort_dedup_strs(allow_uses);
+            next_deps.push(AcornDep { name: dep_name, version: ver, path: "", git: "", allow_uses: caps });
+            next_lock.push(AcornLockEntry { name: dep_name, version: ver, source: "store:" + sha, merkle_sha256: sha, allow_uses: caps });
+            return VibeDepAcc { deps: next_deps, lock: next_lock, err: "" };
+        },
+        .Err(e) => {
+            return VibeDepAcc { deps: next_deps, lock: next_lock, err: "failed to import bundled `" + dep_name + "`: " + e };
+        },
+    }
+}
+
+@intent("Write acorn.bm and acorn.lock.json for a vibe template with bundled bm_json and bm_web_kit")
+pub fn vibe_write_manifest_and_lock(dir: Str, pkg_name: Str, ai_profile: Str) -> Str {
+    var m = manifest_default(pkg_name);
+    m.ai_profile = ai_profile;
+    let empty_caps: List<Str> = [""];
+    var wk_caps: List<Str> = [""];
+    wk_caps.push("crypto");
+    wk_caps.push("fs");
+    wk_caps.push("secret.expose");
+    var acc = VibeDepAcc { deps: [manifest_seed_dep()], lock: [manifest_seed_lock()], err: "" };
+    acc = vibe_attach_bundled_dep("bm_json", "0.1.0", empty_caps, acc);
+    acc = vibe_attach_bundled_dep("bm_web_kit", "0.3.0", wk_caps, acc);
+    if acc.err != "" { return acc.err; }
+    m.deps = man_sort_deps(acc.deps);
+    let man_path = dir + "/acorn.bm";
+    match fs.write_str(man_path, manifest_format_bm(m)) {
+        .Ok(_) => {},
+        .Err(e) => { return e; },
+    }
+    let lock_path = dir + "/acorn.lock.json";
+    match fs.write_str(lock_path, manifest_format_lock_json(acc.lock)) {
+        .Ok(_) => {},
+        .Err(e) => { return e; },
+    }
+    return "";
+}
+
+@intent("Generate src/main.bm for the tracker vibe quick-start template")
+fn vibe_tracker_src(pkg_name: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("module main uses { io, env, net, fs, crypto, secret.expose }\n");
+    sb.push("import bm_json.encode;\nimport bm_web_kit.http;\nimport bm_web_kit.url;\nimport bm_web_kit.rpc;\nimport bm_web_kit.store;\nimport bm_web_kit.components;\n\n");
+    sb.push("@desc(\"Input payload for logging a habit completion\")\npub struct HabitInput {\n    @desc(\"Habit display title\")\n    pub title: Str,\n    @desc(\"Current streak count in days\")\n    pub streak: Int,\n} where self.title != \"\" && self.streak >= 0 && self.streak <= 100000\n\n");
+    sb.push("@desc(\"Response returned after logging a habit\")\npub struct HabitResp {\n    @desc(\"Normalized habit key\")\n    pub id: Str,\n    @desc(\"Habit title\")\n    pub title: Str,\n    @desc(\"Updated streak count\")\n    pub streak: Int,\n    @desc(\"Goal progress percentage\")\n    pub pct: Int,\n}\n\n");
+    sb.push("@desc(\"Input payload for listing tracked habits\")\npub struct ListHabitsReq {\n    @desc(\"Maximum rows to return\")\n    pub max_items: Int,\n} where self.max_items >= 1 && self.max_items <= 100\n\n");
+    sb.push("@desc(\"Response containing tracked habits summary\")\npub struct ListHabitsResp {\n    @desc(\"Total habit records stored\")\n    pub total: Int,\n    @desc(\"Serialized JSON array of habits\")\n    pub items_json: Str,\n}\n\n");
+    sb.push("@intent(\"Compute next habit streak count with checked bounds\")\n@verified\npub fn next_streak(current: Int, completed_today: Bool) -> Int\n    requires(bounds) current >= 0 && current <= 100000\n    ensures(non_neg) result >= 0\n    ensures(bounded) result <= 100001\n{\n    if completed_today { return current + 1; }\n    return 0;\n}\n\n");
+    sb.push("@intent(\"Return declared Typed RPC procedures for tracker\")\npub fn rpc_procs() -> List<RpcProc> {\n    var out: List<RpcProc> = [];\n    out.push(rpc_proc(\"habits.log\", \"Log a habit check-in\", false, Json.schema<HabitInput>(), Json.schema<HabitResp>()));\n    out.push(rpc_proc(\"habits.list\", \"List tracked habits\", false, Json.schema<ListHabitsReq>(), Json.schema<ListHabitsResp>()));\n    return out;\n}\n\n");
+    sb.push("@intent(\"Resolve optional WAL file path from environment\")\nfn wal_path() -> Str {\n    return env.get(\"BM_WAL_PATH\").unwrap_or(\"\");\n}\n\n");
+    sb.push("@intent(\"Render HTML dashboard for " + pn + "\")\nfn render_home() -> Str {\n    let nav = ui_navbar(\"" + pn + "\", \"Habit & Focus Tracker\", ui_badge(\"WAL\", \"ok\"), \"\");\n");
+    sb.push("    let card = ui_stat_card(\"Tracked\", Str.from_int(store_count(\"habits\")), \"local store\", \"ok\");\n");
+    sb.push("    let bar = ui_progress_bar(clamp_pct(65), \"Daily focus\");\n");
+    sb.push("    let empty_rows: List<Str> = [];\n    let tbl = ui_data_table([\"Habit\", \"Streak\"], empty_rows, \"No habits logged yet\");\n");
+    sb.push("    return \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><link rel=\\\"stylesheet\\\" href=\\\"/styles.css\\\"></head><body>\" + nav + card + bar + tbl + \"<script src=\\\"/rpc/client.js\\\"></script></body></html>\";\n}\n\n");
+    sb.push("@intent(\"Dispatch Typed RPC requests for tracker\")\nfn handle_rpc(proc_name: Str, body: Str) -> Str {\n");
+    sb.push("    if proc_name == \"habits.log\" {\n        return match Json.decode_validated<HabitInput>(body) {\n            .Ok(req) => {\n                let updated = next_streak(req.streak, true);\n                let key = req.title.replace(\" \", \"_\");\n                let pct = clamp_pct(updated * 10);\n                let rec = \"{\\\"id\\\":\" + json_quote(key) + \",\\\"title\\\":\" + json_quote(req.title) + \",\\\"streak\\\":\" + Str.from_int(updated) + \",\\\"pct\\\":\" + Str.from_int(pct) + \"}\";\n                yield match store_put_durable(wal_path(), \"habits\", key, updated, rec) {\n                    .Ok(_) => rpc_ok(proc_name, rec),\n                    .Err(e) => rpc_err(\"500 Internal Server Error\", proc_name, \"E_STORE\", e),\n                };\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    if proc_name == \"habits.list\" {\n        return match Json.decode_validated<ListHabitsReq>(body) {\n            .Ok(req) => {\n                let rows = store_ranked_top(\"habits\", req.max_items);\n                let resp = \"{\\\"total\\\":\" + Str.from_int(store_count(\"habits\")) + \",\\\"items_json\\\":\" + json_quote(store_json_array(rows)) + \"}\";\n                yield rpc_ok(proc_name, resp);\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    return rpc_err(\"404 Not Found\", proc_name, \"E_RPC_NOT_FOUND\", \"unknown rpc procedure\");\n}\n\n");
+    sb.push("@intent(\"Handle incoming HTTP requests for " + pn + "\")\npub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {\n");
+    sb.push("    let path = strip_query(raw_path);\n");
+    sb.push("    if method == \"GET\" && path == \"/health\" { return respond_json(\"200 OK\", \"{\\\"ok\\\":true,\\\"service\\\":\" + json_quote(\"" + pn + "\") + \"}\"); }\n");
+    sb.push("    if method == \"GET\" && path == \"/styles.css\" { return respond_css(vibe_shell_css(\"#0f766e\", false)); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/schema.json\" { return respond_json(\"200 OK\", rpc_schema_manifest_json(\"" + pn + "\", rpc_procs())); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/client.js\" { return respond_js(rpc_client_js(rpc_procs())); }\n");
+    sb.push("    if method == \"POST\" {\n        match rpc_match_proc(raw_path) {\n            .Some(pname) => { return handle_rpc(pname, body); },\n            .None => { let _u = path.len(); },\n        }\n    }\n");
+    sb.push("    if method == \"GET\" && path == \"/\" { return respond_html(render_home(), \"no-store\"); }\n");
+    sb.push("    return respond_not_found(\"route not found\");\n}\n\n");
+    sb.push("@intent(\"Entrypoint for " + pn + "\")\npub fn main() -> Int {\n    let _h = store_hydrate_wal(wal_path(), \"habits\");\n    if env.get(\"BM_DRY_RUN\").is_some() { println(handle_request(\"GET\", \"/health\", \"\")); return 0; }\n    let host = resolve_host_opt(env.get(\"HOST\"), \"0.0.0.0\");\n    let port = resolve_port_opt(env.get(\"PORT\"), 8080);\n    println(\"listening on http://\" + host + \":\" + Str.from_int(port));\n    return match http.serve(host, port, handle_request) { .Ok(_) => 0, .Err(e) => { eprintln(e); yield 1; } };\n}\n\n");
+    sb.push("test \"tracker verifies streak math, rpc schema, and durable store routes\" {\n    assert_eq(next_streak(4, true), 5);\n    assert_eq(next_streak(4, false), 0);\n    assert_eq(rpc_procs().len(), 2);\n    store_clear(\"habits\");\n    let log_ok = handle_request(\"POST\", \"/rpc/habits.log\", \"{\\\"title\\\":\\\"Read Daily\\\",\\\"streak\\\":2}\");\n    assert(log_ok.contains(\"\\\"ok\\\":true\"));\n    assert(log_ok.contains(\"\\\"streak\\\":3\"));\n    let list_ok = handle_request(\"POST\", \"/rpc/habits.list\", \"{\\\"max_items\\\":5}\");\n    assert(list_ok.contains(\"\\\"total\\\":1\"));\n    let bad = handle_request(\"POST\", \"/rpc/habits.log\", \"{\\\"title\\\":\\\"\\\",\\\"streak\\\":0}\");\n    assert(bad.contains(\"422 Unprocessable Entity\"));\n    assert(handle_request(\"GET\", \"/rpc/schema.json\", \"\").contains(\"habits.log\"));\n    assert(handle_request(\"GET\", \"/rpc/client.js\", \"\").contains(\"window.rpc\"));\n    assert(handle_request(\"GET\", \"/styles.css\", \"\").contains(\"#0f766e\"));\n    assert(handle_request(\"GET\", \"/\", \"\").contains(\"Habit\"));\n    assert(handle_request(\"GET\", \"/missing\", \"\").contains(\"404 Not Found\"));\n    assert_eq(wal_path(), env.get(\"BM_WAL_PATH\").unwrap_or(\"\"));\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate src/main.bm for the crm vibe quick-start template")
+fn vibe_crm_src(pkg_name: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("module main uses { io, env, net, fs, crypto, secret.expose, ai.decide, ai.answer }\n");
+    sb.push("import bm_json.encode;\nimport bm_web_kit.http;\nimport bm_web_kit.url;\nimport bm_web_kit.rpc;\nimport bm_web_kit.store;\nimport bm_web_kit.auth;\nimport bm_web_kit.components;\n\n");
+    sb.push("@desc(\"AI-assigned deal priority tier\")\npub enum DealTier {\n    @desc(\"Large enterprise account requiring executive attention\")\n    Enterprise,\n    @desc(\"Mid-market growth opportunity\")\n    Growth,\n    @desc(\"Self-serve inbound lead\")\n    SelfServe,\n}\n\n");
+    sb.push("@desc(\"Structured follow-up draft returned by answer<FollowUpDraft>\")\npub struct FollowUpDraft {\n    @desc(\"Email subject line\")\n    pub subject: Str,\n    @desc(\"Concise outreach body\")\n    pub body: Str,\n} where self.subject != \"\" && self.body != \"\"\n\n");
+    sb.push("@desc(\"Input payload for creating or updating a CRM deal\")\npub struct DealInput {\n    @desc(\"Account name\")\n    pub account: Str,\n    @desc(\"Pipeline stage\")\n    pub stage: Str,\n    @desc(\"Annual recurring revenue\")\n    pub arr: Decimal,\n    @desc(\"Close probability percent\")\n    pub prob: Int,\n} where self.account != \"\" && self.arr >= 0.00d && self.prob >= 0 && self.prob <= 100\n\n");
+    sb.push("@desc(\"Response returned for a saved CRM deal\")\npub struct DealResp {\n    @desc(\"Deal key\")\n    pub id: Str,\n    @desc(\"Account name\")\n    pub account: Str,\n    @desc(\"Pipeline stage\")\n    pub stage: Str,\n    @desc(\"Exact decimal ARR text\")\n    pub arr_text: Str,\n    @desc(\"Clamped probability\")\n    pub prob: Int,\n}\n\n");
+    sb.push("@desc(\"Login input for operator session cookie\")\npub struct LoginReq {\n    @desc(\"Operator email address\")\n    pub email: Str,\n} where self.email.contains(\"@\")\n\n");
+    sb.push("@desc(\"Response containing masked session preview\")\npub struct LoginResp {\n    @desc(\"Masked session token preview\")\n    pub session_preview: Str,\n}\n\n");
+    sb.push("@intent(\"Clamp deal close probability to 0..100\")\n@verified\npub fn clamp_probability(pct: Int) -> Int\n    requires(bounds) pct >= -100 && pct <= 200\n    ensures(lo) result >= 0\n    ensures(hi) result <= 100\n{\n    if pct < 0 { return 0; }\n    if pct > 100 { return 100; }\n    return pct;\n}\n\n");
+    sb.push("@intent(\"Classify a deal summary using decide<DealTier>\")\npub fn triage_deal_tier(summary: Str) -> Result<DealTier, Str> {\n    let dec = decide<DealTier>(summary, \"Which priority tier fits this deal?\")?;\n    return .Ok(dec.value);\n}\n\n");
+    sb.push("@intent(\"Draft a follow-up note using answer<FollowUpDraft>\")\npub fn draft_followup(summary: Str) -> Result<FollowUpDraft, Str> {\n    return answer<FollowUpDraft>(summary, \"Draft a short follow-up subject and body.\");\n}\n\n");
+    sb.push("@intent(\"Load CRM session signing secret from env or development default\")\nfn signing_key() -> Secret<Str> {\n    return load_signing_secret(env.get(\"SESSION_SECRET\"), \"dev-crm-signing-key\");\n}\n\n");
+    sb.push("@intent(\"Return declared Typed RPC procedures for crm\")\npub fn rpc_procs() -> List<RpcProc> {\n    var out: List<RpcProc> = [];\n    out.push(rpc_proc(\"deals.upsert\", \"Create or update a deal\", false, Json.schema<DealInput>(), Json.schema<DealResp>()));\n    out.push(rpc_proc(\"auth.login\", \"Issue HttpOnly session cookie\", false, Json.schema<LoginReq>(), Json.schema<LoginResp>()));\n    return out;\n}\n\n");
+    sb.push("@intent(\"Render Kanban CRM HTML page for " + pn + "\")\nfn render_board() -> Str {\n    let nav = ui_navbar(\"" + pn + "\", \"Kanban Deal CRM\", ui_badge(\"Decimal ARR\", \"ok\"), \"\");\n");
+    sb.push("    let empty_cards: List<Str> = [];\n    let col = ui_kanban_column(\"qualified\", \"Qualified\", store_count(\"deals\"), \"Active pipeline\", empty_cards);\n");
+    sb.push("    return \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><link rel=\\\"stylesheet\\\" href=\\\"/styles.css\\\"></head><body>\" + nav + col + \"<script src=\\\"/rpc/client.js\\\"></script></body></html>\";\n}\n\n");
+    sb.push("@intent(\"Dispatch Typed RPC calls for crm\")\nfn handle_rpc(proc_name: Str, body: Str) -> Str {\n");
+    sb.push("    if proc_name == \"deals.upsert\" {\n        return match Json.decode_validated<DealInput>(body) {\n            .Ok(req) => {\n                let key = req.account.replace(\" \", \"_\");\n                let prob = clamp_probability(req.prob);\n                let arr_s = Str.from_decimal(req.arr);\n                let data = \"{\\\"id\\\":\" + json_quote(key) + \",\\\"account\\\":\" + json_quote(req.account) + \",\\\"stage\\\":\" + json_quote(req.stage) + \",\\\"arr_text\\\":\" + json_quote(arr_s) + \",\\\"prob\\\":\" + Str.from_int(prob) + \"}\";\n                store_put(\"deals\", key, data);\n                yield rpc_ok(proc_name, data);\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    if proc_name == \"auth.login\" {\n        return match Json.decode_validated<LoginReq>(body) {\n            .Ok(req) => {\n                let tok = sign_session(signing_key(), req.email, 1900000000);\n                let preview = secret_masked_preview(tok);\n                let payload = \"{\\\"ok\\\":true,\\\"proc\\\":\" + json_quote(proc_name) + \",\\\"data\\\":{\\\"session_preview\\\":\" + json_quote(preview) + \"}}\";\n                yield http_response_set_secret_cookie(\"200 OK\", \"application/json; charset=utf-8\", \"crm_session\", tok, 86400, payload);\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    return rpc_err(\"404 Not Found\", proc_name, \"E_RPC_NOT_FOUND\", \"unknown rpc procedure\");\n}\n\n");
+    sb.push("@intent(\"Handle incoming HTTP requests for " + pn + "\")\npub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {\n");
+    sb.push("    let path = strip_query(raw_path);\n");
+    sb.push("    if method == \"GET\" && path == \"/health\" { return respond_json(\"200 OK\", \"{\\\"ok\\\":true,\\\"service\\\":\" + json_quote(\"" + pn + "\") + \"}\"); }\n");
+    sb.push("    if method == \"GET\" && path == \"/styles.css\" { return respond_css(vibe_shell_css(\"#2563eb\", false)); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/schema.json\" { return respond_json(\"200 OK\", rpc_schema_manifest_json(\"" + pn + "\", rpc_procs())); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/client.js\" { return respond_js(rpc_client_js(rpc_procs())); }\n");
+    sb.push("    if method == \"POST\" {\n        match rpc_match_proc(raw_path) {\n            .Some(pname) => { return handle_rpc(pname, body); },\n            .None => { let _u = path.len(); },\n        }\n    }\n");
+    sb.push("    if method == \"GET\" && path == \"/\" { return respond_html(render_board(), \"no-store\"); }\n");
+    sb.push("    return respond_not_found(\"route not found\");\n}\n\n");
+    sb.push("@intent(\"Entrypoint for " + pn + "\")\npub fn main() -> Int {\n    if env.get(\"BM_DRY_RUN\").is_some() { println(handle_request(\"GET\", \"/health\", \"\")); return 0; }\n    let host = resolve_host_opt(env.get(\"HOST\"), \"0.0.0.0\");\n    let port = resolve_port_opt(env.get(\"PORT\"), 8080);\n    println(\"listening on http://\" + host + \":\" + Str.from_int(port));\n    return match http.serve(host, port, handle_request) { .Ok(_) => 0, .Err(e) => { eprintln(e); yield 1; } };\n}\n\n");
+    sb.push("test \"crm handles decimal deals, sessions, and mocked AI triage\" with mock {\n    decide<DealTier> => .Enterprise,\n    answer<FollowUpDraft> => \"{\\\"subject\\\":\\\"Next steps\\\",\\\"body\\\":\\\"Ready for pilot.\\\"}\",\n} {\n    assert_eq(clamp_probability(150), 100);\n    assert_eq(clamp_probability(-10), 0);\n    assert_eq(rpc_procs().len(), 2);\n    store_clear(\"deals\");\n    let deal = handle_request(\"POST\", \"/rpc/deals.upsert\", \"{\\\"account\\\":\\\"Acme Corp\\\",\\\"stage\\\":\\\"Qualified\\\",\\\"arr\\\":\\\"24000.00\\\",\\\"prob\\\":80}\");\n    assert(deal.contains(\"24000.00\"));\n    let login = handle_request(\"POST\", \"/rpc/auth.login\", \"{\\\"email\\\":\\\"alex@acme.test\\\"}\");\n    assert(login.contains(\"Set-Cookie: crm_session=\"));\n    assert(login.contains(\"session_preview\"));\n    assert(handle_request(\"GET\", \"/\", \"\").contains(\"Qualified\"));\n    assert(handle_request(\"GET\", \"/styles.css\", \"\").contains(\"#2563eb\"));\n    match triage_deal_tier(\"Global bank 500 seats\") { .Ok(t) => assert_eq(t, .Enterprise), .Err(e) => assert(false, e) }\n    match draft_followup(\"Pilot review\") { .Ok(d) => assert_eq(d.subject, \"Next steps\"), .Err(e) => assert(false, e) }\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate src/main.bm for the saas vibe quick-start template")
+fn vibe_saas_src(pkg_name: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("module main uses { io, env, net, fs, crypto, secret.expose, ai.decide }\n");
+    sb.push("import bm_json.encode;\nimport bm_web_kit.http;\nimport bm_web_kit.url;\nimport bm_web_kit.rpc;\nimport bm_web_kit.store;\nimport bm_web_kit.auth;\nimport bm_web_kit.components;\n\n");
+    sb.push("@desc(\"Validated email address string\")\npub type Email = Str where self.contains(\"@\");\n\n");
+    sb.push("@desc(\"Lead qualification tier from decide<LeadTier>\")\npub enum LeadTier {\n    @desc(\"High-intent team ready for onboarding\")\n    Hot,\n    @desc(\"Interested team evaluating fit\")\n    Warm,\n    @desc(\"Early subscriber for product updates\")\n    Nurture,\n}\n\n");
+    sb.push("@desc(\"Waitlist signup request\")\npub struct WaitlistReq {\n    @desc(\"Applicant email\")\n    pub email: Email,\n    @desc(\"Requested team seat count\")\n    pub team_size: Int,\n} where self.team_size >= 1 && self.team_size <= 10000\n\n");
+    sb.push("@desc(\"Waitlist signup response\")\npub struct WaitlistResp {\n    @desc(\"Confirmation status\")\n    pub status: Str,\n    @desc(\"Remaining free-tier slots\")\n    pub remaining: Int,\n}\n\n");
+    sb.push("@desc(\"API key issuance request\")\npub struct KeyIssueReq {\n    @desc(\"Key label identifier\")\n    pub label: Str,\n} where self.label != \"\"\n\n");
+    sb.push("@desc(\"API key response exposing masked preview\")\npub struct KeyIssueResp {\n    @desc(\"Masked API key preview\")\n    pub preview: Str,\n}\n\n");
+    sb.push("@intent(\"Compute remaining free-tier quota slots without underflow\")\n@verified\npub fn remaining_quota(cap: Int, used: Int) -> Int\n    requires(bounds) cap >= 0 && cap <= 1000000 && used >= 0 && used <= 1000000\n    ensures(non_neg) result >= 0\n    ensures(bounded) result <= cap\n{\n    if used >= cap { return 0; }\n    return cap - used;\n}\n\n");
+    sb.push("@intent(\"Classify waitlist signup intent using decide<LeadTier>\")\npub fn classify_lead(summary: Str) -> Result<LeadTier, Str> {\n    let dec = decide<LeadTier>(summary, \"How urgent is this SaaS waitlist lead?\")?;\n    return .Ok(dec.value);\n}\n\n");
+    sb.push("@intent(\"Load API key signing secret from environment\")\nfn key_secret() -> Secret<Str> {\n    return load_signing_secret(env.get(\"API_SIGNING_SECRET\"), \"dev-saas-api-secret\");\n}\n\n");
+    sb.push("@intent(\"Return declared Typed RPC procedures for saas\")\npub fn rpc_procs() -> List<RpcProc> {\n    var out: List<RpcProc> = [];\n    out.push(rpc_proc(\"waitlist.join\", \"Join the product waitlist\", false, Json.schema<WaitlistReq>(), Json.schema<WaitlistResp>()));\n    out.push(rpc_proc(\"keys.issue\", \"Issue a signed Secret<Str> API key\", false, Json.schema<KeyIssueReq>(), Json.schema<KeyIssueResp>()));\n    return out;\n}\n\n");
+    sb.push("@intent(\"Render dual-mode SaaS HTML landing page for " + pn + "\")\nfn render_landing() -> Str {\n    let nav = ui_navbar(\"" + pn + "\", \"Micro-SaaS MVP\", ui_badge(\"Beta\", \"ok\"), \"\");\n");
+    sb.push("    let price = ui_pricing_card(\"Pro\", \"$29\", \"/mo\", \"Ship fast with typed RPC\", [\"Signed API keys\", \"WAL persistence\"], \"<button>Join</button>\", true);\n");
+    sb.push("    return \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><link rel=\\\"stylesheet\\\" href=\\\"/styles.css\\\"></head><body>\" + nav + price + \"<script src=\\\"/rpc/client.js\\\"></script></body></html>\";\n}\n\n");
+    sb.push("@intent(\"Dispatch Typed RPC calls for saas\")\nfn handle_rpc(proc_name: Str, body: Str) -> Str {\n");
+    sb.push("    if proc_name == \"waitlist.join\" {\n        return match Json.decode_validated<WaitlistReq>(body) {\n            .Ok(req) => {\n                let key = req.email.replace(\"@\", \"_at_\");\n                store_put(\"waitlist\", key, \"{\\\"email\\\":\" + json_quote(req.email) + \",\\\"seats\\\":\" + Str.from_int(req.team_size) + \"}\");\n                let rem = remaining_quota(500, store_count(\"waitlist\"));\n                yield rpc_ok(proc_name, \"{\\\"status\\\":\\\"joined\\\",\\\"remaining\\\":\" + Str.from_int(rem) + \"}\");\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    if proc_name == \"keys.issue\" {\n        return match Json.decode_validated<KeyIssueReq>(body) {\n            .Ok(req) => {\n                let tok = issue_signed_api_key(\"bm_live\", key_secret(), req.label);\n                let preview = secret_masked_preview(tok);\n                let data = \"{\" + reveal_once_json_field(\"api_key\", tok) + \",\\\"preview\\\":\" + json_quote(preview) + \"}\";\n                yield rpc_ok(proc_name, data);\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    return rpc_err(\"404 Not Found\", proc_name, \"E_RPC_NOT_FOUND\", \"unknown rpc procedure\");\n}\n\n");
+    sb.push("@intent(\"Handle incoming HTTP requests for " + pn + "\")\npub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {\n");
+    sb.push("    let path = strip_query(raw_path);\n");
+    sb.push("    if method == \"GET\" && path == \"/health\" { return respond_json(\"200 OK\", \"{\\\"ok\\\":true,\\\"service\\\":\" + json_quote(\"" + pn + "\") + \"}\"); }\n");
+    sb.push("    if method == \"GET\" && path == \"/styles.css\" { return respond_css(vibe_shell_css(\"#7c3aed\", true)); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/schema.json\" { return respond_json(\"200 OK\", rpc_schema_manifest_json(\"" + pn + "\", rpc_procs())); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/client.js\" { return respond_js(rpc_client_js(rpc_procs())); }\n");
+    sb.push("    if method == \"POST\" {\n        match rpc_match_proc(raw_path) {\n            .Some(pname) => { return handle_rpc(pname, body); },\n            .None => { let _u = path.len(); },\n        }\n    }\n");
+    sb.push("    if method == \"GET\" && path == \"/\" {\n        if wants_json(raw_path) { return respond_json(\"200 OK\", \"{\\\"service\\\":\" + json_quote(\"" + pn + "\") + \",\\\"waitlist\\\":\" + Str.from_int(store_count(\"waitlist\")) + \"}\"); }\n        return respond_html(render_landing(), \"no-store\");\n    }\n");
+    sb.push("    return respond_not_found(\"route not found\");\n}\n\n");
+    sb.push("@intent(\"Entrypoint for " + pn + "\")\npub fn main() -> Int {\n    if env.get(\"BM_DRY_RUN\").is_some() { println(handle_request(\"GET\", \"/health\", \"\")); return 0; }\n    let host = resolve_host_opt(env.get(\"HOST\"), \"0.0.0.0\");\n    let port = resolve_port_opt(env.get(\"PORT\"), 8080);\n    println(\"listening on http://\" + host + \":\" + Str.from_int(port));\n    return match http.serve(host, port, handle_request) { .Ok(_) => 0, .Err(e) => { eprintln(e); yield 1; } };\n}\n\n");
+    sb.push("test \"saas waitlist, signed API keys, dual mode, and AI lead tier\" with mock {\n    decide<LeadTier> => .Hot,\n} {\n    assert_eq(remaining_quota(500, 12), 488);\n    assert_eq(remaining_quota(10, 50), 0);\n    assert_eq(rpc_procs().len(), 2);\n    store_clear(\"waitlist\");\n    let joined = handle_request(\"POST\", \"/rpc/waitlist.join\", \"{\\\"email\\\":\\\"founder@saas.test\\\",\\\"team_size\\\":5}\");\n    assert(joined.contains(\"\\\"remaining\\\":499\"));\n    let bad = handle_request(\"POST\", \"/rpc/waitlist.join\", \"{\\\"email\\\":\\\"invalid\\\",\\\"team_size\\\":5}\");\n    assert(bad.contains(\"422 Unprocessable Entity\"));\n    let issued = handle_request(\"POST\", \"/rpc/keys.issue\", \"{\\\"label\\\":\\\"prod1\\\"}\");\n    assert(issued.contains(\"bm-live_prod1_\"));\n    assert(handle_request(\"GET\", \"/?format=json\", \"\").contains(\"\\\"waitlist\\\":1\"));\n    assert(handle_request(\"GET\", \"/\", \"\").contains(\"Pro\"));\n    assert(handle_request(\"GET\", \"/styles.css\", \"\").contains(\"#7c3aed\"));\n    match classify_lead(\"50 seat team needs launch access\") { .Ok(t) => assert_eq(t, .Hot), .Err(e) => assert(false, e) }\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate src/main.bm for the game vibe quick-start template")
+fn vibe_game_src(pkg_name: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("module main uses { io, env, net, fs, crypto, secret.expose }\n");
+    sb.push("import bm_json.encode;\nimport bm_web_kit.http;\nimport bm_web_kit.url;\nimport bm_web_kit.rpc;\nimport bm_web_kit.store;\nimport bm_web_kit.auth;\nimport bm_web_kit.components;\nimport bm_web_kit.game;\n\n");
+    sb.push("@desc(\"Empty input for fetching daily seed\")\npub struct SeedReq {\n    @desc(\"Unix day timestamp\")\n    pub unix_sec: Int,\n} where self.unix_sec >= 0\n\n");
+    sb.push("@desc(\"Daily deterministic arena seed response\")\npub struct SeedResp {\n    @desc(\"Computed daily seed\")\n    pub seed: Int,\n    @desc(\"Initial target coordinate x\")\n    pub spawn_x: Int,\n}\n\n");
+    sb.push("@desc(\"Player arcade score submission\")\npub struct ScoreReq {\n    @desc(\"Player handle\")\n    pub player: Str,\n    @desc(\"Collected stars count\")\n    pub stars: Int,\n    @desc(\"Claimed combo bonus\")\n    pub combo: Int,\n    @desc(\"Total claimed score\")\n    pub claimed_score: Int,\n} where self.player != \"\" && self.stars >= 0 && self.stars <= 10000 && self.combo >= 0 && self.combo <= 5000 && self.claimed_score >= 0\n\n");
+    sb.push("@desc(\"Score verification response\")\npub struct ScoreResp {\n    @desc(\"Whether anti-cheat check accepted the score\")\n    pub accepted: Bool,\n    @desc(\"Session preview badge\")\n    pub session_preview: Str,\n}\n\n");
+    sb.push("@intent(\"Clamp combo bonus into the allowed per-run ceiling\")\n@verified\npub fn clamp_combo_bonus(bonus: Int, max_bonus: Int) -> Int\n    requires(bounds) bonus >= 0 && bonus <= 100000 && max_bonus >= 0 && max_bonus <= 100000\n    ensures(non_neg) result >= 0\n    ensures(bounded) result <= max_bonus\n{\n    if bonus > max_bonus { return max_bonus; }\n    return bonus;\n}\n\n");
+    sb.push("@intent(\"Load player session signing secret from env\")\nfn game_secret() -> Secret<Str> {\n    return load_signing_secret(env.get(\"GAME_SECRET\"), \"dev-game-signing-key\");\n}\n\n");
+    sb.push("@intent(\"Return declared Typed RPC procedures for game\")\npub fn rpc_procs() -> List<RpcProc> {\n    var out: List<RpcProc> = [];\n    out.push(rpc_proc(\"game.seed\", \"Fetch deterministic daily seed\", false, Json.schema<SeedReq>(), Json.schema<SeedResp>()));\n    out.push(rpc_proc(\"game.submit_score\", \"Submit score with anti-cheat verification\", false, Json.schema<ScoreReq>(), Json.schema<ScoreResp>()));\n    return out;\n}\n\n");
+    sb.push("@intent(\"Render HTML5 Canvas arcade view for " + pn + "\")\nfn render_arcade() -> Str {\n    let nav = ui_navbar(\"" + pn + "\", \"Daily Seed Arcade\", ui_badge(\"Anti-Cheat\", \"ok\"), \"\");\n");
+    sb.push("    return \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><link rel=\\\"stylesheet\\\" href=\\\"/styles.css\\\"></head><body>\" + nav + \"<canvas id=\\\"board\\\" width=\\\"480\\\" height=\\\"320\\\"></canvas><script src=\\\"/rpc/client.js\\\"></script></body></html>\";\n}\n\n");
+    sb.push("@intent(\"Dispatch Typed RPC requests for game\")\nfn handle_rpc(proc_name: Str, body: Str) -> Str {\n");
+    sb.push("    if proc_name == \"game.seed\" {\n        return match Json.decode_validated<SeedReq>(body) {\n            .Ok(req) => {\n                let base_seed = rng_seed_from_day(req.unix_sec);\n                let step = rng_next(base_seed, 20);\n                let sx = clamp_coord(step.value, 20);\n                let _dist = manhattan_dist(0, 0, sx, 4);\n                yield rpc_ok(proc_name, \"{\\\"seed\\\":\" + Str.from_int(base_seed) + \",\\\"spawn_x\\\":\" + Str.from_int(sx) + \"}\");\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    if proc_name == \"game.submit_score\" {\n        return match Json.decode_validated<ScoreReq>(body) {\n            .Ok(req) => {\n                let bonus = clamp_combo_bonus(req.combo, 5000);\n                let ok = verify_arcade_score(req.stars, bonus, 5000, req.claimed_score);\n                let tok = sign_session(game_secret(), req.player, 1900000000);\n                let preview = secret_masked_preview(tok);\n                if ok { store_ranked_put(\"scores\", req.player, req.claimed_score, \"{\\\"player\\\":\" + json_quote(req.player) + \",\\\"score\\\":\" + Str.from_int(req.claimed_score) + \"}\"); }\n                yield rpc_ok(proc_name, \"{\\\"accepted\\\":\" + Str.from_bool(ok) + \",\\\"session_preview\\\":\" + json_quote(preview) + \"}\");\n            },\n            .Err(e) => rpc_validation_err(proc_name, e),\n        };\n    }\n");
+    sb.push("    return rpc_err(\"404 Not Found\", proc_name, \"E_RPC_NOT_FOUND\", \"unknown rpc procedure\");\n}\n\n");
+    sb.push("@intent(\"Handle incoming HTTP requests for " + pn + "\")\npub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {\n");
+    sb.push("    let path = strip_query(raw_path);\n");
+    sb.push("    if method == \"GET\" && path == \"/health\" { return respond_json(\"200 OK\", \"{\\\"ok\\\":true,\\\"service\\\":\" + json_quote(\"" + pn + "\") + \"}\"); }\n");
+    sb.push("    if method == \"GET\" && path == \"/styles.css\" { return respond_css(vibe_shell_css(\"#ea580c\", true)); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/schema.json\" { return respond_json(\"200 OK\", rpc_schema_manifest_json(\"" + pn + "\", rpc_procs())); }\n");
+    sb.push("    if method == \"GET\" && path == \"/rpc/client.js\" { return respond_js(rpc_client_js(rpc_procs())); }\n");
+    sb.push("    if method == \"POST\" {\n        match rpc_match_proc(raw_path) {\n            .Some(pname) => { return handle_rpc(pname, body); },\n            .None => { let _u = path.len(); },\n        }\n    }\n");
+    sb.push("    if method == \"GET\" && path == \"/\" { return respond_html(render_arcade(), \"no-store\"); }\n");
+    sb.push("    return respond_not_found(\"route not found\");\n}\n\n");
+    sb.push("@intent(\"Entrypoint for " + pn + "\")\npub fn main() -> Int {\n    if env.get(\"BM_DRY_RUN\").is_some() { println(handle_request(\"GET\", \"/health\", \"\")); return 0; }\n    let host = resolve_host_opt(env.get(\"HOST\"), \"0.0.0.0\");\n    let port = resolve_port_opt(env.get(\"PORT\"), 8080);\n    println(\"listening on http://\" + host + \":\" + Str.from_int(port));\n    return match http.serve(host, port, handle_request) { .Ok(_) => 0, .Err(e) => { eprintln(e); yield 1; } };\n}\n\n");
+    sb.push("test \"game generates daily seed and enforces anti-cheat score verification\" {\n    assert_eq(clamp_combo_bonus(8000, 5000), 5000);\n    assert_eq(clamp_combo_bonus(120, 5000), 120);\n    assert_eq(rpc_procs().len(), 2);\n    store_clear(\"scores\");\n    let seed_resp = handle_request(\"POST\", \"/rpc/game.seed\", \"{\\\"unix_sec\\\":1766448000}\");\n    assert(seed_resp.contains(\"\\\"spawn_x\\\":\"));\n    let ok_score = handle_request(\"POST\", \"/rpc/game.submit_score\", \"{\\\"player\\\":\\\"nova\\\",\\\"stars\\\":5,\\\"combo\\\":25,\\\"claimed_score\\\":75}\");\n    assert(ok_score.contains(\"\\\"accepted\\\":true\"));\n    let bad_score = handle_request(\"POST\", \"/rpc/game.submit_score\", \"{\\\"player\\\":\\\"cheat\\\",\\\"stars\\\":5,\\\"combo\\\":25,\\\"claimed_score\\\":999}\");\n    assert(bad_score.contains(\"\\\"accepted\\\":false\"));\n    assert(handle_request(\"GET\", \"/\", \"\").contains(\"<canvas\"));\n    assert(handle_request(\"GET\", \"/styles.css\", \"\").contains(\"#ea580c\"));\n}\n");
+    return sb.finish();
+}
+
+@intent("Return generated file path and content pairs for a vibe quick-start template")
+pub fn vibe_template_files(tpl_id: Str, pkg_name: Str) -> List<Str> {
+    var out: List<Str> = [""];
+    out.push("src/main.bm");
+    if tpl_id == "tracker" { out.push(vibe_tracker_src(pkg_name)); }
+    else if tpl_id == "crm" { out.push(vibe_crm_src(pkg_name)); }
+    else if tpl_id == "saas" { out.push(vibe_saas_src(pkg_name)); }
+    else { out.push(vibe_game_src(pkg_name)); }
+    return out;
+}
+
+test "templates_vibe generates all four templates and writes bundled manifest and lockfile" {
+    assert(vibe_is_template("tracker"), "tracker recognized");
+    assert(vibe_is_template("crm"), "crm recognized");
+    assert(vibe_is_template("saas"), "saas recognized");
+    assert(vibe_is_template("game"), "game recognized");
+    assert(!vibe_is_template("cli"), "cli is not vibe");
+    assert(vibe_tracker_src("my_trk").contains("habits.log"), "tracker rpc");
+    assert(vibe_crm_src("my_crm").contains("DealTier"), "crm ai enum");
+    assert(vibe_saas_src("my_saas").contains("waitlist.join"), "saas rpc");
+    assert(vibe_game_src("my_game").contains("verify_arcade_score"), "game anti-cheat");
+    let f_crm = vibe_template_files("crm", "demo_crm");
+    assert_eq(f_crm.len(), 3);
+    assert_eq(f_crm[1], "src/main.bm");
+    let dir = "/tmp/acorn_vibe_tpl_unit";
+    let _ = fs.mkdir_all(dir);
+    assert_eq(vibe_write_manifest_and_lock(dir, "demo_trk", "none"), "");
+    assert(fs.exists(dir + "/acorn.bm"), "acorn.bm created");
+    assert(fs.exists(dir + "/acorn.lock.json"), "acorn.lock.json created");
+}

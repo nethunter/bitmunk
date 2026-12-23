@@ -1,0 +1,323 @@
+module ui uses {}
+import types;
+import pipeline;
+import bm_web_kit.components;
+import bm_web_kit.html;
+import bm_web_kit.url;
+
+@intent("Return the CSS design system extending bm_web_kit vibe_shell_css for AcornCRM")
+pub fn render_crm_css() -> Str {
+    let base = vibe_shell_css("#0f766e", false);
+    let extra = join_chunks([
+        ":root{--crm-bg:#f4f7f8;--crm-card:#ffffff;--crm-line:#dbe4ea;--crm-ink:#0f172a;--crm-muted:#526373;--crm-lead:#64748b;--crm-qual:#4f46e5;--crm-prop:#d97706;--crm-won:#059669;--crm-lost:#e11d48;}",
+        "body{background:var(--crm-bg);color:var(--crm-ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',Inter,sans-serif;}",
+        ".bm-nav{position:sticky;top:0;z-index:20;box-shadow:0 1px 0 rgba(15,23,42,.04);backdrop-filter:blur(8px);}",
+        ".bm-nav nav{display:flex;gap:14px;align-items:center;}.bm-nav nav a{color:var(--crm-muted);text-decoration:none;font-weight:600;font-size:13px;}.bm-nav nav a:hover{color:var(--bm-accent);}",
+        ".bm-nav-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}",
+        ".crm-wrap{max-width:1440px;margin:0 auto;padding:20px 24px 48px;display:flex;flex-direction:column;gap:18px;}",
+        ".crm-btn{border:1px solid var(--crm-line);background:#fff;color:var(--crm-ink);border-radius:8px;padding:7px 12px;font-weight:600;font-size:13px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;}",
+        ".crm-btn:hover{border-color:#94a3b8;background:#f8fafc;}",
+        ".crm-btn-primary{background:var(--bm-accent);border-color:var(--bm-accent);color:#fff;}.crm-btn-primary:hover{background:#0d625b;border-color:#0d625b;}",
+        ".crm-btn-sm{padding:4px 8px;font-size:12px;border-radius:6px;}",
+        ".crm-auth-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--crm-line);border-radius:12px;padding:10px 14px;}",
+        ".crm-auth-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}",
+        ".crm-input,.crm-select,.crm-textarea{border:1px solid var(--crm-line);border-radius:8px;padding:7px 10px;font:inherit;font-size:13px;background:#fff;color:var(--crm-ink);}",
+        ".crm-input:focus,.crm-select:focus,.crm-textarea:focus{outline:2px solid rgba(15,118,110,.18);border-color:var(--bm-accent);}",
+        ".crm-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;}",
+        ".bm-stat-val{font-variant-numeric:tabular-nums;letter-spacing:-.02em;font-size:26px;}",
+        ".crm-toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}",
+        ".crm-chips{display:flex;gap:6px;flex-wrap:wrap;}",
+        ".crm-chip{border:1px solid var(--crm-line);background:#fff;color:var(--crm-muted);border-radius:999px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;}",
+        ".crm-chip.is-active{background:#0f172a;color:#fff;border-color:#0f172a;}",
+        ".crm-board{display:grid;grid-template-columns:repeat(5,minmax(230px,1fr));gap:12px;overflow-x:auto;padding-bottom:6px;}",
+        ".bm-kanban-col{background:#eef3f6;border:1px solid var(--crm-line);border-top:3px solid var(--crm-lead);min-height:280px;gap:10px;}",
+        ".bm-kanban-col[data-stage='Qualified']{border-top-color:var(--crm-qual);}",
+        ".bm-kanban-col[data-stage='Proposal']{border-top-color:var(--crm-prop);}",
+        ".bm-kanban-col[data-stage='Won']{border-top-color:var(--crm-won);}",
+        ".bm-kanban-col[data-stage='Lost']{border-top-color:var(--crm-lost);}",
+        ".crm-deal{background:#fff;border:1px solid var(--crm-line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;box-shadow:0 1px 2px rgba(15,23,42,.04);}",
+        ".crm-deal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;}",
+        ".crm-deal-co{font-weight:700;font-size:14px;color:var(--crm-ink);}",
+        ".crm-deal-arr{font-variant-numeric:tabular-nums;font-weight:700;font-size:13px;color:var(--bm-accent);}",
+        ".crm-deal-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}",
+        ".crm-deal-note{font-size:12px;color:var(--crm-muted);margin:0;line-height:1.4;}",
+        ".crm-deal-foot{display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:6px;border-top:1px solid #f1f5f9;}",
+        ".crm-move-sel{font-size:12px;padding:4px 6px;border-radius:6px;border:1px solid var(--crm-line);background:#f8fafc;}",
+        ".crm-panels{display:grid;grid-template-columns:1.15fr .85fr;gap:14px;align-items:start;}",
+        ".crm-panel-title{margin:0 0 10px;font-size:15px;font-weight:700;}",
+        ".crm-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}",
+        ".crm-field{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--crm-muted);}",
+        ".crm-field-full{grid-column:1 / -1;}",
+        ".crm-triage-out{margin-top:12px;padding:12px;border-radius:10px;border:1px solid #cce7e4;background:#f0fdfa;display:flex;flex-direction:column;gap:8px;}",
+        ".crm-drawer{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:#fff;border-left:1px solid var(--crm-line);box-shadow:-12px 0 36px rgba(15,23,42,.12);padding:20px;z-index:40;overflow-y:auto;transform:translateX(100%);transition:transform .2s ease;}",
+        ".crm-drawer.is-open{transform:translateX(0);}",
+        ".crm-toast{position:fixed;bottom:20px;right:20px;z-index:50;background:#0f172a;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;font-weight:600;box-shadow:0 8px 24px rgba(15,23,42,.22);display:none;}",
+        ".crm-toast.is-show{display:block;}.crm-toast.is-err{background:#991b1b;}",
+        ".crm-empty{font-size:12px;color:var(--crm-muted);padding:12px 4px;text-align:center;}",
+        ".crm-pill-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}",
+        ".crm-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;}",
+        "@media (max-width:1100px){.crm-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}.crm-panels{grid-template-columns:1fr;}}",
+        "@media (max-width:640px){.crm-wrap{padding:14px;}.crm-kpis{grid-template-columns:1fr;}.crm-form-grid{grid-template-columns:1fr;}}",
+    ]);
+    return base + extra;
+}
+
+@intent("Render a single escaped deal card fragment for server-side Kanban rendering")
+pub fn render_deal_card_html(d: Deal) -> Str {
+    let sk = stage_key(d.stage);
+    let sb = StrBuf.new();
+    sb.push_str("<article class=\"crm-deal\" data-deal-id=\"");
+    sb.push_str(escape_attr(d.id));
+    sb.push_str("\" data-stage=\"");
+    sb.push_str(escape_attr(sk));
+    sb.push_str("\"><div class=\"crm-deal-head\"><span class=\"crm-deal-co\">");
+    sb.push_str(escape_html(d.company));
+    sb.push_str("</span><span class=\"crm-deal-arr\">");
+    sb.push_str(escape_html(format_arr_usd(d.arr)));
+    sb.push_str("</span></div><div class=\"crm-deal-meta\">");
+    sb.push_str(ui_badge(tier_label(d.tier), tier_tone(d.tier)));
+    sb.push_str(ui_badge("U" + Str.from_int(d.urgency), urgency_tone(d.urgency)));
+    sb.push_str("<span class=\"bm-sub\">");
+    sb.push_str(escape_html(d.contact_name));
+    sb.push_str("</span></div><p class=\"crm-deal-note\">");
+    sb.push_str(escape_html(d.notes));
+    sb.push_str("</p><div class=\"crm-deal-foot\"><span class=\"bm-sub\">");
+    sb.push_str(escape_html(d.owner));
+    sb.push_str("</span><span class=\"bm-sub crm-mono\">");
+    sb.push_str(escape_html(d.id));
+    sb.push_str("</span></div></article>");
+    return sb.finish();
+}
+
+@intent("Render the initial five-column Kanban board HTML from deal records")
+pub fn render_kanban_html(deals: List<Deal>) -> Str {
+    let summaries = compute_stage_summaries(deals);
+    let sb = StrBuf.new();
+    sb.push_str("<section id=\"kanban-board\" class=\"crm-board\" aria-label=\"Deal Pipeline Kanban\">");
+    var si = 0;
+    while si < summaries.len() {
+        let sum = summaries[si];
+        var cards: List<Str> = [];
+        var di = 0;
+        while di < deals.len() {
+            if stage_key(deals[di].stage) == sum.stage {
+                cards.push(render_deal_card_html(deals[di]));
+            }
+            di = di + 1;
+        }
+        let subtitle = format_arr_usd(sum.total_arr) + " • " + Str.from_int(sum.weight_pct) + "% wt";
+        sb.push_str(ui_kanban_column(sum.stage, sum.label, sum.count, subtitle, cards));
+        si = si + 1;
+    }
+    sb.push_str("</section>");
+    return sb.finish();
+}
+
+@intent("Render the initial audit log table HTML using bm_web_kit ui_data_table")
+pub fn render_audit_table_html(entries: List<AuditEntry>) -> Str {
+    var rows: List<Str> = [];
+    var i = 0;
+    while i < entries.len() {
+        let e = entries[i];
+        let row = "<tr><td class=\"crm-mono\">" + escape_html(e.action) + "</td><td>" + escape_html(e.deal_id) + "</td><td>" + escape_html(e.actor) + "</td><td>" + escape_html(e.detail) + "</td></tr>";
+        rows.push(row);
+        i = i + 1;
+    }
+    return "<div id=\"audit-table-wrap\">" + ui_data_table(["Action", "Deal", "Actor", "Detail"], rows, "No audit events recorded yet.") + "</div>";
+}
+
+@intent("Render the operator sign-in bar and triage drawer markup")
+fn render_crm_panels_html(operator_label: Str, demo_mode: Bool, entries: List<AuditEntry>) -> Str {
+    let auth_status = if operator_label != "" {
+        "Signed in as " + operator_label
+    } else if demo_mode {
+        "Demo mode active (writes enabled)"
+    } else {
+        "Read-only guest — sign in to move stages or view audit log"
+    };
+    return join_chunks([
+        "<section class=\"crm-auth-bar\"><div class=\"crm-pill-row\">",
+        ui_badge(if operator_label != "" { "Authenticated" } else if demo_mode { "Demo Mode" } else { "Guest" }, if operator_label != "" || demo_mode { "ok" } else { "warn" }),
+        "<span id=\"auth-status\" class=\"bm-sub\">", escape_html(auth_status), "</span>",
+        "<span id=\"auth-preview\" class=\"crm-mono bm-sub\"></span></div>",
+        "<form id=\"login-form\" class=\"crm-auth-form\">",
+        "<input id=\"login-email\" class=\"crm-input\" type=\"email\" placeholder=\"operator@acorncrm.local\" value=\"elena.vance@acorncrm.local\" required>",
+        "<input id=\"login-pass\" class=\"crm-input\" type=\"password\" placeholder=\"Passcode (acorn-demo-2026)\" required>",
+        "<button class=\"crm-btn crm-btn-primary\" type=\"submit\">Sign In</button></form></section>",
+        "<div class=\"crm-panels\">",
+        "<section class=\"bm-card\"><div class=\"crm-toolbar\"><h2 class=\"crm-panel-title\" style=\"margin:0\">Audit Trail</h2>",
+        "<button id=\"btn-refresh-audit\" class=\"crm-btn crm-btn-sm\" type=\"button\">Refresh Audit</button></div>",
+        render_audit_table_html(entries), "</section>",
+        "<section class=\"bm-card\"><h2 class=\"crm-panel-title\">New Deal</h2>",
+        "<form id=\"create-deal-form\" class=\"crm-form-grid\">",
+        "<label class=\"crm-field\">Company<input name=\"company\" class=\"crm-input\" placeholder=\"Helios Data\" required></label>",
+        "<label class=\"crm-field\">Contact<input name=\"contact_name\" class=\"crm-input\" placeholder=\"Dana Morales\" required></label>",
+        "<label class=\"crm-field\">Email<input name=\"contact_email\" class=\"crm-input\" type=\"email\" placeholder=\"dana@helios.io\" required></label>",
+        "<label class=\"crm-field\">ARR (USD)<input name=\"arr\" class=\"crm-input\" type=\"number\" min=\"0\" step=\"0.01\" value=\"48000.00\" required></label>",
+        "<label class=\"crm-field\">Stage<select name=\"stage\" class=\"crm-select\"><option value=\"Lead\">Lead</option><option value=\"Qualified\">Qualified</option><option value=\"Proposal\">Proposal</option><option value=\"Won\">Won</option><option value=\"Lost\">Lost</option></select></label>",
+        "<label class=\"crm-field\">Tier<select name=\"tier\" class=\"crm-select\"><option value=\"Enterprise\">Enterprise</option><option value=\"MidMarket\" selected>Mid-Market</option><option value=\"SelfServe\">Self-Serve</option></select></label>",
+        "<label class=\"crm-field crm-field-full\">Owner<input name=\"owner\" class=\"crm-input\" value=\"Elena Vance\" required></label>",
+        "<label class=\"crm-field crm-field-full\">Notes<textarea name=\"notes\" class=\"crm-textarea\" rows=\"2\" placeholder=\"Next qualification milestone\"></textarea></label>",
+        "<div class=\"crm-field-full\"><button class=\"crm-btn crm-btn-primary\" type=\"submit\">Create Deal</button></div></form></section></div>",
+        "<aside id=\"triage-drawer\" class=\"crm-drawer\" aria-label=\"AI Lead Triage\">",
+        "<div class=\"crm-toolbar\"><h2 class=\"crm-panel-title\" style=\"margin:0\">AI Lead Triage</h2>",
+        "<button id=\"btn-close-triage\" class=\"crm-btn crm-btn-sm\" type=\"button\">Close</button></div>",
+        "<p class=\"bm-sub\">Runs concurrent <span class=\"crm-mono\">par { decide&lt;LeadTier&gt;, decide&lt;Score&lt;1,5&gt;&gt; }</span> with 8s timeout and deterministic offline fallback.</p>",
+        "<form id=\"triage-form\" class=\"crm-form-grid\">",
+        "<label class=\"crm-field crm-field-full\">Company<input name=\"company\" class=\"crm-input\" placeholder=\"Stratos AI\" required></label>",
+        "<label class=\"crm-field\">Contact<input name=\"contact_name\" class=\"crm-input\" placeholder=\"Alex Rivera\" required></label>",
+        "<label class=\"crm-field\">Email<input name=\"contact_email\" class=\"crm-input\" type=\"email\" placeholder=\"alex@stratos.ai\" required></label>",
+        "<label class=\"crm-field crm-field-full\">Estimated ARR (USD)<input name=\"arr\" class=\"crm-input\" type=\"number\" min=\"0\" step=\"0.01\" value=\"125000.00\" required></label>",
+        "<label class=\"crm-field crm-field-full\">Inbound Notes<textarea name=\"notes\" class=\"crm-textarea\" rows=\"3\" placeholder=\"Need SOC2 and SSO rollout this week before CFO sign-off.\" required></textarea></label>",
+        "<div class=\"crm-field-full\"><button class=\"crm-btn crm-btn-primary\" type=\"submit\">Run AI Triage</button></div></form>",
+        "<div id=\"triage-result\"></div></aside><div id=\"crm-toast\" class=\"crm-toast\" role=\"status\"></div>",
+    ]);
+}
+
+@intent("Render the full responsive AcornCRM Kanban HTML document")
+pub fn render_crm_page(deals: List<Deal>, entries: List<AuditEntry>, operator_label: Str, demo_mode: Bool) -> Str {
+    let totals = compute_pipeline_totals(deals);
+    let nav_links = "<a href=\"#kanban-board\">Pipeline</a><a href=\"#audit-table-wrap\">Audit</a><a href=\"/rpc/schema.json\">RPC Schema</a>";
+    let actions = "<button id=\"btn-open-triage\" class=\"crm-btn crm-btn-primary\" type=\"button\">AI Lead Triage</button><a class=\"crm-btn\" href=\"/export.csv\">Export CSV</a>";
+    let kpis = join_chunks([
+        "<section id=\"kpi-strip\" class=\"crm-kpis\">",
+        ui_stat_card("Open Pipeline ARR", format_arr_usd(totals.total_arr), Str.from_int(totals.open_deals) + " active deals", "neutral"),
+        ui_stat_card("Weighted Forecast", format_arr_usd(totals.weighted_arr), "Exact 128-bit Decimal", "warn"),
+        ui_stat_card("Closed Won ARR", format_arr_usd(totals.won_arr), Str.from_int(totals.won_deals) + " won", "ok"),
+        ui_stat_card("Total Deals", Str.from_int(totals.total_deals), Str.from_int(totals.lost_deals) + " lost", "neutral"),
+        "</section>",
+    ]);
+    let toolbar = join_chunks([
+        "<div class=\"crm-toolbar\"><div class=\"crm-chips\" id=\"stage-chips\">",
+        "<button class=\"crm-chip is-active\" data-stage-filter=\"\" type=\"button\">All Stages</button>",
+        "<button class=\"crm-chip\" data-stage-filter=\"Lead\" type=\"button\">Lead</button>",
+        "<button class=\"crm-chip\" data-stage-filter=\"Qualified\" type=\"button\">Qualified</button>",
+        "<button class=\"crm-chip\" data-stage-filter=\"Proposal\" type=\"button\">Proposal</button>",
+        "<button class=\"crm-chip\" data-stage-filter=\"Won\" type=\"button\">Won</button>",
+        "<button class=\"crm-chip\" data-stage-filter=\"Lost\" type=\"button\">Lost</button></div>",
+        "<input id=\"search-input\" class=\"crm-input\" type=\"search\" placeholder=\"Search company, contact, owner...\" style=\"min-width:260px\"></div>",
+    ]);
+    return join_chunks([
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+        "<title>AcornCRM — Internal Deal Pipeline &amp; AI Lead Triage</title>",
+        "<link rel=\"stylesheet\" href=\"/styles.css\"></head><body>",
+        ui_navbar("AcornCRM", "Bitmunk Typed RPC • Exact Decimal", nav_links, actions),
+        "<main class=\"crm-wrap\">",
+        kpis,
+        toolbar,
+        render_kanban_html(deals),
+        render_crm_panels_html(operator_label, demo_mode, entries),
+        "</main><script src=\"/rpc/client.js\"></script><script src=\"/app.js\"></script></body></html>",
+    ]);
+}
+
+@intent("Emit helper utilities and DOM renderers for the AcornCRM browser client")
+fn crm_js_helpers() -> Str {
+    return join_chunks([
+        "var state={stage:'',search:'',lastTriage:null,lastLead:null};\n",
+        "var STAGES=['Lead','Qualified','Proposal','Won','Lost'];\n",
+        "var LABELS={Lead:'Lead',Qualified:'Qualified',Proposal:'Proposal',Won:'Closed Won',Lost:'Closed Lost'};\n",
+        "function $(id){return document.getElementById(id);}\n",
+        "function toast(msg,isErr){var el=$('crm-toast');if(!el){return;}el.textContent=msg;el.className='crm-toast is-show'+(isErr?' is-err':'');clearTimeout(el._t);el._t=setTimeout(function(){el.className='crm-toast';},3200);}\n",
+        "function mk(tag,cls,txt){var n=document.createElement(tag);if(cls){n.className=cls;}if(txt!==undefined&&txt!==null){n.textContent=String(txt);}return n;}\n",
+        "function fmtUsd(raw){var n=parseFloat(String(raw||'0'));if(!isFinite(n)){n=0;}return '$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}\n",
+        "function decStr(v){var n=parseFloat(String(v||'0'));if(!isFinite(n)||n<0){n=0;}return n.toFixed(2);}\n",
+        "function tierTone(t){return t==='Enterprise'?'is-ok':(t==='MidMarket'?'is-warn':'is-neutral');}\n",
+        "function renderKpis(t){var wrap=$('kpi-strip');if(!wrap){return;}wrap.replaceChildren();\n",
+        "var items=[['Open Pipeline ARR',fmtUsd(t.total_arr),t.open_deals+' active deals','is-neutral'],['Weighted Forecast',fmtUsd(t.weighted_arr),'Exact 128-bit Decimal','is-warn'],['Closed Won ARR',fmtUsd(t.won_arr),t.won_deals+' won','is-ok'],['Total Deals',String(t.total_deals),t.lost_deals+' lost','is-neutral']];\n",
+        "items.forEach(function(it){var c=mk('div','bm-card bm-stat');c.appendChild(mk('div','bm-sub',it[0]));c.appendChild(mk('div','bm-stat-val',it[1]));c.appendChild(mk('div','bm-stat-delta '+it[3],it[2]));wrap.appendChild(c);});}\n",
+        "function renderBoard(resp){var board=$('kanban-board');if(!board){return;}board.replaceChildren();\n",
+        "(resp.stages||[]).forEach(function(sum){var col=mk('section','bm-kanban-col');col.setAttribute('data-stage',sum.stage);\n",
+        "var hd=mk('header');hd.appendChild(mk('strong','',sum.label+' '));hd.appendChild(mk('span','bm-badge is-neutral',String(sum.count)));hd.appendChild(mk('div','bm-sub',fmtUsd(sum.total_arr)+' • '+sum.weight_pct+'% wt'));col.appendChild(hd);\n",
+        "var list=(resp.deals||[]).filter(function(d){return d.stage===sum.stage;});\n",
+        "if(list.length===0){col.appendChild(mk('div','crm-empty','No deals in '+sum.label));}\n",
+        "list.forEach(function(d){var card=mk('article','crm-deal');card.setAttribute('data-deal-id',d.id);\n",
+        "var top=mk('div','crm-deal-head');top.appendChild(mk('span','crm-deal-co',d.company));top.appendChild(mk('span','crm-deal-arr',fmtUsd(d.arr)));card.appendChild(top);\n",
+        "var meta=mk('div','crm-deal-meta');meta.appendChild(mk('span','bm-badge '+tierTone(d.tier),d.tier==='MidMarket'?'Mid-Market':(d.tier==='SelfServe'?'Self-Serve':'Enterprise')));\n",
+        "meta.appendChild(mk('span','bm-badge '+(d.urgency>=4?'is-err':(d.urgency===3?'is-warn':'is-neutral')),'U'+d.urgency));meta.appendChild(mk('span','bm-sub',d.contact_name));card.appendChild(meta);\n",
+        "card.appendChild(mk('p','crm-deal-note',d.notes||''));\n",
+        "var foot=mk('div','crm-deal-foot');var sel=mk('select','crm-move-sel');sel.setAttribute('aria-label','Move stage for '+d.company);\n",
+        "STAGES.forEach(function(st){var o=mk('option','',LABELS[st]);o.value=st;if(st===d.stage){o.selected=true;}sel.appendChild(o);});\n",
+        "sel.addEventListener('change',function(){moveStage(d.id,sel.value);});\n",
+        "foot.appendChild(mk('span','bm-sub',d.owner));foot.appendChild(sel);card.appendChild(foot);col.appendChild(card);});\n",
+        "board.appendChild(col);});}\n",
+    ]);
+}
+
+@intent("Emit RPC action handlers and event wiring for the AcornCRM browser client")
+pub fn render_crm_app_js() -> Str {
+    return "(function(){\n" + crm_js_helpers() + join_chunks([
+        "function renderAudit(entries){var w=$('audit-table-wrap');if(!w){return;}w.replaceChildren();\n",
+        "var tbl=mk('table','bm-table');var thr=mk('tr');['Action','Deal','Actor','Detail'].forEach(function(h){thr.appendChild(mk('th','',h));});\n",
+        "var th=mk('thead');th.appendChild(thr);tbl.appendChild(th);var tb=mk('tbody');\n",
+        "if(!entries||entries.length===0){var er=mk('tr');var td=mk('td','bm-sub','No audit entries yet.');td.colSpan=4;er.appendChild(td);tb.appendChild(er);}\n",
+        "else{entries.forEach(function(e){var r=mk('tr');r.appendChild(mk('td','crm-mono',e.action));r.appendChild(mk('td','',e.deal_id));r.appendChild(mk('td','',e.actor));r.appendChild(mk('td','',e.detail));tb.appendChild(r);});}\n",
+        "tbl.appendChild(tb);w.appendChild(tbl);}\n",
+        "function refreshDeals(){return window.rpc.call('deals.list',{stage:state.stage,search:state.search}).then(function(d){renderKpis(d.totals);renderBoard(d);}).catch(function(e){toast(e.message,true);});}\n",
+        "function moveStage(id,stage){return window.rpc.call('deals.move_stage',{id:id,stage:stage}).then(function(){toast('Moved '+id+' to '+stage,false);refreshDeals();refreshAudit(true);}).catch(function(e){toast(e.message,true);refreshDeals();});}\n",
+        "function refreshAudit(silent){return window.rpc.call('audit.list',{max_items:25}).then(function(d){renderAudit(d.entries);}).catch(function(e){if(!silent){toast(e.message,true);}});}\n",
+        "function bindEvents(){\n",
+        "var chips=document.querySelectorAll('[data-stage-filter]');chips.forEach(function(btn){btn.addEventListener('click',function(){chips.forEach(function(c){c.classList.remove('is-active');});btn.classList.add('is-active');state.stage=btn.getAttribute('data-stage-filter')||'';refreshDeals();});});\n",
+        "var si=$('search-input');if(si){var t=null;si.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){state.search=si.value.trim();refreshDeals();},180);});}\n",
+        "var lf=$('login-form');if(lf){lf.addEventListener('submit',function(ev){ev.preventDefault();window.rpc.call('auth.login',{email:$('login-email').value.trim(),passcode:$('login-pass').value}).then(function(r){$('auth-status').textContent='Signed in as '+r.operator;$('auth-preview').textContent=r.token_preview;toast('Session cookie issued',false);refreshAudit(true);}).catch(function(e){toast(e.message,true);});});}\n",
+        "var cf=$('create-deal-form');if(cf){cf.addEventListener('submit',function(ev){ev.preventDefault();var fd=new FormData(cf);var payload={company:String(fd.get('company')||'').trim(),contact_name:String(fd.get('contact_name')||'').trim(),contact_email:String(fd.get('contact_email')||'').trim(),arr:decStr(fd.get('arr')),stage:String(fd.get('stage')||'Lead'),tier:String(fd.get('tier')||'MidMarket'),owner:String(fd.get('owner')||'Elena Vance').trim(),notes:String(fd.get('notes')||'').trim()};window.rpc.call('deals.create',payload).then(function(d){cf.reset();toast('Created deal '+d.id,false);refreshDeals();refreshAudit(true);}).catch(function(e){toast(e.message,true);});});}\n",
+        "var dr=$('triage-drawer');$('btn-open-triage').addEventListener('click',function(){dr.classList.add('is-open');});$('btn-close-triage').addEventListener('click',function(){dr.classList.remove('is-open');});\n",
+        "var tf=$('triage-form');if(tf){tf.addEventListener('submit',function(ev){ev.preventDefault();var fd=new FormData(tf);var lead={company:String(fd.get('company')||'').trim(),contact_name:String(fd.get('contact_name')||'').trim(),contact_email:String(fd.get('contact_email')||'').trim(),arr:decStr(fd.get('arr')),notes:String(fd.get('notes')||'').trim()};state.lastLead=lead;window.rpc.call('leads.triage',lead).then(function(r){state.lastTriage=r;var out=$('triage-result');out.replaceChildren();var box=mk('div','crm-triage-out');box.appendChild(mk('strong','',r.tier+' • Urgency '+r.urgency+'/5 • '+r.suggested_stage));box.appendChild(mk('div','bm-sub','Mode: '+r.mode+' ('+r.model_used+') • Conf '+Math.round(r.confidence*100)+'%'));box.appendChild(mk('div','bm-sub',r.reason));var pb=mk('button','crm-btn crm-btn-primary crm-btn-sm','Promote to Pipeline');pb.type='button';pb.addEventListener('click',function(){window.rpc.call('deals.create',{company:lead.company,contact_name:lead.contact_name,contact_email:lead.contact_email,arr:decStr(r.suggested_arr),stage:r.suggested_stage,tier:r.tier,owner:'Elena Vance',notes:lead.notes}).then(function(d){toast('Promoted to '+d.id,false);dr.classList.remove('is-open');refreshDeals();refreshAudit(true);}).catch(function(e){toast(e.message,true);});});box.appendChild(pb);out.appendChild(box);toast('Triage complete ('+r.mode+')',false);}).catch(function(e){toast(e.message,true);});});}\n",
+        "var ra=$('btn-refresh-audit');if(ra){ra.addEventListener('click',function(){refreshAudit(false);});}\n",
+        "}\n",
+        "bindEvents();refreshDeals();\n",
+        "})();\n",
+    ]);
+}
+
+@intent("Emit a concise agent-friendly llms.txt pointing to AcornCRM RPC and export endpoints")
+pub fn render_llms_txt() -> Str {
+    return join_chunks([
+        "# AcornCRM (vibe_crm)\n",
+        "Internal Deal CRM, Kanban Dashboard & Concurrent AI Lead Triage built with Bitmunk + bm_web_kit v0.3.0.\n\n",
+        "## Typed RPC (bitmunk-rpc/1.0)\n",
+        "- GET /rpc/schema.json — JSON Schema manifest for all 6 RPC procedures\n",
+        "- GET /rpc/client.js — auto-generated validating browser RPC client\n",
+        "- POST /rpc/auth.login — issue HttpOnly Secret<Str> HMAC session cookie\n",
+        "- POST /rpc/deals.list — list deals with exact Decimal ARR rollups\n",
+        "- POST /rpc/deals.create — create and WAL-persist a validated deal\n",
+        "- POST /rpc/deals.move_stage — auth-protected stage transition\n",
+        "- POST /rpc/leads.triage — concurrent par decide<LeadTier> + decide<Score<1,5>> with offline fallback\n",
+        "- POST /rpc/audit.list — auth-protected append-only audit trail\n\n",
+        "## Other Routes\n",
+        "- GET / — responsive Kanban dashboard\n",
+        "- GET /export.csv — RFC 4180 formula-safe CSV export\n",
+        "- GET /health — service health JSON\n",
+    ]);
+}
+
+test "ui renders escaped Kanban HTML, CSS shell, RPC browser JS, and llms.txt" {
+    let css = render_crm_css();
+    assert(css.contains("--bm-accent:#0f766e") && css.contains(".crm-board"));
+    let seeds = default_seed_deals(1700000000);
+    let xss_deal = Deal {
+        id: "dl-xss",
+        company: "<script>alert(1)</script>",
+        contact_name: "Eve",
+        contact_email: "eve@example.com",
+        stage: .Lead,
+        tier: .SelfServe,
+        arr: 1000.00d,
+        owner: "Elena",
+        urgency: 2,
+        notes: "Test",
+        updated_sec: 1700000000,
+    };
+    let card = render_deal_card_html(xss_deal);
+    assert(card.contains("&lt;script&gt;") && !card.contains("<script>"));
+    let board = render_kanban_html(seeds);
+    assert(board.contains("data-stage=\"Proposal\"") && board.contains("Northstar Logistics"));
+    let aud = render_audit_table_html([AuditEntry { id: "a1", actor: "op", action: "test", deal_id: "dl-1", detail: "<b>hi</b>", at_sec: 1 }]);
+    assert(aud.contains("&lt;b&gt;hi&lt;/b&gt;"));
+    let page = render_crm_page(seeds, [], "elena@acorncrm.local", true);
+    assert(page.contains("AcornCRM") && page.contains("/rpc/client.js") && page.contains("/export.csv"));
+    let js = render_crm_app_js();
+    assert(js.contains("window.rpc.call('deals.list'") && js.contains("window.rpc.call('leads.triage'") && js.contains("window.rpc.call('auth.login'"));
+    let llms = render_llms_txt();
+    assert(llms.contains("/rpc/schema.json") && llms.contains("/rpc/client.js"));
+}

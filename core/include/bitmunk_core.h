@@ -140,6 +140,8 @@ bool bm_str_find(BmStr s, BmStr sub, int64_t* out_idx);
 int64_t bm_str_find_byte(BmStr s, int64_t byte, uint64_t start);
 int64_t bm_str_hash(BmStr s);
 BmStr bm_str_to_lower(BmStr s);
+BmStr bm_str_to_upper(BmStr s);
+BmStr bm_str_replace(BmStr s, BmStr needle, BmStr repl);
 BmStr bm_str_html_escape(BmStr s);
 BmStr bm_str_json_escape(BmStr s);
 BmStr bm_str_json_quote(BmStr s);
@@ -293,8 +295,15 @@ bool bm_map_get(const BmMap* map, BmStr key, void* out_val);
 bool bm_map_contains(const BmMap* map, BmStr key);
 BmStr bm_map_key_at(const BmMap* map, uint64_t idx);
 bool bm_map_val_at(const BmMap* map, uint64_t idx, void* out_val);
+BmList* bm_map_keys(const BmMap* map);
+bool bm_map_remove(BmMap** map_ptr, BmStr key);
 BmMap* bm_map_retain(BmMap* map);
 void bm_map_release(BmMap* map);
+
+bool bm_req_header_get(BmStr name, BmStr* out_val);
+BmMap* bm_req_headers_all(void);
+void bm_req_headers_set_test(const BmMap* hdrs);
+void bm_req_headers_clear_test(void);
 
 typedef struct BmSet BmSet;
 

@@ -95,6 +95,14 @@ test-examples:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/web_primitives_poc --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/ai_triage_engine --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test examples/verified_triage_core --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/vibe_tracker --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_tracker --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/vibe_crm --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_crm --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/vibe_saas --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_saas --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/vibe_game --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_game --json
 
 test-runtime:
 	cargo test --manifest-path $(RUNTIME_DIR)/Cargo.toml
@@ -103,4 +111,4 @@ test-stage0:
 	cargo test --manifest-path $(STAGE0_DIR)/Cargo.toml
 
 clean:
-	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(VERIFIER_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target
+	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(VERIFIER_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target $(ROOT)/examples/vibe_tracker/target $(ROOT)/examples/vibe_crm/target $(ROOT)/examples/vibe_saas/target $(ROOT)/examples/vibe_game/target

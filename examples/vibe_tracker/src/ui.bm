@@ -1,0 +1,308 @@
+module ui uses {}
+import types;
+import streaks;
+import bm_web_kit.html;
+import bm_web_kit.components;
+import bm_web_kit.url;
+
+@intent("Build the complete PulseTrack stylesheet layering vibe_shell_css with responsive layout tokens")
+pub fn build_styles_css() -> Str {
+    let base = vibe_shell_css("#0d9488", true);
+    let extra = join_chunks([
+        ":root{--pt-bg:#081018;--pt-panel:#0f1924;--pt-panel-2:#132130;--pt-line:#203144;--pt-teal:#14b8a6;--pt-teal-dim:rgba(20,184,166,.14);--pt-amber:#f59e0b;--pt-rose:#fb7185;--pt-ink:#eef4fa;--pt-soft:#97abc0;}\n",
+        "body{background:radial-gradient(circle at 12% 0%,rgba(20,184,166,.14),transparent 42%),radial-gradient(circle at 88% 10%,rgba(59,130,246,.1),transparent 38%),var(--pt-bg);color:var(--pt-ink);min-height:100vh;font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;}\n",
+        ".bm-nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(12px);background:rgba(9,17,26,.86);border-bottom:1px solid var(--pt-line);padding:14px 28px;}\n",
+        ".bm-brand{font-size:18px;letter-spacing:-.02em;color:var(--pt-ink);}.bm-sub{color:var(--pt-soft);}\n",
+        ".bm-nav nav{display:flex;gap:14px;align-items:center;}.bm-nav nav a{color:var(--pt-soft);text-decoration:none;font-size:13px;font-weight:500;}.bm-nav nav a:hover{color:var(--pt-ink);}\n",
+        ".bm-nav-actions{display:flex;gap:10px;align-items:center;}\n",
+        ".pt-shell{max-width:1240px;margin:0 auto;padding:24px 28px 48px;display:flex;flex-direction:column;gap:22px;}\n",
+        ".pt-hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px;}\n",
+        ".pt-hero h1{margin:0;font-size:28px;letter-spacing:-.03em;line-height:1.15;}.pt-hero p{margin:6px 0 0;color:var(--pt-soft);font-size:14px;}\n",
+        ".pt-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;}\n",
+        ".bm-card{background:linear-gradient(180deg,rgba(19,33,48,.85),rgba(15,25,36,.94));border:1px solid var(--pt-line);border-radius:16px;padding:18px;box-shadow:0 12px 30px rgba(0,0,0,.22);}\n",
+        ".bm-stat-val{font-size:30px;font-variant-numeric:tabular-nums;letter-spacing:-.03em;color:var(--pt-ink);}\n",
+        ".bm-badge.is-ok{color:#5eead4;background:rgba(20,184,166,.12);border-color:rgba(94,234,212,.25);}\n",
+        ".bm-badge.is-warn{color:#fcd34d;background:rgba(245,158,11,.12);border-color:rgba(252,211,77,.25);}\n",
+        ".bm-badge.is-neutral{color:#cbd5e1;background:rgba(148,163,184,.12);border-color:rgba(148,163,184,.25);}\n",
+        ".bm-progress{height:8px;background:#1b2a3b;}.bm-progress-fill{background:linear-gradient(90deg,#0d9488,#2dd4bf);transition:width .25s ease;}\n",
+        ".pt-main-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,.95fr);gap:18px;align-items:start;}\n",
+        ".pt-section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;}\n",
+        ".pt-section-head h2{margin:0;font-size:16px;letter-spacing:-.01em;}\n",
+        ".pt-btn{appearance:none;border:1px solid var(--pt-line);background:var(--pt-panel-2);color:var(--pt-ink);border-radius:10px;padding:8px 13px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;transition:transform .12s ease,border-color .15s ease,background .15s ease;}\n",
+        ".pt-btn:hover{border-color:var(--pt-teal);transform:translateY(-1px);}.pt-btn-primary{background:linear-gradient(135deg,#0f766e,#14b8a6);border-color:transparent;color:#041211;}\n",
+        ".pt-btn-sm{padding:6px 10px;font-size:12px;border-radius:8px;}\n",
+        ".pt-table-wrap{overflow-x:auto;}\n",
+        ".bm-table th{color:var(--pt-soft);font-size:11px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--pt-line);}\n",
+        ".bm-table td{border-bottom:1px solid rgba(32,49,68,.65);vertical-align:middle;font-size:13px;}\n",
+        ".pt-habit-title{font-weight:600;color:var(--pt-ink);}.pt-habit-meta{font-size:11px;color:var(--pt-soft);margin-top:2px;}\n",
+        ".pt-prog-cell{min-width:130px;}.pt-num{font-variant-numeric:tabular-nums;}\n",
+        ".pt-timer-card{display:flex;flex-direction:column;gap:14px;align-items:center;text-align:center;}\n",
+        ".pt-ring-wrap{position:relative;width:196px;height:196px;display:grid;place-items:center;}\n",
+        ".pt-ring-wrap svg{width:196px;height:196px;transform:rotate(-90deg);}\n",
+        ".pt-ring-track{fill:none;stroke:#1b2a3b;stroke-width:10;}\n",
+        ".pt-ring-arc{fill:none;stroke:#14b8a6;stroke-width:10;stroke-linecap:round;transition:stroke-dashoffset .35s linear;}\n",
+        ".pt-ring-time{position:absolute;display:flex;flex-direction:column;align-items:center;}\n",
+        ".pt-time-val{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.04em;}\n",
+        ".pt-presets{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;}\n",
+        ".pt-chip{border:1px solid var(--pt-line);background:transparent;color:var(--pt-soft);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;}\n",
+        ".pt-chip.is-active{background:var(--pt-teal-dim);color:#5eead4;border-color:rgba(94,234,212,.35);}\n",
+        ".pt-field{width:100%;display:flex;flex-direction:column;gap:5px;text-align:left;}\n",
+        ".pt-field label{font-size:12px;color:var(--pt-soft);font-weight:500;}\n",
+        ".pt-input,.pt-select{width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--pt-line);background:#0a141f;color:var(--pt-ink);font-size:13px;}\n",
+        ".pt-input:focus,.pt-select:focus{outline:none;border-color:var(--pt-teal);}\n",
+        ".pt-timer-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:100%;}\n",
+        ".pt-session-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;}\n",
+        ".pt-session-item{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:12px;background:#0b1520;border:1px solid rgba(32,49,68,.75);}\n",
+        ".pt-modal{position:fixed;inset:0;background:rgba(4,9,14,.74);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:18px;z-index:50;}\n",
+        ".pt-modal.is-open{display:flex;}.pt-modal-card{width:100%;max-width:440px;display:flex;flex-direction:column;gap:14px;}\n",
+        ".pt-err{color:#fda4af;font-size:12px;min-height:16px;}\n",
+        ".pt-toast{position:fixed;bottom:20px;right:20px;background:#102232;border:1px solid var(--pt-teal);color:var(--pt-ink);padding:10px 14px;border-radius:12px;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.35);opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .2s ease,transform .2s ease;z-index:60;}\n",
+        ".pt-toast.is-show{opacity:1;transform:translateY(0);}\n",
+        "@media (max-width:900px){.pt-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr));}.pt-main-grid{grid-template-columns:1fr;}.pt-shell{padding:16px;}.bm-nav{padding:12px 16px;flex-wrap:wrap;}}\n",
+    ]);
+    return base + "\n" + extra;
+}
+
+@intent("Emit zero-dependency browser JS driving PulseTrack via window.rpc.call")
+pub fn build_app_js() -> Str {
+    return join_chunks([
+        "(function(){\n",
+        "var state={habits:[],sessions:[],durationMin:25,remainingSec:1500,timerId:null,running:false};\n",
+        "var CIRC=2*Math.PI*84;\n",
+        "function byId(id){return document.getElementById(id);}\n",
+        "function toast(msg){var el=byId('pt-toast');if(!el){return;}el.textContent=msg;el.classList.add('is-show');window.clearTimeout(el._t);el._t=window.setTimeout(function(){el.classList.remove('is-show');},2600);}\n",
+        "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;');}\n",
+        "function catTone(c){if(c==='health'){return 'is-warn';}if(c==='learning'){return 'is-neutral';}return 'is-ok';}\n",
+        "function catLabel(c){if(c==='health'){return 'Health';}if(c==='learning'){return 'Learning';}if(c==='mindfulness'){return 'Mindfulness';}return 'Deep Work';}\n",
+        "function pctOf(done,target){return target>0?Math.min(100,Math.floor(done*100/target)):0;}\n",
+        "function fmtClock(sec){var m=Math.floor(sec/60);var s=sec%60;return (m<10?'0':'')+m+':'+(s<10?'0':'')+s;}\n",
+        "function drawTimer(){var t=byId('pt-clock');var arc=byId('pt-ring-arc');var st=byId('pt-timer-state');if(t){t.textContent=fmtClock(state.remainingSec);}if(arc){var total=state.durationMin*60||1;var frac=state.remainingSec/total;arc.style.strokeDasharray=String(CIRC);arc.style.strokeDashoffset=String(CIRC*(1-frac));}if(st){st.textContent=state.running?'Focus in progress':'Ready to focus';}}\n",
+        "function setPreset(min){if(state.running){toggleTimer();}state.durationMin=min;state.remainingSec=min*60;var chips=document.querySelectorAll('.pt-chip');for(var i=0;i<chips.length;i++){chips[i].classList.toggle('is-active',Number(chips[i].getAttribute('data-min'))===min);}drawTimer();}\n",
+        "function toggleTimer(){var btn=byId('pt-start-btn');if(state.running){window.clearInterval(state.timerId);state.running=false;if(btn){btn.textContent='Start';}drawTimer();return;}state.running=true;if(btn){btn.textContent='Pause';}state.timerId=window.setInterval(function(){if(state.remainingSec>0){state.remainingSec-=1;drawTimer();}else{toggleTimer();toast('Focus block finished — log it now');}},1000);drawTimer();}\n",
+        "function resetTimer(){if(state.running){toggleTimer();}state.remainingSec=state.durationMin*60;drawTimer();}\n",
+        "function renderAll(data){\n",
+        "state.habits=JSON.parse(data.habits_json||'[]');\n",
+        "state.sessions=JSON.parse(data.sessions_json||'[]');\n",
+        "var kTotal=byId('kpi-total');var kGoals=byId('kpi-goals');var kMin=byId('kpi-focus');var kPct=byId('kpi-pct');\n",
+        "if(kTotal){kTotal.textContent=String(data.total);}\n",
+        "if(kGoals){kGoals.textContent=String(data.completed_goals)+'/'+String(data.total);}\n",
+        "if(kMin){kMin.textContent=String(data.total_focus_minutes)+'m';}\n",
+        "if(kPct){kPct.textContent=String(data.overall_pct)+'%';}\n",
+        "var overallBar=byId('pt-overall-fill');if(overallBar){overallBar.style.width=String(data.overall_pct)+'%';}\n",
+        "var tbody=byId('pt-habits-body');var sel=byId('pt-focus-habit');\n",
+        "if(tbody){\n",
+        "if(!state.habits.length){tbody.innerHTML='<tr><td colspan=\"6\" class=\"bm-sub\">No habits yet. Click New Habit to begin.</td></tr>';}\n",
+        "else{var rows=[];for(var i=0;i<state.habits.length;i++){var h=state.habits[i];var p=pctOf(h.completed_today,h.target_per_day);rows.push('<tr><td><div class=\"pt-habit-title\">'+esc(h.name)+'</div><div class=\"pt-habit-meta\">'+esc(h.focus_minutes)+' focus min</div></td><td><span class=\"bm-badge '+catTone(h.category)+'\">'+esc(catLabel(h.category))+'</span></td><td class=\"pt-num\">'+h.completed_today+'/'+h.target_per_day+'</td><td class=\"pt-prog-cell\"><div class=\"bm-progress\"><div class=\"bm-progress-fill\" style=\"width:'+p+'%\"></div></div></td><td class=\"pt-num\"><span class=\"bm-badge '+(h.streak_days>0?'is-ok':'is-neutral')+'\">'+h.streak_days+'d</span></td><td><button class=\"pt-btn pt-btn-sm\" data-checkin=\"'+esc(h.id)+'\">+1 Check-in</button></td></tr>');}tbody.innerHTML=rows.join('');}\n",
+        "}\n",
+        "if(sel){var cur=sel.value;var opts=[];for(var j=0;j<state.habits.length;j++){var hh=state.habits[j];opts.push('<option value=\"'+esc(hh.id)+'\">'+esc(hh.name)+'</option>');}sel.innerHTML=opts.join('');if(cur){sel.value=cur;}}\n",
+        "var slist=byId('pt-session-list');\n",
+        "if(slist){\n",
+        "if(!state.sessions.length){slist.innerHTML='<li class=\"bm-sub\">No focus sessions recorded yet.</li>';}\n",
+        "else{var srows=[];for(var k=0;k<state.sessions.length;k++){var s=state.sessions[k];srows.push('<li class=\"pt-session-item\"><div><div class=\"pt-habit-title\">'+esc(s.habit_name)+'</div><div class=\"pt-habit-meta\">'+esc(s.note||'Focused sprint')+'</div></div><span class=\"bm-badge is-ok pt-num\">'+s.minutes+'m</span></li>');}slist.innerHTML=srows.join('');}\n",
+        "}\n",
+        "var bprev=byId('pt-backup-preview');if(bprev&&data.backup_key_preview){bprev.textContent=data.backup_key_preview;}\n",
+        "}\n",
+        "function refresh(){return window.rpc.call('habits.list',{max_items:50}).then(renderAll).catch(function(err){toast(err.message||'Failed to load habits');});}\n",
+        "function doCheckin(id){window.rpc.call('habits.checkin',{habit_id:id,delta:1}).then(function(r){toast(r.goal_met?'Goal met! Streak '+r.habit.streak_days+'d':'Logged +1 for '+r.habit.name);return refresh();}).catch(function(err){toast(err.message||'Check-in failed');});}\n",
+        "function openModal(on){var m=byId('pt-modal');if(m){m.classList.toggle('is-open',on);}}\n",
+        "function bind(){var addBtn=byId('pt-open-modal');var closeBtn=byId('pt-close-modal');if(addBtn){addBtn.addEventListener('click',function(){openModal(true);});}if(closeBtn){closeBtn.addEventListener('click',function(){openModal(false);});}\n",
+        "document.addEventListener('click',function(ev){var t=ev.target;if(t&&t.getAttribute&&t.getAttribute('data-checkin')){doCheckin(t.getAttribute('data-checkin'));}if(t&&t.classList&&t.classList.contains('pt-chip')){setPreset(Number(t.getAttribute('data-min'))||25);}});\n",
+        "document.addEventListener('keydown',function(ev){if(ev.key==='Escape'){openModal(false);}});\n",
+        "var sbtn=byId('pt-start-btn');var rbtn=byId('pt-reset-btn');if(sbtn){sbtn.addEventListener('click',toggleTimer);}if(rbtn){rbtn.addEventListener('click',resetTimer);}\n",
+        "var fform=byId('pt-focus-form');if(fform){fform.addEventListener('submit',function(ev){ev.preventDefault();var hid=(byId('pt-focus-habit')||{}).value||'';var note=((byId('pt-focus-note')||{}).value||'').trim();var elapsed=Math.max(1,Math.min(240,Math.ceil((state.durationMin*60-state.remainingSec)/60)||state.durationMin));window.rpc.call('focus.log',{habit_id:hid,minutes:elapsed,note:note}).then(function(r){toast('Logged '+r.session.minutes+'m focus session');if(byId('pt-focus-note')){byId('pt-focus-note').value='';}resetTimer();return refresh();}).catch(function(err){toast(err.message||'Could not log focus');});});}\n",
+        "var hform=byId('pt-habit-form');if(hform){hform.addEventListener('submit',function(ev){ev.preventDefault();var errEl=byId('pt-form-err');var name=((byId('pt-habit-name')||{}).value||'').trim();var cat=(byId('pt-habit-cat')||{}).value||'deep_work';var target=Number((byId('pt-habit-target')||{}).value||1);if(errEl){errEl.textContent='';}window.rpc.call('habits.create',{name:name,category:cat,target_per_day:target}).then(function(h){toast('Added '+h.name);hform.reset();openModal(false);return refresh();}).catch(function(err){if(errEl){errEl.textContent=err.message||'Invalid habit input';}});});}\n",
+        "drawTimer();if(window.rpc&&window.rpc.call){refresh();}\n",
+        "}\n",
+        "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',bind);}else{bind();}\n",
+        "})();\n",
+    ]);
+}
+
+@intent("Build the server-rendered table row HTML for a single HabitEntry")
+fn render_habit_row(h: HabitEntry) -> Str {
+    let cat = parse_category(h.category);
+    let pct = completion_pct(h.completed_today, h.target_per_day);
+    let streak_tone = if h.streak_days > 0 { "ok" } else { "neutral" };
+    let sb = StrBuf.new();
+    sb.push_str("<tr><td><div class=\"pt-habit-title\">");
+    sb.push_str(escape_html(h.name));
+    sb.push_str("</div><div class=\"pt-habit-meta\">");
+    sb.push_str(Str.from_int(h.focus_minutes));
+    sb.push_str(" focus min</div></td><td>");
+    sb.push_str(ui_badge(category_label(cat), category_tone(cat)));
+    sb.push_str("</td><td class=\"pt-num\">");
+    sb.push_str(Str.from_int(h.completed_today));
+    sb.push_str("/");
+    sb.push_str(Str.from_int(h.target_per_day));
+    sb.push_str("</td><td class=\"pt-prog-cell\">");
+    sb.push_str(ui_progress_bar(pct, h.name));
+    sb.push_str("</td><td class=\"pt-num\">");
+    sb.push_str(ui_badge(Str.from_int(h.streak_days) + "d", streak_tone));
+    sb.push_str("</td><td><button class=\"pt-btn pt-btn-sm\" data-checkin=\"");
+    sb.push_str(escape_attr(h.id));
+    sb.push_str("\">+1 Check-in</button></td></tr>");
+    return sb.finish();
+}
+
+@intent("Build the HTML option list and recent sessions list fragments")
+fn render_sessions_ul(sessions: List<FocusSession>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<ul class=\"pt-session-list\" id=\"pt-session-list\">");
+    if sessions.len() == 0 {
+        sb.push_str("<li class=\"bm-sub\">No focus sessions recorded yet.</li>");
+    } else {
+        var i = 0;
+        while i < sessions.len() {
+            let s = sessions[i];
+            sb.push_str("<li class=\"pt-session-item\"><div><div class=\"pt-habit-title\">");
+            sb.push_str(escape_html(s.habit_name));
+            sb.push_str("</div><div class=\"pt-habit-meta\">");
+            sb.push_str(escape_html(if s.note.trim() == "" { "Focused sprint" } else { s.note }));
+            sb.push_str("</div></div>");
+            sb.push_str(ui_badge(Str.from_int(s.minutes) + "m", "ok"));
+            sb.push_str("</li>");
+            i = i + 1;
+        }
+    }
+    sb.push_str("</ul>");
+    return sb.finish();
+}
+
+@intent("Build the Pomodoro focus timer sidebar panel HTML")
+fn render_timer_panel(habits: List<HabitEntry>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"bm-card pt-timer-card\"><div class=\"pt-section-head\" style=\"width:100%\"><h2>Focus Timer</h2>");
+    sb.push_str(ui_badge("Pomodoro", "ok"));
+    sb.push_str("</div><div class=\"pt-ring-wrap\"><svg viewBox=\"0 0 196 196\"><circle class=\"pt-ring-track\" cx=\"98\" cy=\"98\" r=\"84\"></circle><circle class=\"pt-ring-arc\" id=\"pt-ring-arc\" cx=\"98\" cy=\"98\" r=\"84\"></circle></svg><div class=\"pt-ring-time\"><div class=\"pt-time-val\" id=\"pt-clock\">25:00</div><div class=\"bm-sub\" id=\"pt-timer-state\">Ready to focus</div></div></div>");
+    sb.push_str("<div class=\"pt-presets\"><button type=\"button\" class=\"pt-chip\" data-min=\"15\">15m</button><button type=\"button\" class=\"pt-chip is-active\" data-min=\"25\">25m</button><button type=\"button\" class=\"pt-chip\" data-min=\"45\">45m</button><button type=\"button\" class=\"pt-chip\" data-min=\"60\">60m</button></div>");
+    sb.push_str("<div class=\"pt-timer-actions\"><button type=\"button\" class=\"pt-btn pt-btn-primary\" id=\"pt-start-btn\">Start</button><button type=\"button\" class=\"pt-btn\" id=\"pt-reset-btn\">Reset</button></div>");
+    sb.push_str("<form id=\"pt-focus-form\" style=\"width:100%;display:flex;flex-direction:column;gap:10px\"><div class=\"pt-field\"><label for=\"pt-focus-habit\">Assign session to habit</label><select class=\"pt-select\" id=\"pt-focus-habit\">");
+    var i = 0;
+    while i < habits.len() {
+        let h = habits[i];
+        sb.push_str("<option value=\"");
+        sb.push_str(escape_attr(h.id));
+        sb.push_str("\">");
+        sb.push_str(escape_html(h.name));
+        sb.push_str("</option>");
+        i = i + 1;
+    }
+    sb.push_str("</select></div><div class=\"pt-field\"><label for=\"pt-focus-note\">Session note</label><input class=\"pt-input\" id=\"pt-focus-note\" type=\"text\" maxlength=\"120\" placeholder=\"Shipped verified RPC handler\"></div><button type=\"submit\" class=\"pt-btn\">Log Focus Session</button></form></section>");
+    return sb.finish();
+}
+
+@intent("Build the add-habit modal dialog markup")
+fn render_add_modal() -> Str {
+    return join_chunks([
+        "<div class=\"pt-modal\" id=\"pt-modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"pt-modal-title\">",
+        "<div class=\"bm-card pt-modal-card\"><div class=\"pt-section-head\"><h2 id=\"pt-modal-title\">New Habit</h2>",
+        "<button type=\"button\" class=\"pt-btn pt-btn-sm\" id=\"pt-close-modal\">Close</button></div>",
+        "<form id=\"pt-habit-form\" style=\"display:flex;flex-direction:column;gap:12px\">",
+        "<div class=\"pt-field\"><label for=\"pt-habit-name\">Habit Name</label><input class=\"pt-input\" id=\"pt-habit-name\" type=\"text\" required maxlength=\"64\" placeholder=\"Morning Mobility\"></div>",
+        "<div class=\"pt-field\"><label for=\"pt-habit-cat\">Category</label><select class=\"pt-select\" id=\"pt-habit-cat\"><option value=\"deep_work\">Deep Work</option><option value=\"health\">Health</option><option value=\"learning\">Learning</option><option value=\"mindfulness\">Mindfulness</option></select></div>",
+        "<div class=\"pt-field\"><label for=\"pt-habit-target\">Daily Target (1–24)</label><input class=\"pt-input\" id=\"pt-habit-target\" type=\"number\" min=\"1\" max=\"24\" value=\"1\" required></div>",
+        "<div class=\"pt-err\" id=\"pt-form-err\"></div>",
+        "<button type=\"submit\" class=\"pt-btn pt-btn-primary\">Create Habit</button></form></div></div>",
+    ]);
+}
+
+@intent("Render the full server-side PulseTrack dashboard HTML shell")
+pub fn render_dashboard_html(
+    habits: List<HabitEntry>,
+    sessions: List<FocusSession>,
+    total_focus_min: Int,
+    backup_preview: Str,
+) -> Str {
+    var done_sum = 0;
+    var target_sum = 0;
+    var completed_goals = 0;
+    var rows: List<Str> = [];
+    var i = 0;
+    while i < habits.len() {
+        let h = habits[i];
+        done_sum = done_sum + (if h.completed_today > h.target_per_day { h.target_per_day } else { h.completed_today });
+        target_sum = target_sum + h.target_per_day;
+        if h.completed_today >= h.target_per_day {
+            completed_goals = completed_goals + 1;
+        }
+        rows.push(render_habit_row(h));
+        i = i + 1;
+    }
+    let overall_pct = aggregate_pct(if done_sum <= 2400 { done_sum } else { 2400 }, if target_sum <= 2400 { target_sum } else { 2400 });
+    let nav_links = "<a href=\"/\">Dashboard</a><a href=\"/rpc/schema.json\">RPC Schema</a><a href=\"/export.csv\">Export CSV</a>";
+    let nav_actions = ui_badge("Token " + backup_preview, "neutral") + "<button type=\"button\" class=\"pt-btn pt-btn-primary pt-btn-sm\" id=\"pt-open-modal\">+ New Habit</button>";
+    let nav = ui_navbar("PulseTrack", "Habit & Focus Command Center", nav_links, nav_actions);
+    let k1 = ui_stat_card("Tracked Habits", Str.from_int(habits.len()), "Active daily rituals", "neutral");
+    let k2 = ui_stat_card("Goals Met", Str.from_int(completed_goals) + "/" + Str.from_int(habits.len()), "Today", if completed_goals > 0 { "ok" } else { "neutral" });
+    let k3 = ui_stat_card("Focus Minutes", Str.from_int(total_focus_min) + "m", "Logged sprints", "ok");
+    let k4 = ui_stat_card("Daily Pace", Str.from_int(overall_pct) + "%", "Verified goal math", if overall_pct >= 75 { "ok" } else { "warn" });
+    let table_html = ui_data_table(["Habit", "Category", "Today", "Progress", "Streak", "Action"], rows, "No habits tracked yet").replace("<tbody>", "<tbody id=\"pt-habits-body\">");
+    let sb = StrBuf.new();
+    sb.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>PulseTrack — Habit & Focus Tracker</title><link rel=\"stylesheet\" href=\"/styles.css\"></head><body>");
+    sb.push_str(nav);
+    sb.push_str("<main class=\"pt-shell\"><section class=\"pt-hero\"><div><h1>Daily momentum, verified.</h1><p>Track habits, protect streaks, and log deep-focus sessions over Bitmunk Typed RPC.</p></div>");
+    sb.push_str(ui_badge("WAL Durable · Secret<Str> Safe", "ok"));
+    sb.push_str("</section><section class=\"pt-kpi-grid\">");
+    sb.push_str(k1);
+    sb.push_str(k2);
+    sb.push_str(k3);
+    sb.push_str(k4);
+    sb.push_str("</section><section class=\"bm-card\"><div class=\"pt-section-head\"><h2>Overall Daily Progress</h2><span class=\"bm-sub\">Token preview: <strong id=\"pt-backup-preview\">");
+    sb.push_str(escape_html(backup_preview));
+    sb.push_str("</strong></span></div><div class=\"bm-progress\"><div class=\"bm-progress-fill\" id=\"pt-overall-fill\" style=\"width:");
+    sb.push_str(Str.from_int(overall_pct));
+    sb.push_str("%\"></div></div></section><div class=\"pt-main-grid\"><section class=\"bm-card\"><div class=\"pt-section-head\"><h2>Active Habits</h2><a class=\"pt-btn pt-btn-sm\" href=\"/export.csv\">Download CSV</a></div><div class=\"pt-table-wrap\">");
+    sb.push_str(table_html);
+    sb.push_str("</div></section><div style=\"display:flex;flex-direction:column;gap:18px\">");
+    sb.push_str(render_timer_panel(habits));
+    sb.push_str("<section class=\"bm-card\"><div class=\"pt-section-head\"><h2>Recent Focus Sessions</h2>");
+    sb.push_str(ui_badge(Str.from_int(sessions.len()), "neutral"));
+    sb.push_str("</div>");
+    sb.push_str(render_sessions_ul(sessions));
+    sb.push_str("</section></div></div></main>");
+    sb.push_str(render_add_modal());
+    sb.push_str("<div class=\"pt-toast\" id=\"pt-toast\" role=\"status\" aria-live=\"polite\"></div>");
+    sb.push_str("<script src=\"/rpc/client.js\"></script><script src=\"/app.js\"></script></body></html>");
+    return sb.finish();
+}
+
+test "ui renders escaped dashboard, stylesheet, and RPC-backed browser app" {
+    let h = HabitEntry {
+        id: "deep-work",
+        name: "Deep <Work>",
+        category: "deep_work",
+        target_per_day: 4,
+        completed_today: 2,
+        streak_days: 5,
+        best_streak: 8,
+        focus_minutes: 50,
+        updated_sec: 1700000000,
+    };
+    let s = FocusSession {
+        session_id: "s1",
+        habit_id: "deep-work",
+        habit_name: "Deep <Work>",
+        minutes: 25,
+        note: "Finished <spec>",
+        logged_sec: 1700000010,
+    };
+    let css = build_styles_css();
+    assert(css.contains("--bm-accent:#0d9488"));
+    assert(css.contains("@media (max-width:900px)"));
+    let js = build_app_js();
+    assert(js.contains("window.rpc.call('habits.list'"));
+    assert(js.contains("window.rpc.call('habits.checkin'"));
+    assert(js.contains("window.rpc.call('habits.create'"));
+    assert(js.contains("window.rpc.call('focus.log'"));
+    let html_doc = render_dashboard_html([h], [s], 50, "ptk_expo...a1b2");
+    assert(html_doc.contains("PulseTrack"));
+    assert(html_doc.contains("Deep &lt;Work&gt;"));
+    assert(html_doc.contains("Finished &lt;spec&gt;"));
+    assert(!html_doc.contains("<spec>"));
+    assert(html_doc.contains("ptk_expo...a1b2"));
+    assert(html_doc.contains("/rpc/client.js"));
+    assert(html_doc.contains("data-checkin=\"deep-work\""));
+    let empty_doc = render_dashboard_html([], [], 0, "...****");
+    assert(empty_doc.contains("No habits tracked yet"));
+    assert(empty_doc.contains("No focus sessions recorded yet."));
+}

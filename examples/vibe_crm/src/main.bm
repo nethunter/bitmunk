@@ -1,0 +1,33 @@
+module main uses { io, env, net, fs, crypto, secret.expose, ai.decide }
+import types;
+import pipeline;
+import triage;
+import ui;
+import router;
+import bm_web_kit.http;
+
+@intent("Entrypoint for AcornCRM serving Kanban UI, Typed RPC, and BM_DRY_RUN health probe")
+pub fn main() -> Int {
+    match ensure_crm_seeded(Instant.unix_sec()) {
+        .Ok(_) => {
+            let _seeded = 1;
+        },
+        .Err(err) => {
+            eprintln("warning: WAL seed error: " + err);
+        },
+    }
+    if env.get("BM_DRY_RUN").is_some() {
+        println(handle_request("GET", "/health", ""));
+        return 0;
+    }
+    let host = resolve_host_opt(env.get("HOST"), "0.0.0.0");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
+    println("AcornCRM listening on http://" + host + ":" + Str.from_int(port));
+    return match http.serve(host, port, handle_request) {
+        .Ok(_) => 0,
+        .Err(e) => {
+            eprintln("server error: " + e);
+            yield 1;
+        },
+    };
+}

@@ -1,0 +1,442 @@
+module router uses { env, fs, crypto, secret.expose }
+import bm_web_kit.auth;
+import bm_web_kit.http;
+import bm_web_kit.lib;
+import bm_web_kit.rpc;
+import bm_web_kit.store;
+import bm_web_kit.url;
+import types;
+import rules;
+import ui;
+
+@intent("Return the ranked leaderboard table name in the concurrent store")
+fn lb_table() -> Str {
+    return "acorn_rush_lb";
+}
+
+@intent("Return the redeemed run-token tracking table name in the concurrent store")
+fn used_runs_table() -> Str {
+    return "acorn_rush_used_runs";
+}
+
+@intent("Resolve the HMAC run-challenge signing secret from environment or dev fallback")
+pub fn signing_secret() -> Secret<Str> {
+    return load_signing_secret(env.get("ACORN_RUSH_SIGNING_SECRET"), "acorn-rush-dev-signing-secret-v1");
+}
+
+@intent("Resolve optional WAL file path for durable leaderboard persistence")
+fn lb_wal_path() -> Str {
+    return env.get("ACORN_RUSH_WAL").unwrap_or("").trim();
+}
+
+@intent("Compute the current UTC unix timestamp in seconds")
+fn now_sec() -> Int {
+    let ts = Instant.unix_sec();
+    return if ts > 0 { ts } else { 1766448000 };
+}
+
+@intent("Compute current daily map seed from optional override timestamp")
+pub fn current_day_seed(unix_sec_override: Int) -> Int {
+    let ts = if unix_sec_override > 0 { unix_sec_override } else { now_sec() };
+    return build_daily_map(ts).day_seed;
+}
+
+@intent("Seed three starter arcade entries when the leaderboard is empty")
+pub fn seed_leaderboard_if_empty(day_seed: Int) {
+    let tbl = lb_table();
+    if store_count(tbl) > 0 {
+        return;
+    }
+    let e1 = LeaderboardEntry {
+        run_id: "seed-1",
+        player: "mossy",
+        score: 760,
+        collected: 26,
+        combo_bonus: 500,
+        elapsed_ticks: 2640,
+        day_seed: day_seed,
+        verified: true,
+    };
+    let e2 = LeaderboardEntry {
+        run_id: "seed-2",
+        player: "bramble",
+        score: 540,
+        collected: 20,
+        combo_bonus: 340,
+        elapsed_ticks: 2580,
+        day_seed: day_seed,
+        verified: true,
+    };
+    let e3 = LeaderboardEntry {
+        run_id: "seed-3",
+        player: "hazel",
+        score: 360,
+        collected: 15,
+        combo_bonus: 210,
+        elapsed_ticks: 2490,
+        day_seed: day_seed,
+        verified: true,
+    };
+    store_ranked_put(tbl, e1.run_id, e1.score, f"{e1}");
+    store_ranked_put(tbl, e2.run_id, e2.score, f"{e2}");
+    store_ranked_put(tbl, e3.run_id, e3.score, f"{e3}");
+}
+
+@intent("Hydrate durable WAL records if configured then ensure demo leaderboard entries exist")
+pub fn bootstrap_state() {
+    let wal = lb_wal_path();
+    if wal != "" {
+        match store_hydrate_wal(wal, lb_table()) {
+            .Ok(_n) => {
+                seed_leaderboard_if_empty(current_day_seed(0));
+                return;
+            },
+            .Err(_e) => {
+                seed_leaderboard_if_empty(current_day_seed(0));
+                return;
+            },
+        }
+    }
+    seed_leaderboard_if_empty(current_day_seed(0));
+}
+
+@intent("Return the registered Bitmunk Typed RPC procedure descriptors for Acorn Rush")
+pub fn build_rpc_procs() -> List<RpcProc> {
+    return [
+        rpc_proc(
+            "game.start_run",
+            "Initialize a deterministic daily run and mint an HMAC-signed challenge token",
+            false,
+            Json.schema<StartRunReq>(),
+            Json.schema<StartRunResp>(),
+        ),
+        rpc_proc(
+            "game.submit_score",
+            "Verify a signed run challenge token and statically proved score envelope before ranking",
+            true,
+            Json.schema<SubmitScoreReq>(),
+            Json.schema<SubmitScoreResp>(),
+        ),
+        rpc_proc(
+            "game.leaderboard",
+            "Fetch top ranked Acorn Rush entries ordered descending by score",
+            false,
+            Json.schema<LeaderboardReq>(),
+            Json.schema<LeaderboardResp>(),
+        ),
+    ];
+}
+
+@intent("Build the llms.txt discovery document advertising Acorn Rush Typed RPC endpoints")
+pub fn render_game_llms_txt() -> Str {
+    return join_chunks([
+        "# Acorn Rush\n\n",
+        "> 60fps forest-night arcade game with daily seeded maps, Secret<Str> HMAC challenge tokens, and @verified QF-LIA anti-cheat.\n\n",
+        "## Typed RPC\n- GET /rpc/schema.json\n- GET /rpc/client.js\n- POST /rpc/game.start_run\n- POST /rpc/game.submit_score\n- POST /rpc/game.leaderboard\n\n",
+        "## Health\n- GET /health",
+    ]);
+}
+
+@intent("Extract the top score value from the ranked leaderboard or return zero")
+fn current_best_score() -> Int {
+    let top = store_ranked_top(lb_table(), 1);
+    if top.len() == 0 {
+        return 0;
+    }
+    return match Json.parse(top[0]) {
+        .Ok(j) => j.get_field("score").as_int().unwrap_or(0),
+        .Err(_) => 0,
+    };
+}
+
+@intent("Persist a verified leaderboard entry to the ranked store and optional WAL")
+fn record_entry(entry: LeaderboardEntry) {
+    let json_val = f"{entry}";
+    let wal = lb_wal_path();
+    if wal != "" {
+        match store_put_durable(wal, lb_table(), entry.run_id, entry.score, json_val) {
+            .Ok(_) => {
+                return;
+            },
+            .Err(_) => {
+                store_ranked_put(lb_table(), entry.run_id, entry.score, json_val);
+                return;
+            },
+        }
+    }
+    store_ranked_put(lb_table(), entry.run_id, entry.score, json_val);
+}
+
+@intent("Build a rejected SubmitScoreResp envelope without modifying the leaderboard")
+fn rejected_score_resp(reason: Str, player: Str, run_id: Str, score: Int) -> Str {
+    let resp = SubmitScoreResp {
+        accepted: false,
+        reason: reason,
+        rank: 0,
+        score: score,
+        best_score: current_best_score(),
+        player: player,
+        run_id: run_id,
+        verified_static: true,
+    };
+    return rpc_ok("game.submit_score", f"{resp}");
+}
+
+@intent("Handle game.start_run by computing today's map and minting a Secret<Str> challenge token")
+fn handle_start_run(body: Str) -> Str {
+    let raw = if body.trim() == "" { "{\"unix_sec\":0}" } else { body };
+    let req = match Json.decode_validated<StartRunReq>(Untrusted.new(raw)) {
+        .Ok(r) => r,
+        .Err(err) => {
+            return rpc_validation_err("game.start_run", err);
+        },
+    };
+    let ts = if req.unix_sec > 0 { req.unix_sec } else { now_sec() };
+    let dm = build_daily_map(ts);
+    seed_leaderboard_if_empty(dm.day_seed);
+    let uid = Str.from_uuid(Uuid.v4());
+    let run_id = "run-" + uid.slice(0, 8);
+    let exp_sec = ts + 180;
+    let tok: Secret<Str> = sign_session(signing_secret(), run_id, exp_sec);
+    let data_json = "{\"run_id\":" + run_id.json_quote()
+        + ",\"day_seed\":" + Str.from_int(dm.day_seed)
+        + ",\"grid_w\":" + Str.from_int(dm.grid_w)
+        + ",\"grid_h\":" + Str.from_int(dm.grid_h)
+        + ",\"duration_sec\":" + Str.from_int(dm.duration_sec)
+        + ",\"spawn_x\":" + Str.from_int(dm.spawn_x)
+        + ",\"spawn_y\":" + Str.from_int(dm.spawn_y)
+        + ",\"expires_at\":" + Str.from_int(exp_sec)
+        + "," + reveal_once_json_field("challenge_token", tok)
+        + "}";
+    return rpc_ok("game.start_run", data_json);
+}
+
+@intent("Check whether submitted run metrics fit within verify_run_envelope preconditions")
+fn envelope_in_range(req: SubmitScoreReq) -> Bool {
+    return req.collected >= 0
+        && req.collected <= 1000
+        && req.combo_bonus >= 0
+        && req.combo_bonus <= 100000
+        && req.elapsed_ticks >= 0
+        && req.elapsed_ticks <= 10000
+        && req.claimed_score >= 0
+        && req.claimed_score <= 10000000;
+}
+
+@intent("Resolve the challenge token from Authorization Bearer header or request payload")
+fn resolve_challenge_token(req: SubmitScoreReq) -> Option<Secret<Str>> {
+    return match req_bearer_token() {
+        .Some(t) => .Some(t),
+        .None => {
+            let fallback = req.challenge_token.trim();
+            yield if fallback != "" { .Some(Secret.new(fallback)) } else { .None };
+        },
+    };
+}
+
+@intent("Handle game.submit_score with HMAC challenge verification and @verified QF-LIA anti-cheat")
+fn handle_submit_score(body: Str) -> Str {
+    let req = match Json.decode_validated<SubmitScoreReq>(Untrusted.new(body)) {
+        .Ok(r) => r,
+        .Err(err) => {
+            return rpc_validation_err("game.submit_score", err);
+        },
+    };
+    let tok_opt = resolve_challenge_token(req);
+    let run_id = match tok_opt {
+        .Some(tok) => match verify_session(signing_secret(), tok, now_sec()) {
+            .Some(sub) => sub,
+            .None => {
+                return rpc_unauthorized("game.submit_score", "Invalid or expired run challenge token.");
+            },
+        },
+        .None => {
+            return rpc_unauthorized("game.submit_score", "Missing signed run challenge token.");
+        },
+    };
+    let player = sanitize_player_name(req.player);
+    if store_get(used_runs_table(), run_id).is_some() {
+        return rejected_score_resp("Run challenge token already redeemed.", player, run_id, req.claimed_score);
+    }
+    if !envelope_in_range(req) {
+        return rejected_score_resp("Score envelope exceeds verified simulation bounds.", player, run_id, req.claimed_score);
+    }
+    if !verify_run_envelope(req.collected, req.combo_bonus, req.elapsed_ticks, req.claimed_score) {
+        return rejected_score_resp("Rejected: claimed score violates verified physics or combo bounds.", player, run_id, req.claimed_score);
+    }
+    let day_seed = current_day_seed(0);
+    seed_leaderboard_if_empty(day_seed);
+    store_put(used_runs_table(), run_id, "1");
+    let entry = LeaderboardEntry {
+        run_id: run_id,
+        player: player,
+        score: req.claimed_score,
+        collected: req.collected,
+        combo_bonus: req.combo_bonus,
+        elapsed_ticks: req.elapsed_ticks,
+        day_seed: day_seed,
+        verified: true,
+    };
+    let rank = compute_rank_from_entries(store_list(lb_table()), entry.score);
+    record_entry(entry);
+    let resp = SubmitScoreResp {
+        accepted: true,
+        reason: f"Verified score {entry.score} accepted at rank #{rank}.",
+        rank: rank,
+        score: entry.score,
+        best_score: current_best_score(),
+        player: player,
+        run_id: run_id,
+        verified_static: true,
+    };
+    return rpc_ok("game.submit_score", f"{resp}");
+}
+
+@intent("Handle game.leaderboard returning descending top-ranked entries")
+fn handle_leaderboard(body: Str) -> Str {
+    let raw = if body.trim() == "" { "{\"max_items\":10}" } else { body };
+    let req = match Json.decode_validated<LeaderboardReq>(Untrusted.new(raw)) {
+        .Ok(r) => r,
+        .Err(err) => {
+            return rpc_validation_err("game.leaderboard", err);
+        },
+    };
+    let day_seed = current_day_seed(0);
+    seed_leaderboard_if_empty(day_seed);
+    let cap = clamp_leaderboard_cap(req.max_items);
+    let rows = store_ranked_top(lb_table(), cap);
+    let total = store_count(lb_table());
+    let data_json = "{\"day_seed\":" + Str.from_int(day_seed)
+        + ",\"total_runs\":" + Str.from_int(total)
+        + ",\"entries\":" + store_json_array(rows)
+        + "}";
+    return rpc_ok("game.leaderboard", data_json);
+}
+
+@intent("Dispatch typed RPC procedure calls mounted at POST /rpc/<proc>")
+fn dispatch_rpc(method: Str, proc_name: Str, body: Str) -> Str {
+    if method.to_upper() != "POST" {
+        return rpc_err("405 Method Not Allowed", proc_name, "E_METHOD_NOT_ALLOWED", "Use POST for RPC procedures.");
+    }
+    if proc_name == "game.start_run" {
+        return handle_start_run(body);
+    }
+    if proc_name == "game.submit_score" {
+        return handle_submit_score(body);
+    }
+    if proc_name == "game.leaderboard" {
+        return handle_leaderboard(body);
+    }
+    return rpc_err("404 Not Found", proc_name, "E_RPC_UNKNOWN_PROC", "Unknown RPC procedure.");
+}
+
+@intent("Top-level HTTP request handler serving Acorn Rush UI, assets, health, and Typed RPC")
+pub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let upper = method.to_upper();
+    if upper == "OPTIONS" {
+        return respond_no_content();
+    }
+    let clean = strip_query(raw_path);
+    if is_get_or_head(upper) {
+        let day_seed = current_day_seed(0);
+        if clean == "/" {
+            seed_leaderboard_if_empty(day_seed);
+            return respond_html(render_game_page(day_seed), "no-cache");
+        }
+        if clean == "/styles.css" {
+            return respond_css(render_styles_css());
+        }
+        if clean == "/app.js" {
+            return respond_js(render_app_js());
+        }
+        if clean == "/health" {
+            seed_leaderboard_if_empty(day_seed);
+            let total = store_count(lb_table());
+            return respond_json(
+                "200 OK",
+                "{\"ok\":true,\"service\":\"acorn-rush\",\"kit\":" + kit_version().json_quote()
+                    + ",\"day_seed\":" + Str.from_int(day_seed)
+                    + ",\"runs\":" + Str.from_int(total) + "}",
+            );
+        }
+        if clean == "/llms.txt" {
+            return respond_text(render_game_llms_txt(), "public, max-age=300");
+        }
+        if clean == "/rpc/schema.json" {
+            return respond_json("200 OK", rpc_schema_manifest_json("acorn-rush", build_rpc_procs()));
+        }
+        if clean == "/rpc/client.js" {
+            return respond_js(rpc_client_js(build_rpc_procs()));
+        }
+    }
+    return match rpc_match_proc(raw_path) {
+        .Some(proc_name) => dispatch_rpc(upper, proc_name, body),
+        .None => respond_not_found("Route not found."),
+    };
+}
+
+test "router serves pages, schema manifest, client SDK, and health endpoints" {
+    store_clear(lb_table());
+    store_clear(used_runs_table());
+    bootstrap_state();
+    assert_eq(store_count(lb_table()), 3);
+    assert(handle_request("OPTIONS", "/rpc/game.start_run", "").starts_with("HTTP/1.1 204"));
+    let home = handle_request("GET", "/", "");
+    assert(home.starts_with("HTTP/1.1 200 OK") && home.contains("gameCanvas"));
+    let css = handle_request("GET", "/styles.css", "");
+    assert(css.contains("text/css") && css.contains(".arena-card"));
+    let js = handle_request("GET", "/app.js", "");
+    assert(js.contains("application/javascript") && js.contains("game.start_run"));
+    let health = handle_request("GET", "/health", "");
+    assert(health.contains("\"ok\":true") && health.contains("acorn-rush"));
+    let llms = handle_request("GET", "/llms.txt", "");
+    assert(llms.contains("/rpc/schema.json") && llms.contains("game.submit_score"));
+    let schema = handle_request("GET", "/rpc/schema.json", "");
+    assert(schema.contains("bitmunk-rpc/1.0") && schema.contains("game.start_run"));
+    let client = handle_request("GET", "/rpc/client.js", "");
+    assert(client.contains("window.rpc=") && client.contains("game.leaderboard"));
+    assert(handle_request("GET", "/missing", "").starts_with("HTTP/1.1 404"));
+    assert(handle_request("GET", "/rpc/game.leaderboard", "").starts_with("HTTP/1.1 405"));
+    assert(handle_request("POST", "/rpc/game.nope", "{}").starts_with("HTTP/1.1 404"));
+}
+
+test "RPC start_run, submit_score anti-cheat, replay block, and leaderboard work" {
+    store_clear(lb_table());
+    store_clear(used_runs_table());
+    http.clear_test_headers();
+    let bad_start = handle_request("POST", "/rpc/game.start_run", "{\"unix_sec\":-1}");
+    assert(bad_start.starts_with("HTTP/1.1 422"));
+    let start_res = handle_request("POST", "/rpc/game.start_run", "{\"unix_sec\":0}");
+    assert(start_res.starts_with("HTTP/1.1 200 OK") && start_res.contains("\"challenge_token\""));
+    let body_idx = start_res.find("\r\n\r\n").unwrap_or(0) + 4;
+    let parsed = Json.parse(start_res.slice(body_idx, start_res.len()));
+    let tok = match parsed {
+        .Ok(j) => j.get_field("data").get_field("challenge_token").as_str().unwrap_or(""),
+        .Err(_) => "",
+    };
+    assert(tok != "");
+    let unauth = handle_request("POST", "/rpc/game.submit_score", "{\"player\":\"fox\",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":150,\"challenge_token\":\"\"}");
+    assert(unauth.starts_with("HTTP/1.1 401"));
+    let forged = handle_request("POST", "/rpc/game.submit_score", "{\"player\":\"fox\",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":150,\"challenge_token\":\"forged.sig\"}");
+    assert(forged.starts_with("HTTP/1.1 401"));
+    let cheat_body = "{\"player\":\"cheater\",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":9999,\"challenge_token\":" + tok.json_quote() + "}";
+    let cheated = handle_request("POST", "/rpc/game.submit_score", cheat_body);
+    assert(cheated.starts_with("HTTP/1.1 200 OK") && cheated.contains("\"accepted\":false"));
+    let oob_body = "{\"player\":\"cheater\",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":99999999,\"challenge_token\":" + tok.json_quote() + "}";
+    let oob = handle_request("POST", "/rpc/game.submit_score", oob_body);
+    assert(oob.starts_with("HTTP/1.1 200 OK") && oob.contains("\"accepted\":false"));
+    var hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    hdrs.insert("authorization", "Bearer " + tok);
+    http.set_test_headers(hdrs);
+    let valid_body = "{\"player\":\"nova\",\"collected\":30,\"combo_bonus\":600,\"elapsed_ticks\":2500,\"claimed_score\":900,\"challenge_token\":\"\"}";
+    let accepted = handle_request("POST", "/rpc/game.submit_score", valid_body);
+    assert(accepted.starts_with("HTTP/1.1 200 OK") && accepted.contains("\"accepted\":true") && accepted.contains("\"rank\":1"));
+    let replay = handle_request("POST", "/rpc/game.submit_score", valid_body);
+    assert(replay.starts_with("HTTP/1.1 200 OK") && replay.contains("\"accepted\":false") && replay.contains("already redeemed"));
+    http.clear_test_headers();
+    let lb = handle_request("POST", "/rpc/game.leaderboard", "{\"max_items\":5}");
+    assert(lb.starts_with("HTTP/1.1 200 OK") && lb.contains("\"nova\"") && lb.contains("\"total_runs\":4"));
+    let bad_lb = handle_request("POST", "/rpc/game.leaderboard", "{\"max_items\":99}");
+    assert(bad_lb.starts_with("HTTP/1.1 422"));
+    assert(handle_request("POST", "/rpc/game.submit_score", "{\"player\":\"\"}").starts_with("HTTP/1.1 422"));
+}

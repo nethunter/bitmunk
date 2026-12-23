@@ -939,6 +939,7 @@ pub unsafe extern "C" fn bm_http_serve_once(
 
         let wire_resp = run_in_place_or_blocking(move || {
             let _arena = RequestArenaGuard::enter();
+            bm_core::bm_req_headers_enter_raw(&buf[..head_end]);
             let method = if method_range.0 < method_range.1 {
                 &buf[method_range.0..method_range.1]
             } else {
@@ -1048,6 +1049,7 @@ async fn handle_http_conn(
 
     let wire_resp = run_in_place_or_blocking(move || {
         let _arena = RequestArenaGuard::enter();
+        bm_core::bm_req_headers_enter_raw(&buf[..head_end]);
         let method = if method_range.0 < method_range.1 {
             &buf[method_range.0..method_range.1]
         } else {

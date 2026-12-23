@@ -2,7 +2,7 @@
 
 This reference documents every callable global builtin, namespace function, instance method, and built-in wrapper exposed by the self-hosted Bitmunk compiler (`bin/bitmunk`, v0.2.1) and its native runtime archives (`libbitmunk_core.a`, `libbitmunk_rt.a`, `libbitmunk_ai.a`).
 
-> **Archive boundary:** `io`, `env`, `fs`, `proc`, `crypto`, `Json`, `Str`, `StrBuf`, `Bytes`, `ByteBuf`, `List`, `Map`, `Set`, `Decimal`, `Uuid`, `Duration`, `Instant`, `Option`, `Result`, `Untrusted`, `Secret`, and `Interp` live in slim **`libbitmunk_core.a`** (linked by default). Only `http` and structured concurrency (`par`, `par_map`, `race`) require **`libbitmunk_rt.a`**. AI operators (`decide<T>`, `answer<T>`) require **`libbitmunk_ai.a`**.
+> **Archive boundary:** `io`, `env`, `fs`, `proc`, `crypto`, `cache`, `Json`, `Str`, `StrBuf`, `Bytes`, `ByteBuf`, `List`, `Map`, `Set`, `Decimal`, `Uuid`, `Duration`, `Instant`, `Option`, `Result`, `Untrusted`, `Secret`, and `Interp` — plus the capability-free `http.{req_header,req_headers,set_test_headers,clear_test_headers}` helpers — live in slim **`libbitmunk_core.a`** (linked by default). Only `http.{get,post_json,request,serve}` and structured concurrency (`par`, `par_map`, `race`) require **`libbitmunk_rt.a`**. AI operators (`decide<T>`, `answer<T>`) require **`libbitmunk_ai.a`**.
 
 ---
 
@@ -46,7 +46,7 @@ Available in every module without imports (printing requires `uses { io }`):
 
 ## 4. `fs` — Filesystem (`uses { fs }`)
 
-All 11 implemented functions (`Untrusted<Str>` paths are rejected with `E_TAINT_VIOLATION`):
+All 14 implemented functions (`Untrusted<Str>` paths are rejected with `E_TAINT_VIOLATION` on both arguments of `rename`/`link` and argument 1 of all others; `Secret<T>` content passed to `write_str` or `append_str` is rejected with **`E_SECRET_LEAK`**):
 
 | Function | Signature | Notes |
 | --- | --- | --- |
@@ -54,11 +54,14 @@ All 11 implemented functions (`Untrusted<Str>` paths are rejected with `E_TAINT_
 | `fs.is_dir` | `fs.is_dir(path: Str) -> Bool` | Returns `true` if path exists and is a directory. |
 | `fs.mtime_ms` | `fs.mtime_ms(path: Str) -> Int` | Modification timestamp in Unix milliseconds (`0` on error). |
 | `fs.read_to_str` | `fs.read_to_str(path: Str) -> Result<Str, Str>` | Reads entire UTF-8 file into `Str`. |
-| `fs.write_str` | `fs.write_str(path: Str, content: Str) -> Result<Unit, Str>` | Writes/overwrites file with UTF-8 `content`. |
+| `fs.write_str` | `fs.write_str(path: Str, content: Str) -> Result<Unit, Str>` | Writes/overwrites file with UTF-8 `content` (`E_SECRET_LEAK` if `content` is `Secret<T>`). |
+| `fs.append_str` | `fs.append_str(path: Str, content: Str) -> Result<Unit, Str>` | Creates missing parent dirs and appends UTF-8 `content` (`OpenOptions::create(true).append(true)`; `E_SECRET_LEAK` if `content` is `Secret<T>`). |
 | `fs.read_bytes` | `fs.read_bytes(path: Str) -> Result<Bytes, Str>` | Reads entire file as raw `Bytes`. |
 | `fs.write_bytes` | `fs.write_bytes(path: Str, data: Bytes) -> Result<Unit, Str>` | Writes/overwrites file with raw `Bytes`. |
 | `fs.mkdir_all` | `fs.mkdir_all(path: Str) -> Result<Unit, Str>` | Creates directory and missing parent directories. |
 | `fs.remove_file` | `fs.remove_file(path: Str) -> Result<Unit, Str>` | Removes a single file. |
+| `fs.rename` | `fs.rename(src: Str, dst: Str) -> Result<Unit, Str>` | Atomically renames/moves `src` to `dst` (`E_TAINT_VIOLATION` on either arg). |
+| `fs.link` | `fs.link(src: Str, dst: Str) -> Result<Unit, Str>` | Creates a hard link from `dst` to `src` (`E_TAINT_VIOLATION` on either arg). |
 | `fs.read_dir` | `fs.read_dir(path: Str) -> Result<List<Str>, Str>` | Lists directory entry names/paths. |
 | `fs.canonicalize` | `fs.canonicalize(path: Str) -> Result<Str, Str>` | Resolves canonical absolute path (follows symlinks). |
 
@@ -78,11 +81,11 @@ All subprocess calls require `uses { proc }` and reject `Untrusted<Str>` inputs 
 
 ---
 
-## 6. `http` — HTTP Client & Server (`uses { net }`, alias `uses { http }`)
+## 6. `http` — HTTP Client, Server & Request Headers
 
-Linking any `http.*` function automatically selects `libbitmunk_rt.a` (with embedded `rustls` + `webpki-roots`; no `/etc/ssl/certs` required in `FROM scratch`).
+Client and server functions (`http.{get,post_json,request,serve}`) require `uses { net }` (alias `uses { http }`) and select `libbitmunk_rt.a` (embedded `rustls` + `webpki-roots`; no `/etc/ssl/certs` required in `FROM scratch`). Request header accessors (`http.{req_header,req_headers,set_test_headers,clear_test_headers}`) require **no capability** and live in `libbitmunk_core.a`.
 
-### 6.1 Client Functions
+### 6.1 Client Functions (`uses { net }`)
 
 | Function | Signature | Notes |
 | --- | --- | --- |
@@ -105,7 +108,18 @@ Linking any `http.*` function automatically selects `libbitmunk_rt.a` (with embe
 
 Parse with `Json.parse(resp)?` or `Json.decode_validated<HttpResp>(resp)?`.
 
-### 6.2 Server Function: `http.serve`
+### 6.2 Request Header Accessors & Test Helpers (no capability required)
+
+Populated automatically per request inside `http.serve` (lowercased header names, OWS trimmed, joined with `"; "` for `cookie` and `", "` for other repeated headers) and cleared on request arena exit:
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `http.req_header` | `http.req_header(name: Str) -> Option<Str>` | Case-insensitive lookup of the active request header (or test override). |
+| `http.req_headers` | `http.req_headers() -> Map<Str, Str>` | Returns a map of all lowercased request headers. |
+| `http.set_test_headers` | `http.set_test_headers(hdrs: Map<Str, Str>) -> Unit` | Sets thread-local headers for unit tests. Always construct `hdrs` with **`Map.new<Str, Str>()`**. |
+| `http.clear_test_headers` | `http.clear_test_headers() -> Unit` | Clears thread-local test headers. |
+
+### 6.3 Server Function: `http.serve` (`uses { net }`)
 
 ```bm
 http.serve(host: Str, port: Int, handler_fn) -> Result<Unit, Str>
@@ -117,7 +131,7 @@ http.serve(host: Str, port: Int, handler_fn) -> Result<Unit, Str>
   1. `method: Str` — uppercase HTTP method (`"GET"`, `"POST"`, `"HEAD"`, etc.).
   2. `raw_path: Str` — request target **including `?query` string** (e.g., `"/tickets?status=open"`).
   3. `body: Str` — raw request body bytes as `Str`.
-  - **Request headers are NOT passed** to the handler in v0.2.1.
+  - Read request headers inside the handler using `http.req_header(name)` / `http.req_headers()`.
 - **Return value formats:**
   1. **Raw `HTTP/1.1` response**: If the returned string starts with `"HTTP/1.1 "` and contains `\r\n\r\n`, it is sent directly as the HTTP head and body. If `Content-Length:` is omitted, the runtime automatically appends `Content-Length: <len>` (and `Connection: close` if no `Connection:` header is present). Use this for non-200 status codes (`404`, `400`, `201`, `302`), redirects, or custom headers.
   2. **Plain body shorthand**: Any other string is sent as `HTTP/1.1 200 OK` with `Connection: close` and an auto-detected `Content-Type`:
@@ -189,6 +203,7 @@ No capability required.
 
 | Function | Signature | Notes |
 | --- | --- | --- |
+| `Json.schema<T>` | `Json.schema<T>() -> Str` | Emits compile-time JSON Schema for `struct`/`enum`/`Unit`/primitive `T` (including `@desc` and `where` constraints). Used by Bitmunk Typed RPC. |
 | `Json.decode_validated<T>` | `Json.decode_validated<T>(raw: Str \| Untrusted<Str>) -> Result<T, Str>` | Parses JSON, decodes `T` using compile-time `BmTypeInfo`, and runs compiled `where` invariants. |
 | `Json.parse` | `Json.parse(raw: Str) -> Result<Json, Str>` | Parses arbitrary JSON into a dynamic `Json` tree. |
 | `Json.stringify` | `Json.stringify(j: Json) -> Str` | Serializes dynamic `Json` to compact JSON text. |
@@ -236,15 +251,24 @@ let json_str: Str = f"{my_dto}";
 | `.len()` | `s.len() -> Int` | Byte length (UTF-8). |
 | `.is_empty()` | `s.is_empty() -> Bool` | `true` if `len == 0`. |
 | `.trim()` | `s.trim() -> Str` | Strips leading/trailing ASCII whitespace. |
+| `.to_lower()` | `s.to_lower() -> Str` | Lowercases ASCII characters. |
+| `.to_upper()` | `s.to_upper() -> Str` | Uppercases ASCII characters. |
+| `.replace(needle, repl)` | `s.replace(needle: Str, repl: Str) -> Str` | Replaces all occurrences of `needle` with `repl` (single-alloc exact buffer). |
+| `.split(sep)` | `s.split(sep: Str) -> List<Str>` | Splits string by delimiter `sep`. |
+| `.find(sub)` | `s.find(sub: Str) -> Option<Int>` | Finds first byte offset of `sub`, or `.None`. |
 | `.contains(sub)` | `s.contains(sub: Str) -> Bool` | Substring test. |
 | `.starts_with(pfx)` | `s.starts_with(pfx: Str) -> Bool` | Prefix test. |
 | `.ends_with(sfx)` | `s.ends_with(sfx: Str) -> Bool` | Suffix test. |
 | `.slice(start, end)` | `s.slice(start: Int, end: Int) -> Str` | Half-open byte slice `[start, end)`. |
 | `.char_at(idx)` | `s.char_at(idx: Int) -> Char` | Character at index `idx`. |
+| `.byte_at(idx)` | `s.byte_at(idx: Int) -> Int` | Byte value (`0..=255`) at `idx`, or `-1` if out of bounds. |
+| `.find_byte(byte, start)` | `s.find_byte(byte: Int, start: Int) -> Int` | First index `>= start` matching `byte` (`0..=255`), or `-1`. |
+| `.hash()` | `s.hash() -> Int` | Deterministic integer hash of string contents. |
+| `.html_escape()` | `s.html_escape() -> Str` | Escapes `&`, `<`, `>`, `"`, `'` for HTML output. |
+| `.json_escape()` | `s.json_escape() -> Str` | Escapes quotes, backslashes, and control chars for JSON strings. |
+| `.json_quote()` | `s.json_quote() -> Str` | Returns JSON-escaped string wrapped in double quotes. |
 | `.parse_int()` | `s.parse_int() -> Option<Int>` | Parses signed 64-bit decimal integer. |
 | `.parse_float()` | `s.parse_float() -> Option<Float>` | Parses IEEE-754 float. |
-
-> **Not implemented on `Str`:** `.split()`, `.to_lower()`, `.to_upper()`, `.replace()`, and `.find()`. Implement small pure helpers using `.len()`, `.slice()`, and `.char_at()` when needed.
 
 ### `StrBuf` (Mutable String Builder)
 
@@ -254,6 +278,8 @@ Appendable even when bound with `let`:
 | --- | --- | --- |
 | `StrBuf.new()` | `StrBuf.new() -> StrBuf` | Allocates empty builder. |
 | `.push(s)` / `.push_str(s)` | `sb.push(s: Str) -> Unit` | Appends `s` (both names work identically). |
+| `.push_html(s)` | `sb.push_html(s: Str) -> Unit` | Appends HTML-escaped `s`. |
+| `.push_json(s)` | `sb.push_json(s: Str) -> Unit` | Appends JSON-escaped `s`. |
 | `.finish()` | `sb.finish() -> Str` | Returns built `Str`. |
 
 > `StrBuf` does **not** have a `.len()` method.
@@ -270,7 +296,8 @@ Appendable even when bound with `let`:
 | `Bytes.gzip(b)` | `Bytes.gzip(b: Bytes) -> Bytes` | Gzip-compresses `b`. |
 | `Bytes.concat(a, b)` | `Bytes.concat(a: Bytes, b: Bytes) -> Bytes` | Concatenates two byte buffers. |
 | `.len()` | `b.len() -> Int` | Byte length. |
-| `.byte_at(i)` | `b.byte_at(i: Int) -> Int` | Byte value (`0..=255`) at index `i`. |
+| `.byte_at(i)` | `b.byte_at(i: Int) -> Int` | Byte value (`0..=255`) at index `i`, or `-1` if out of bounds. |
+| `.find_byte(byte, start)` | `b.find_byte(byte: Int, start: Int) -> Int` | First index `>= start` matching `byte` (`0..=255`), or `-1`. |
 | `.slice(start, end)` | `b.slice(start: Int, end: Int) -> Bytes` | Half-open slice `[start, end)`. |
 | `.to_str()` | `b.to_str() -> Str` | Decodes bytes as `Str`. |
 | `.gzip()` | `b.gzip() -> Bytes` | Gzip-compresses `b`. |
@@ -303,13 +330,18 @@ All collections use Copy-on-Write (CoW) semantics; `Map` and `Set` preserve inse
 | `.len()` | `xs.len() -> Int` | Element count. |
 | `.is_empty()` | `xs.is_empty() -> Bool` | `true` if `len == 0`. |
 | `.push(x)` | `xs.push(x: T) -> Unit` | Appends `x` (requires `var xs`). |
+| `.set(i, v)` | `xs.set(i: Int, v: T) -> Unit` | Overwrites element at index `i` (requires `var xs`). |
+| `.extend(other)` | `xs.extend(other: List<T>) -> Unit` | Appends all items from `other` (requires `var xs`). |
+| `.sort()` | `xs.sort() -> Unit` | Sorts list in place (requires `var xs`). |
 | `.get(i)` | `xs.get(i: Int) -> Option<T>` | Bounds-checked lookup returning `.Some(x)` or `.None`. |
 | `xs[i]` | `xs[i] -> T` | Bounds-checked indexing (traps out of bounds; proved statically under `@verified`). |
 | `for x in xs { ... }` | iteration | Read-only element loop. |
 
-> Not implemented on `List<T>`: `.pop()`, `.remove()`, `.contains()`, `.set()`, `.slice()`, `.clear()`.
+> Not implemented on `List<T>`: `.pop()`, `.remove()`, `.contains()`, `.slice()`, `.clear()`.
 
 ### `Map<Str, V>` (`Str` Keys Only)
+
+> **Always write explicit type arguments `Map.new<Str, V>()`!** Calling bare `Map.new()` emits `bm_map_new(sizeof(int64_t))` in C11 codegen, which truncates `BmStr` values.
 
 | Call | Signature | Notes |
 | --- | --- | --- |
@@ -318,8 +350,10 @@ All collections use Copy-on-Write (CoW) semantics; `Map` and `Set` preserve inse
 | `.contains(k)` | `m.contains(k: Str) -> Bool` | Key membership check. |
 | `.insert(k, v)` | `m.insert(k: Str, v: V) -> Unit` | Inserts or overwrites `k` (requires `var m`). |
 | `.get(k)` | `m.get(k: Str) -> Option<V>` | Returns `.Some(v)` or `.None`. |
+| `.keys()` | `m.keys() -> List<Str>` | Returns insertion-ordered keys list. |
+| `.remove(k)` | `m.remove(k: Str) -> Bool` | CoW-safe removal with rehash; returns `true` if `k` existed (requires `var m`). |
 
-> Not implemented on `Map`: `.is_empty()`, `.remove()`, `.keys()`, iteration.
+> Not implemented on `Map`: `.is_empty()`, direct `for` iteration (use `m.keys()`).
 
 ### `Set<Str>` (`Str` Items Only)
 
@@ -341,11 +375,34 @@ All collections use Copy-on-Write (CoW) semantics; `Map` and `Set` preserve inse
 | `Decimal` | `19.99d`, `Decimal.parse(s: Str) -> Result<Decimal, Str>` | `+`, `-`, `*`, `/`, unary `-`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `.to_str() -> Str`, `Str.from_decimal(d)` |
 | `Uuid` | `Uuid.v4() -> Uuid`, `Uuid.parse(s: Str) -> Result<Uuid, Str>` | `==`, `!=`, `.to_str() -> Str`, `Str.from_uuid(u)` |
 | `Duration` | `10ns`, `50us`, `100ms`, `5s`, `2m`, `1h` | `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` |
-| `Instant` | `Instant.now() -> Instant` | `.elapsed_ms() -> Int` (milliseconds since instant) |
+| `Instant` | `Instant.now() -> Instant`, `Instant.unix_ms() -> Int`, `Instant.unix_sec() -> Int` | `.elapsed_ms() -> Int` (milliseconds since instant) |
 
 ---
 
-## 13. `Option<T>` & `Result<T, E>`
+## 13. `cache` — Concurrent Ordered In-Memory Store (no capability required)
+
+Lives in `libbitmunk_core.a` (used by `bm_web_kit.store` and `bm_web_kit.auth.rate_limit_check`). Passing `Secret<T>` to any `cache.*` call fails compilation with **`E_SECRET_LEAK`**.
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `cache.get` | `cache.get(table: Str, key: Str) -> Option<Str>` | Fetches entry value if present. |
+| `cache.contains` | `cache.contains(table: Str, key: Str) -> Bool` | Key membership check. |
+| `cache.len` | `cache.len(table: Str) -> Int` | Number of entries in `table`. |
+| `cache.version` | `cache.version(table: Str) -> Int` | Monotonic mutation counter for `table`. |
+| `cache.put` | `cache.put(table: Str, key: Str, val: Str) -> Unit` | Inserts or overwrites `key`. |
+| `cache.put_scored` | `cache.put_scored(table: Str, key: Str, score: Int, val: Str) -> Unit` | Inserts/overwrites with integer sort score (used for rankings/leaderboards). |
+| `cache.put_if_absent` | `cache.put_if_absent(table: Str, key: Str, val: Str) -> Bool` | Inserts only if `key` is absent; returns `true` if inserted. |
+| `cache.put_scored_if_absent` | `cache.put_scored_if_absent(table: Str, key: Str, score: Int, val: Str) -> Bool` | Scored variant of `put_if_absent`. |
+| `cache.remove` | `cache.remove(table: Str, key: Str) -> Bool` | Deletes `key`; returns `true` if removed. |
+| `cache.clear` | `cache.clear(table: Str) -> Unit` | Removes all entries from `table`. |
+| `cache.values` | `cache.values(table: Str) -> List<Str>` | Returns ordered values in `table`. |
+| `cache.keys` | `cache.keys(table: Str) -> List<Str>` | Returns ordered keys in `table`. |
+| `cache.lock_key` | `cache.lock_key(table: Str, key: Str) -> Int` | Acquires per-key lock; returns opaque lock token. Always pair with `defer { cache.unlock_key(tok); }`. |
+| `cache.unlock_key` | `cache.unlock_key(token: Int) -> Unit` | Releases lock acquired by `lock_key`. |
+
+---
+
+## 14. `Option<T>` & `Result<T, E>`
 
 | Method / Syntax | Signature | Notes |
 | --- | --- | --- |
@@ -359,18 +416,18 @@ All collections use Copy-on-Write (CoW) semantics; `Map` and `Set` preserve inse
 
 ---
 
-## 14. Security Wrappers: `Untrusted<T>` & `Secret<T>`
+## 15. Security Wrappers: `Untrusted<T>` & `Secret<T>`
 
 | Wrapper | Constructors | Unwrap / Validation | Capability |
 | --- | --- | --- | --- |
 | `Untrusted<T>` | `Untrusted.new(x)` / `Untrusted.wrap(x)` | `u.validate() -> Result<T, Str>`, `Untrusted.validate(u[, pred]) -> Result<T, Str>`, `Json.decode_validated<T>(u) -> Result<T, Str>` | none |
 | `Secret<T>` | `Secret.new(x)` | `Secret.expose(s, fn(raw: T) -> R { ... }) -> R` (or `s.expose(...)`) | `secret.expose` |
 
-`Untrusted<T>` is blocked from `f"..."`, `fs.*`, `proc.*`, and the prompt/question slot of `decide<T>`/`answer<T>` (`E_TAINT_VIOLATION`). `Secret<T>` is blocked from printing, stringifying, concatenation, JSON encoding, `f"..."`, and tagged strings outside `Secret.expose` (`E_SECRET_LEAK`).
+`Untrusted<T>` is blocked from `f"..."`, `fs.*` (both args of `rename`/`link`), `proc.*`, and the prompt/question slot of `decide<T>`/`answer<T>` (`E_TAINT_VIOLATION`). `Secret<T>` is blocked from printing, stringifying, concatenation, JSON encoding, `fs.write_str`, `fs.append_str`, `cache.*`, `f"..."`, and tagged strings outside `Secret.expose` (`E_SECRET_LEAK`).
 
 ---
 
-## 15. `Interp` — Tagged Interpolated Strings (`sql"..."`, `html"..."`)
+## 16. `Interp` — Tagged Interpolated Strings (`sql"..."`, `html"..."`)
 
 Any tagged string literal other than `f"..."` (e.g., `sql"SELECT * FROM t WHERE id = {id}"` or `html"<p>{user_name}</p>"`) produces an `Interp` value keeping literal template fragments, runtime arguments, and taint flags separated.
 
@@ -388,7 +445,7 @@ Any tagged string literal other than `f"..."` (e.g., `sql"SELECT * FROM t WHERE 
 
 ---
 
-## 16. Not Exposed / Compile-Time Rejected
+## 17. Not Exposed / Compile-Time Rejected
 
 Attempting to call any of these fails compilation cleanly (`E_UNKNOWN_FUNCTION`, `E_UNKNOWN_NAMESPACE`, `E_UNKNOWN_METHOD`, `E_TYPE_MISMATCH`, or `E_RUST_SYNTAX`):
 
@@ -399,10 +456,10 @@ Attempting to call any of these fails compilation cleanly (`E_UNKNOWN_FUNCTION`,
 | `http.serve_once(...)` | Not implemented in `.bm` | Use `http.serve(host, port, handler_fn)` |
 | `BmChannel` | Internal runtime struct only | Use `par`, `par_map`, and `race` |
 | `ffi` / `extern` | Reserved / rejected (`E_RUST_SYNTAX`) | Use pure Bitmunk or `proc.run` |
-| `Str.split`, `.to_lower`, `.to_upper`, `.replace`, `.find` | Not implemented | Write small helper functions using `.len()`, `.slice()`, `.char_at()` |
 | `StrBuf.len()` | Not implemented | Track length separately or call `.finish().len()` |
-| `List.pop`, `.remove`, `.contains`, `.set`, `.slice`, `.clear` | Not implemented | Build filtered lists or use `Map<Str, V>` / `Set<Str>` |
-| `Map.is_empty`, `.remove`, `.keys`, iteration; non-`Str` keys | Not implemented | Use `m.len() == 0` and `Str` keys |
+| `List.pop`, `.remove`, `.contains`, `.slice`, `.clear` | Not implemented | Build filtered lists or use `Map<Str, V>` / `Set<Str>` |
+| `Map.is_empty`, direct `for` iteration; non-`Str` keys | Not implemented | Use `m.len() == 0`, `m.keys()`, and `Str` keys |
 | `Set.is_empty`, `.remove`, iteration; non-`Str` items | Not implemented | Use `s.len() == 0` and `Str` items |
 | `Option`/`Result` `==` or `!=` | Rejected at compile time | Use `match`, `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()` |
 | Closures passed to `http.serve` | Rejected | Pass a named top-level `fn(Str, Str, Str) -> Str` |
+| Bare `Map.new()` without `<Str, V>` | Codegen footgun | Always write **`Map.new<Str, V>()`** |

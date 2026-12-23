@@ -181,9 +181,9 @@ let fastest = race {
   - `Json.decode_validated<T>(untrusted_str)?`
   - `Untrusted.validate(x)?` or `Untrusted.validate(x, fn(v: Str) -> Bool { ... })?`
 
-### Secret Redaction (`Secret<T>`)
+### Secret Redaction & Mandatory Credential Hygiene (`Secret<T>`)
 
-- `Secret.new(api_key)` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into `f"..."` or tagged strings (`E_SECRET_LEAK`).
+- `Secret.new(api_key)` cannot be printed, stringified, concatenated, JSON-encoded, persisted (`fs.write_str`, `fs.append_str`, `cache.*`), or interpolated into `f"..."` or tagged strings (`E_SECRET_LEAK`).
 - Unwrap strictly inside a scoped callback under `uses { secret.expose }`:
 
 ```bm
@@ -192,20 +192,31 @@ let sig = Secret.expose(signing_key, fn(raw: Str) -> Str {
 });
 ```
 
+- **End-to-end credential pattern (`bm_web_kit.auth`)**: Keep all API keys, `Authorization: Bearer` tokens, session cookies, webhook secrets, and signing keys wrapped in `Secret<Str>` from ingress (`req_bearer_token() -> Option<Secret<Str>>`, `req_cookie_secret(name) -> Option<Secret<Str>>`, `load_signing_secret(env_opt, dev_fallback) -> Secret<Str>`) through minting/verification (`sign_session`, `verify_session`, `issue_signed_api_key`, `verify_signed_api_key`) to safe egress (`secret_masked_preview`, `reveal_once_json_field`, `http_response_set_secret_cookie`).
+
 ---
 
-## 8. Generic Web-Framework Primitives
+## 8. Generic Web-Framework Primitives & Bitmunk Typed RPC
 
-Bitmunk intentionally keeps full web frameworks out of the core compiler while providing the **8 generic primitives** needed to build a Laravel-class framework cleanly in userland (demonstrated in [`packages/bm_web_kit`](../packages/bm_web_kit) and [`examples/web_primitives_poc`](../examples/web_primitives_poc)):
+Bitmunk intentionally keeps full web frameworks out of the core compiler while providing the **8 generic primitives** needed to build a Laravel-class framework cleanly in userland (demonstrated in [`packages/bm_web_kit`](../packages/bm_web_kit) v0.3.0 and [`examples/web_primitives_poc`](../examples/web_primitives_poc)):
 
-1. **Zero-macro compile-time struct reflection (`BmTypeInfo`)** for JSON DTO validation (`Json.decode_validated<T>`), `f"{dto}"` JSON serialization, and JSON Schema generation.
-2. **Monomorphized generics** for zero-cost `Handler`, `Middleware`, `Model`, and `Policy` abstractions.
+1. **Zero-macro compile-time struct reflection (`BmTypeInfo`)** for JSON DTO validation (`Json.decode_validated<T>`), `f"{dto}"` JSON serialization, and compile-time JSON Schema generation (`Json.schema<T>() -> Str`).
+2. **Monomorphized generics** for zero-cost `Handler`, `Middleware`, `Model`, and `Policy` abstractions. (Always pass explicit type args **`Map.new<Str, V>()`** — bare `Map.new()` defaults element size to `sizeof(int64_t)`.)
 3. **Tagged safe interpolation (`sql"..."`, `html"..."`)** lowering into `Interp` (`BmInterp`) with separated static literal `.parts()`, runtime `.args()`, `.tag_name()`, `.is_arg_tainted(i)`, and `.render()`. Rendering or interpolating `html"..."` **auto-escapes** HTML entities (`&`, `<`, `>`, `"`, `'`). Bitmunk has **no built-in SQL/database driver** — pass `sql"..."` parts and bound args to your own DB adapter. (General `f"..."` strings return `Str`.)
 4. **`Untrusted<T>` & `Secret<T>` wrappers** at I/O and config boundaries.
 5. **`uses { ... }` capability headers** for auditable dependency injection and test mocking.
-6. **LIFO `defer`** for deterministic DB transaction rollback and connection pool release.
-7. **Backend-ready stdlib types** (`Decimal`, `Uuid`, `Duration`/`Instant`, `Json`, SHA-256, HMAC, Argon2id).
-8. **Event-loop networking (`http.get`, `http.post_json`, `http.request`, `http.serve`)** built directly into `libbitmunk_rt.a` (full signatures and raw `HTTP/1.1` server contract in [`docs/stdlib-reference.md`](./stdlib-reference.md)).
+6. **LIFO `defer`** for deterministic DB transaction rollback, cache unlock (`cache.unlock_key`), and connection pool release.
+7. **Backend-ready stdlib types** (`Decimal`, `Uuid`, `Duration`/`Instant` with `unix_ms`/`unix_sec`, `Json`, concurrent `cache.*`, SHA-256, HMAC, Argon2id).
+8. **Event-loop networking (`http.get`, `http.post_json`, `http.request`, `http.serve`)** and capability-free per-request header access (`http.req_header`, `http.req_headers`, `http.set_test_headers`, `http.clear_test_headers`) built into `libbitmunk_rt.a` / `libbitmunk_core.a` (full signatures in [`docs/stdlib-reference.md`](./stdlib-reference.md)).
+
+### Canonical Client/Server Protocol: Bitmunk Typed RPC (`bm_web_kit.rpc`)
+
+Instead of ad-hoc REST or GraphQL, browser ↔ server apps use **Bitmunk Typed RPC**:
+
+- **Single source of truth**: `.bm` `struct`/`enum` DTOs with `where` refinements → compile-time **`Json.schema<T>() -> Str`**.
+- **One route shape**: `POST /rpc/<proc>` matched via `rpc_match_proc(raw_path)` and validated with `Json.decode_validated<Req>(Untrusted.new(body))`.
+- **One JSON envelope**: `{"ok":true,"proc":"<name>","data":<payload>}` (`rpc_ok`) or `{"ok":false,"proc":"<name>","error":{"code":"...","message":"..."}}` (`rpc_err`, `rpc_validation_err`, `rpc_unauthorized`, `rpc_rate_limited`).
+- **Introspection & validating browser SDK**: `GET /rpc/schema.json` (`rpc_schema_manifest_json`, linked from `/llms.txt`) and `GET /rpc/client.js` (`rpc_client_js`, exposing `window.rpc.call(proc, input)`, `window.rpc.procs[proc](input)`, and `window.rpc.setBearerToken(tok)`).
 
 ---
 

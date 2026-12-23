@@ -219,7 +219,7 @@ test "firestore config URLs encoding decoding and token override work offline" {
     match parse_firestore_doc(encoded) {
         .Some(p) => {
             assert_eq(p.name, "bm_web_kit");
-            assert_eq(p.symbol_count, 51);
+            assert_eq(p.symbol_count, 101);
             assert_eq(p.merkle_sha256, seeds[0].merkle_sha256);
         },
         .None => assert(false),

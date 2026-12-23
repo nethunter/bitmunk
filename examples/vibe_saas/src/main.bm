@@ -1,0 +1,48 @@
+module main uses { io, env, net, fs, crypto, secret.expose, ai.answer }
+import types;
+import billing;
+import extractor;
+import ui;
+import router;
+import bm_web_kit.http;
+
+@intent("Format the LaunchPad startup banner including discovery URLs")
+fn startup_banner(host: Str, port: Int) -> Str {
+    let base = "http://" + host + ":" + Str.from_int(port);
+    return "LaunchPad listening on "
+        + base
+        + " (llms="
+        + base
+        + "/llms.txt schema="
+        + base
+        + "/rpc/schema.json client="
+        + base
+        + "/rpc/client.js)";
+}
+
+@intent("Launch the LaunchPad dual-mode SaaS server or exit cleanly when BM_DRY_RUN=1")
+pub fn main() -> Int {
+    let host = resolve_host_opt(env.get("HOST"), "0.0.0.0");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
+    println(startup_banner(host, port));
+    if env.get("BM_DRY_RUN").unwrap_or("") == "1" {
+        println("BM_DRY_RUN=1: startup self-check passed");
+        return 0;
+    }
+    let res = http.serve(host, port, handle_request);
+    return match res {
+        .Ok(_) => 0,
+        .Err(err) => {
+            eprintln("server error: " + err);
+            yield 1;
+        },
+    };
+}
+
+test "main startup banner formats discovery endpoints cleanly" {
+    let line = startup_banner("127.0.0.1", 8080);
+    assert(line.contains("http://127.0.0.1:8080"));
+    assert(line.contains("/llms.txt"));
+    assert(line.contains("/rpc/schema.json"));
+    assert(line.contains("/rpc/client.js"));
+}

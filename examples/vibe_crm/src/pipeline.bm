@@ -1,0 +1,421 @@
+module pipeline uses { fs }
+import types;
+import bm_web_kit.store;
+import bm_web_kit.components;
+
+@intent("Map a numeric stage code 0..=4 to its verified win-probability percentage")
+@verified
+pub fn stage_weight_pct_by_code(code: Int) -> Int
+    requires(valid_code) code >= 0 && code <= 4
+    ensures(lo) result >= 0
+    ensures(hi) result <= 100
+{
+    if code == 0 {
+        return 15;
+    }
+    if code == 1 {
+        return 35;
+    }
+    if code == 2 {
+        return 65;
+    }
+    if code == 3 {
+        return 100;
+    }
+    return 0;
+}
+
+@intent("Verify that partitioned stage counts sum to total pipeline count")
+@verified
+pub fn pipeline_partition_sum(lead_n: Int, qual_n: Int, prop_n: Int, won_n: Int, lost_n: Int) -> Int
+    requires(non_neg) lead_n >= 0 && qual_n >= 0 && prop_n >= 0 && won_n >= 0 && lost_n >= 0
+    requires(bounded) lead_n <= 100000 && qual_n <= 100000 && prop_n <= 100000 && won_n <= 100000 && lost_n <= 100000
+    ensures(exact_total) result == lead_n + qual_n + prop_n + won_n + lost_n
+    ensures(closed_le_total) result >= won_n + lost_n
+{
+    return lead_n + qual_n + prop_n + won_n + lost_n;
+}
+
+@intent("Clamp requested audit log limit into the safe closed range 1..=100")
+@verified
+pub fn clamp_audit_limit(requested: Int) -> Int
+    requires(in_range) requested >= -1000 && requested <= 10000
+    ensures(lo) result >= 1
+    ensures(hi) result <= 100
+{
+    if requested < 1 {
+        return 1;
+    }
+    if requested > 100 {
+        return 100;
+    }
+    return requested;
+}
+
+@intent("Return the exact Decimal forecast probability weight for a pipeline stage")
+pub fn stage_weight_decimal(s: Stage) -> Decimal {
+    return match s {
+        .Lead => 0.15d,
+        .Qualified => 0.35d,
+        .Proposal => 0.65d,
+        .Won => 1.00d,
+        .Lost => 0.00d,
+    };
+}
+
+@intent("Compute exact probability-weighted ARR for a single deal")
+pub fn deal_weighted_arr(deal: Deal) -> Decimal {
+    return deal.arr * stage_weight_decimal(deal.stage);
+}
+
+@intent("Format an exact Decimal USD amount with thousands commas and two decimal places")
+pub fn format_arr_usd(amount: Decimal) -> Str {
+    let raw = Str.from_decimal(amount);
+    let dot = raw.find(".").unwrap_or(-1);
+    let whole_raw = if dot >= 0 { raw.slice(0, dot) } else { raw };
+    let neg = whole_raw.starts_with("-");
+    let digits = if neg { whole_raw.slice(1, whole_raw.len()) } else { whole_raw };
+    let frac = if dot >= 0 {
+        let f = raw.slice(dot + 1, raw.len());
+        yield if f.len() == 0 {
+            "00"
+        } else if f.len() == 1 {
+            f + "0"
+        } else {
+            f.slice(0, 2)
+        };
+    } else {
+        "00"
+    };
+    let n = digits.len();
+    let sb = StrBuf.new();
+    if neg {
+        sb.push_str("-");
+    }
+    sb.push_str("$");
+    var i = 0;
+    while i < n {
+        if i > 0 && (n - i) % 3 == 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(digits.slice(i, i + 1));
+        i = i + 1;
+    }
+    sb.push_str(".");
+    sb.push_str(frac);
+    return sb.finish();
+}
+
+@intent("Compute exact Decimal pipeline totals across a list of deals")
+pub fn compute_pipeline_totals(deals: List<Deal>) -> PipelineTotals {
+    var lead_n = 0;
+    var qual_n = 0;
+    var prop_n = 0;
+    var won_n = 0;
+    var lost_n = 0;
+    var open_arr = 0.00d;
+    var weighted = 0.00d;
+    var won_arr = 0.00d;
+    var i = 0;
+    while i < deals.len() {
+        let d = deals[i];
+        match d.stage {
+            .Lead => {
+                lead_n = lead_n + 1;
+                open_arr = open_arr + d.arr;
+                weighted = weighted + deal_weighted_arr(d);
+            },
+            .Qualified => {
+                qual_n = qual_n + 1;
+                open_arr = open_arr + d.arr;
+                weighted = weighted + deal_weighted_arr(d);
+            },
+            .Proposal => {
+                prop_n = prop_n + 1;
+                open_arr = open_arr + d.arr;
+                weighted = weighted + deal_weighted_arr(d);
+            },
+            .Won => {
+                won_n = won_n + 1;
+                won_arr = won_arr + d.arr;
+            },
+            .Lost => {
+                lost_n = lost_n + 1;
+            },
+        }
+        i = i + 1;
+    }
+    let total_n = pipeline_partition_sum(lead_n, qual_n, prop_n, won_n, lost_n);
+    return PipelineTotals {
+        total_deals: total_n,
+        open_deals: lead_n + qual_n + prop_n,
+        won_deals: won_n,
+        lost_deals: lost_n,
+        total_arr: open_arr,
+        weighted_arr: weighted,
+        won_arr: won_arr,
+    };
+}
+
+@intent("Build exact Decimal ARR summaries for all five Kanban stages")
+pub fn compute_stage_summaries(deals: List<Deal>) -> List<StageSummary> {
+    let stages = all_stages();
+    var out: List<StageSummary> = [];
+    var si = 0;
+    while si < stages.len() {
+        let st = stages[si];
+        let sk = stage_key(st);
+        var count = 0;
+        var sum_arr = 0.00d;
+        var sum_w = 0.00d;
+        var di = 0;
+        while di < deals.len() {
+            if stage_key(deals[di].stage) == sk {
+                count = count + 1;
+                sum_arr = sum_arr + deals[di].arr;
+                sum_w = sum_w + deal_weighted_arr(deals[di]);
+            }
+            di = di + 1;
+        }
+        out.push(StageSummary {
+            stage: sk,
+            label: stage_label(st),
+            count: count,
+            total_arr: sum_arr,
+            weighted_arr: sum_w,
+            weight_pct: stage_weight_pct_by_code(stage_code(st)),
+        });
+        si = si + 1;
+    }
+    return out;
+}
+
+@intent("Filter deals by optional stage key and case-insensitive search substring")
+pub fn filter_deals(deals: List<Deal>, stage_filter: Str, query: Str) -> List<Deal> {
+    let sf = stage_filter.trim().to_lower();
+    let q = query.trim().to_lower();
+    var out: List<Deal> = [];
+    var i = 0;
+    while i < deals.len() {
+        let d = deals[i];
+        let stage_ok = sf == "" || sf == "all" || stage_key(d.stage).to_lower() == sf;
+        let hay = (d.company + " " + d.contact_name + " " + d.contact_email + " " + d.owner + " " + d.notes + " " + tier_label(d.tier)).to_lower();
+        let query_ok = q == "" || hay.contains(q);
+        if stage_ok && query_ok {
+            out.push(d);
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Export deals as RFC 4180 CSV with formula-injection protection")
+pub fn export_deals_csv(deals: List<Deal>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str(csv_row(["id", "company", "contact_name", "contact_email", "stage", "tier", "arr_usd", "weighted_arr_usd", "owner", "urgency", "notes"]));
+    sb.push_str("\n");
+    var i = 0;
+    while i < deals.len() {
+        let d = deals[i];
+        sb.push_str(csv_row([
+            d.id,
+            d.company,
+            d.contact_name,
+            d.contact_email,
+            stage_key(d.stage),
+            tier_key(d.tier),
+            Str.from_decimal(d.arr),
+            Str.from_decimal(deal_weighted_arr(d)),
+            d.owner,
+            Str.from_int(d.urgency),
+            d.notes,
+        ]));
+        sb.push_str("\n");
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Return the default deals WAL file path")
+pub fn deals_wal_path() -> Str {
+    return ".bitmunk/vibe_crm_deals.wal";
+}
+
+@intent("Return the default audit WAL file path")
+pub fn audit_wal_path() -> Str {
+    return ".bitmunk/vibe_crm_audit.wal";
+}
+
+@intent("Persist a validated deal record to durable ranked WAL storage")
+pub fn save_deal(wal_path: Str, table: Str, deal: Deal) -> Result<Unit, Str> {
+    let encoded = f"{deal}";
+    return store_put_durable(wal_path, table, deal.id, deal.updated_sec, encoded);
+}
+
+@intent("Load and decode all valid deals from the named store table")
+pub fn load_deals(table: Str) -> List<Deal> {
+    let rows = store_list(table);
+    var out: List<Deal> = [];
+    var i = 0;
+    while i < rows.len() {
+        match Json.decode_validated<Deal>(Untrusted.new(rows[i])) {
+            .Ok(d) => out.push(d),
+            .Err(err) => {
+                let _ignored = err.len();
+            },
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Fetch and decode a single deal by id from the named store table")
+pub fn find_deal(table: Str, deal_id: Str) -> Option<Deal> {
+    return match store_get(table, deal_id) {
+        .Some(raw) => match Json.decode_validated<Deal>(Untrusted.new(raw)) {
+            .Ok(d) => .Some(d),
+            .Err(err) => {
+                let _ignored = err.len();
+                yield .None;
+            },
+        },
+        .None => .None,
+    };
+}
+
+@intent("Append an immutable audit log entry to durable WAL storage")
+pub fn append_audit(wal_path: Str, table: Str, entry: AuditEntry) -> Result<Unit, Str> {
+    let encoded = f"{entry}";
+    return store_put_durable(wal_path, table, entry.id, entry.at_sec, encoded);
+}
+
+@intent("Load up to max_items newest audit entries from the named store table")
+pub fn load_audit(table: Str, max_items: Int) -> List<AuditEntry> {
+    let bounded = clamp_audit_limit(if max_items < -1000 { -1000 } else if max_items > 10000 { 10000 } else { max_items });
+    let rows = store_ranked_top(table, bounded);
+    var out: List<AuditEntry> = [];
+    var i = 0;
+    while i < rows.len() {
+        match Json.decode_validated<AuditEntry>(Untrusted.new(rows[i])) {
+            .Ok(e) => out.push(e),
+            .Err(err) => {
+                let _ignored = err.len();
+            },
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Build the default realistic seed deals for AcornCRM")
+pub fn default_seed_deals(now_sec: Int) -> List<Deal> {
+    return [
+        Deal { id: "dl-101", company: "Northstar Logistics", contact_name: "Maya Chen", contact_email: "maya.chen@northstarlog.io", stage: .Proposal, tier: .Enterprise, arr: 148000.00d, owner: "Elena Vance", urgency: 5, notes: "SOC2 packet approved; CFO final signature scheduled Friday.", updated_sec: now_sec - 300 },
+        Deal { id: "dl-102", company: "Meridian Bio", contact_name: "Dr. Ravi Patel", contact_email: "rpatel@meridianbio.com", stage: .Qualified, tier: .Enterprise, arr: 96500.00d, owner: "Marcus Hale", urgency: 4, notes: "Pilot sandbox passed HIPAA checklist with 42 lab seats.", updated_sec: now_sec - 900 },
+        Deal { id: "dl-103", company: "Kestrel FinTech", contact_name: "Hannah Lind", contact_email: "hlind@kestrelpay.com", stage: .Won, tier: .Enterprise, arr: 120000.00d, owner: "Elena Vance", urgency: 3, notes: "Annual expansion closed with SSO and audit WAL add-on.", updated_sec: now_sec - 1800 },
+        Deal { id: "dl-104", company: "Solis Energy Grid", contact_name: "Devon Brooks", contact_email: "dbrooks@solisgrid.io", stage: .Lead, tier: .MidMarket, arr: 42000.00d, owner: "Priya Nair", urgency: 3, notes: "Inbound request for telemetry pipeline SLA and pricing.", updated_sec: now_sec - 2400 },
+        Deal { id: "dl-105", company: "Cobalt Robotics", contact_name: "Kenji Sato", contact_email: "kenji@cobaltrobotics.ai", stage: .Proposal, tier: .MidMarket, arr: 64250.50d, owner: "Marcus Hale", urgency: 4, notes: "Redlines returned by legal; awaiting 2-year discount approval.", updated_sec: now_sec - 3200 },
+        Deal { id: "dl-106", company: "Harborline Freight", contact_name: "Clara Diaz", contact_email: "clara@harborline.co", stage: .Lead, tier: .SelfServe, arr: 14400.00d, owner: "Priya Nair", urgency: 2, notes: "Team of 8 evaluating kanban workflows from self-serve trial.", updated_sec: now_sec - 4100 },
+        Deal { id: "dl-107", company: "Redpine Health", contact_name: "Noah Brooks", contact_email: "nbrooks@redpine.health", stage: .Lost, tier: .MidMarket, arr: 38000.00d, owner: "Elena Vance", urgency: 1, notes: "Deferred Q1 budget consolidation; revisit in Q3 renewal cycle.", updated_sec: now_sec - 5200 },
+    ];
+}
+
+@intent("Seed realistic CRM deals and initial audit entries when tables are empty")
+pub fn seed_crm_if_empty(deals_wal: Str, audit_wal: Str, deals_tbl: Str, audit_tbl: Str, now_sec: Int) -> Result<Int, Str> {
+    if store_count(deals_tbl) > 0 {
+        return .Ok(0);
+    }
+    let seeds = default_seed_deals(now_sec);
+    var i = 0;
+    while i < seeds.len() {
+        save_deal(deals_wal, deals_tbl, seeds[i])?;
+        i = i + 1;
+    }
+    if store_count(audit_tbl) == 0 {
+        append_audit(audit_wal, audit_tbl, AuditEntry {
+            id: "aud-seed-1",
+            actor: "system@acorncrm.local",
+            action: "pipeline.seeded",
+            deal_id: "dl-101",
+            detail: "Initialized 7 realistic SaaS deals with exact 128-bit Decimal ARR.",
+            at_sec: now_sec - 120,
+        })?;
+        append_audit(audit_wal, audit_tbl, AuditEntry {
+            id: "aud-seed-2",
+            actor: "elena.vance@acorncrm.local",
+            action: "deal.closed_won",
+            deal_id: "dl-103",
+            detail: "Kestrel FinTech annual contract booked at $120,000.00 ARR.",
+            at_sec: now_sec - 60,
+        })?;
+    }
+    return .Ok(seeds.len());
+}
+
+@intent("Hydrate CRM WAL files and ensure initial realistic records exist")
+pub fn ensure_crm_seeded(now_sec: Int) -> Result<Unit, Str> {
+    let _dh = store_hydrate_wal(deals_wal_path(), "crm_deals")?;
+    let _ah = store_hydrate_wal(audit_wal_path(), "crm_audit")?;
+    let _sc = seed_crm_if_empty(deals_wal_path(), audit_wal_path(), "crm_deals", "crm_audit", now_sec)?;
+    return .Ok();
+}
+
+test "verified pipeline weights, partition sums, and exact Decimal rollups hold" {
+    assert_eq(stage_weight_pct_by_code(0), 15);
+    assert_eq(stage_weight_pct_by_code(1), 35);
+    assert_eq(stage_weight_pct_by_code(2), 65);
+    assert_eq(stage_weight_pct_by_code(3), 100);
+    assert_eq(stage_weight_pct_by_code(4), 0);
+    assert_eq(pipeline_partition_sum(2, 1, 2, 1, 1), 7);
+    assert_eq(clamp_audit_limit(-5), 1);
+    assert_eq(clamp_audit_limit(40), 40);
+    assert_eq(clamp_audit_limit(500), 100);
+    assert(stage_weight_decimal(.Proposal) == 0.65d);
+    assert(stage_weight_decimal(.Won) == 1.00d);
+    let seeds = default_seed_deals(2000000);
+    assert_eq(seeds.len(), 7);
+    assert(deal_weighted_arr(seeds[0]) == 96200.0000d);
+    let totals = compute_pipeline_totals(seeds);
+    assert_eq(totals.total_deals, 7);
+    assert_eq(totals.open_deals, 5);
+    assert_eq(totals.won_deals, 1);
+    assert_eq(totals.lost_deals, 1);
+    assert(totals.total_arr == 365150.50d);
+    assert(totals.won_arr == 120000.00d);
+    assert(totals.weighted_arr > 180000.00d);
+    let summaries = compute_stage_summaries(seeds);
+    assert_eq(summaries.len(), 5);
+    assert_eq(summaries[2].count, 2);
+    assert_eq(format_arr_usd(148000.00d), "$148,000.00");
+    assert_eq(format_arr_usd(64250.50d), "$64,250.50");
+    assert_eq(filter_deals(seeds, "Proposal", "").len(), 2);
+    assert_eq(filter_deals(seeds, "", "kestrel").len(), 1);
+    let csv = export_deals_csv(seeds);
+    assert(csv.contains("Northstar Logistics") && csv.contains("arr_usd"));
+}
+
+test "durable WAL save, load, find, audit, and seed helpers round-trip" {
+    let dw = "/tmp/vibe_crm_test_deals.wal";
+    let aw = "/tmp/vibe_crm_test_audit.wal";
+    let dt = "vibe_crm_test_deals";
+    let at = "vibe_crm_test_audit";
+    if fs.exists(dw) { let _r1 = fs.remove_file(dw); }
+    if fs.exists(aw) { let _r2 = fs.remove_file(aw); }
+    store_clear(dt);
+    store_clear(at);
+    assert(deals_wal_path().contains("vibe_crm_deals.wal"));
+    assert(audit_wal_path().contains("vibe_crm_audit.wal"));
+    assert_eq(seed_crm_if_empty(dw, aw, dt, at, 1700000000).unwrap_or(0), 7);
+    let loaded = load_deals(dt);
+    assert_eq(loaded.len(), 7);
+    assert(find_deal(dt, "dl-101").is_some());
+    assert(find_deal(dt, "missing").is_none());
+    let aud = load_audit(at, 10);
+    assert_eq(aud.len(), 2);
+    let _e = ensure_crm_seeded(1700000000);
+    assert(store_count("crm_deals") >= 7);
+    if fs.exists(dw) { let _r3 = fs.remove_file(dw); }
+    if fs.exists(aw) { let _r4 = fs.remove_file(aw); }
+    store_clear(dt);
+    store_clear(at);
+}

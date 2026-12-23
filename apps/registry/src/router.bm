@@ -230,10 +230,10 @@ test "router serves cached UI, health, filtered catalog, verify, and publish aut
     assert(pkgs.contains("bmdock"));
     assert(pkgs.contains("Cache-Control: public, max-age=15, s-maxage=60"));
     let one = handle_http_request("GET", "/v1/packages/bm_web_kit", "");
-    assert(one.contains("9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78"));
+    assert(one.contains("25ecde4ef534453d51ad17643d966042da5d07115ea3efa1350f78a97aba878a"));
     assert(handle_http_request("GET", "/v1/packages/missing_pkg", "").contains("404 Not Found"));
     assert(handle_http_request("GET", "/v1/packages/BAD!", "").contains("400 Bad Request"));
-    let ok_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"\"}");
+    let ok_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto,fs,secret.expose\",\"lock_hash\":\"\"}");
     assert(ok_ver.contains("\"verified\":true"));
     let bad_ver = handle_http_request("POST", "/v1/verify", "{\"package_name\":\"bmdock\",\"allow_uses\":\"io\",\"lock_hash\":\"\"}");
     assert(bad_ver.contains("E_DEP_CAPABILITY_VIOLATION"));
@@ -241,6 +241,6 @@ test "router serves cached UI, health, filtered catalog, verify, and publish aut
     assert(check_publish_token(Secret.new("abc"), "abc"));
     assert(!check_publish_token(Secret.new("abc"), "xyz"));
     assert_eq(handle_publish_package("{}", load_fs_config()).contains("503"), true);
-    assert_eq(missing_capabilities(seed_packages()[0], "io"), "crypto");
+    assert_eq(missing_capabilities(seed_packages()[0], "io"), "crypto,fs,secret.expose");
     assert_eq(filter_packages(seed_packages(), "", "crypto", "web", true).len(), 2);
 }

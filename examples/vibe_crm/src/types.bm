@@ -1,0 +1,431 @@
+module types uses {}
+
+@desc("Validated email address containing an at-sign")
+pub type Email = Str where self != "" && self.contains("@") && self.len() <= 254
+
+@desc("Sales pipeline lifecycle stage for an AcornCRM deal")
+pub enum Stage {
+    @desc("Newly captured inbound or outbound lead awaiting qualification")
+    Lead,
+    @desc("Qualified opportunity with confirmed buyer need and budget")
+    Qualified,
+    @desc("Active commercial proposal or security review sent to prospect")
+    Proposal,
+    @desc("Closed-won customer contract contributing booked ARR")
+    Won,
+    @desc("Closed-lost opportunity archived from active forecast")
+    Lost,
+}
+
+@desc("Commercial buyer segment tier predicted by AI triage")
+pub enum LeadTier {
+    @desc("Large enterprise account requiring multi-stakeholder sales cycle")
+    Enterprise,
+    @desc("Mid-market company with departmental budget and fast evaluation")
+    MidMarket,
+    @desc("Self-serve or small team lead suited for rapid product-led onboarding")
+    SelfServe,
+}
+
+@intent("Represent a durable CRM deal record with exact 128-bit Decimal ARR")
+pub struct Deal {
+    @desc("Unique deal identifier")
+    pub id: Str,
+    @desc("Prospect or customer company name")
+    pub company: Str,
+    @desc("Primary buyer contact name")
+    pub contact_name: Str,
+    @desc("Validated primary buyer email address")
+    pub contact_email: Email,
+    @desc("Current pipeline stage")
+    pub stage: Stage,
+    @desc("Predicted or assigned buyer segment tier")
+    pub tier: LeadTier,
+    @desc("Annual recurring revenue in USD")
+    pub arr: Decimal,
+    @desc("Assigned account executive")
+    pub owner: Str,
+    @desc("Sales follow-up urgency score from 1 (low) to 5 (critical)")
+    pub urgency: Int,
+    @desc("Concise qualification notes or next step")
+    pub notes: Str,
+    @desc("Unix timestamp in seconds when the deal was last updated")
+    pub updated_sec: Int,
+} where self.id != "" && self.company != "" && self.contact_name != "" && self.arr >= 0.00d && self.urgency >= 1 && self.urgency <= 5
+
+@intent("Represent an append-only CRM audit log event")
+pub struct AuditEntry {
+    @desc("Unique audit record identifier")
+    pub id: Str,
+    @desc("Authenticated operator email or system actor")
+    pub actor: Str,
+    @desc("Short event action code")
+    pub action: Str,
+    @desc("Related deal identifier if applicable")
+    pub deal_id: Str,
+    @desc("Human-readable event summary")
+    pub detail: Str,
+    @desc("Unix timestamp in seconds when the event occurred")
+    pub at_sec: Int,
+}
+
+@intent("Represent exact ARR and deal count rollups for one pipeline stage")
+pub struct StageSummary {
+    @desc("Canonical stage key")
+    pub stage: Str,
+    @desc("Display label for the stage")
+    pub label: Str,
+    @desc("Number of deals currently in this stage")
+    pub count: Int,
+    @desc("Sum of un-weighted ARR in this stage")
+    pub total_arr: Decimal,
+    @desc("Sum of probability-weighted ARR in this stage")
+    pub weighted_arr: Decimal,
+    @desc("Integer probability weight percent in 0..=100")
+    pub weight_pct: Int,
+}
+
+@intent("Represent exact pipeline-wide counts and Decimal ARR forecast totals")
+pub struct PipelineTotals {
+    @desc("Total number of deals in the pipeline")
+    pub total_deals: Int,
+    @desc("Count of open deals across Lead, Qualified, and Proposal")
+    pub open_deals: Int,
+    @desc("Count of closed-won deals")
+    pub won_deals: Int,
+    @desc("Count of closed-lost deals")
+    pub lost_deals: Int,
+    @desc("Sum of ARR across all open deals")
+    pub total_arr: Decimal,
+    @desc("Probability-weighted open pipeline forecast ARR")
+    pub weighted_arr: Decimal,
+    @desc("Closed-won booked ARR")
+    pub won_arr: Decimal,
+}
+
+@intent("Input DTO for AI-assisted lead intake triage")
+pub struct LeadIntakeReq {
+    @desc("Inbound prospect company name")
+    pub company: Str,
+    @desc("Primary buyer contact name")
+    pub contact_name: Str,
+    @desc("Primary buyer contact email")
+    pub contact_email: Email,
+    @desc("Estimated annual contract value in USD")
+    pub arr: Decimal,
+    @desc("Inbound inquiry message or qualification notes")
+    pub notes: Str,
+} where self.company != "" && self.contact_name != "" && self.arr >= 0.00d && self.notes != ""
+
+@intent("Input DTO for moving an existing deal to another pipeline stage")
+pub struct MoveStageReq {
+    @desc("Existing deal identifier")
+    pub id: Str,
+    @desc("Target pipeline stage")
+    pub stage: Stage,
+} where self.id != ""
+
+@intent("Input DTO for creating a new deal record in the CRM")
+pub struct CreateDealReq {
+    @desc("Prospect company name")
+    pub company: Str,
+    @desc("Primary buyer contact name")
+    pub contact_name: Str,
+    @desc("Primary buyer contact email")
+    pub contact_email: Email,
+    @desc("Annual recurring revenue in USD")
+    pub arr: Decimal,
+    @desc("Initial pipeline stage")
+    pub stage: Stage,
+    @desc("Buyer segment tier")
+    pub tier: LeadTier,
+    @desc("Assigned account executive")
+    pub owner: Str,
+    @desc("Qualification notes")
+    pub notes: Str,
+} where self.company != "" && self.contact_name != "" && self.arr >= 0.00d && self.owner != ""
+
+@intent("Input DTO for operator sign-in via auth.login")
+pub struct LoginReq {
+    @desc("Operator email address")
+    pub email: Email,
+    @desc("Operator demo or deployment passcode")
+    pub passcode: Str,
+} where self.passcode != ""
+
+@intent("Output DTO returned after issuing a Secret<Str> session cookie")
+pub struct LoginResp {
+    @desc("Authenticated operator email")
+    pub operator: Str,
+    @desc("Masked non-sensitive preview of the issued session token")
+    pub token_preview: Str,
+    @desc("Session expiration unix timestamp in seconds")
+    pub expires_sec: Int,
+    @desc("Whether demo mode is active on the server")
+    pub demo_mode: Bool,
+}
+
+@intent("Input DTO for listing and filtering deals")
+pub struct DealFilterReq {
+    @desc("Optional stage key filter or empty for all stages")
+    pub stage: Str,
+    @desc("Optional case-insensitive search query")
+    pub search: Str,
+}
+
+@intent("Output DTO returning filtered deals and exact Decimal pipeline rollups")
+pub struct DealListResp {
+    @desc("Deals matching the requested filter")
+    pub deals: List<Deal>,
+    @desc("Pipeline-wide exact Decimal totals across matching deals")
+    pub totals: PipelineTotals,
+    @desc("Per-stage breakdown rows")
+    pub stages: List<StageSummary>,
+}
+
+@intent("Output DTO returned by concurrent AI or rule-based lead triage")
+pub struct TriageResp {
+    @desc("Classified buyer segment tier")
+    pub tier: LeadTier,
+    @desc("Urgency score from 1 (low) to 5 (critical)")
+    pub urgency: Int,
+    @desc("Confidence score between 0.0 and 1.0")
+    pub confidence: Float,
+    @desc("Execution mode: live-ai or rule-fallback")
+    pub mode: Str,
+    @desc("Short explanation of the classification decision")
+    pub reason: Str,
+    @desc("Driver or model identifier used for triage")
+    pub model_used: Str,
+    @desc("Recommended initial pipeline stage")
+    pub suggested_stage: Stage,
+    @desc("Normalized estimated ARR carried forward for promotion")
+    pub suggested_arr: Decimal,
+} where self.urgency >= 1 && self.urgency <= 5 && self.suggested_arr >= 0.00d
+
+@intent("Input DTO for listing recent audit entries")
+pub struct AuditFilterReq {
+    @desc("Maximum number of audit entries to return (1..=100)")
+    pub max_items: Int,
+} where self.max_items >= 1 && self.max_items <= 100
+
+@intent("Output DTO returning recent append-only audit events")
+pub struct AuditListResp {
+    @desc("Ordered audit entries newest first")
+    pub entries: List<AuditEntry>,
+    @desc("Number of returned audit entries")
+    pub count: Int,
+}
+
+@intent("Convert a Stage variant to its canonical wire and DOM key")
+pub fn stage_key(s: Stage) -> Str {
+    return match s {
+        .Lead => "Lead",
+        .Qualified => "Qualified",
+        .Proposal => "Proposal",
+        .Won => "Won",
+        .Lost => "Lost",
+    };
+}
+
+@intent("Convert a Stage variant to a concise human display label")
+pub fn stage_label(s: Stage) -> Str {
+    return match s {
+        .Lead => "Lead",
+        .Qualified => "Qualified",
+        .Proposal => "Proposal",
+        .Won => "Closed Won",
+        .Lost => "Closed Lost",
+    };
+}
+
+@intent("Map a Stage variant to a semantic UI badge tone")
+pub fn stage_tone(s: Stage) -> Str {
+    return match s {
+        .Lead => "neutral",
+        .Qualified => "warn",
+        .Proposal => "warn",
+        .Won => "ok",
+        .Lost => "err",
+    };
+}
+
+@intent("Map a Stage variant to its integer ordinal code 0..=4")
+pub fn stage_code(s: Stage) -> Int {
+    return match s {
+        .Lead => 0,
+        .Qualified => 1,
+        .Proposal => 2,
+        .Won => 3,
+        .Lost => 4,
+    };
+}
+
+@intent("Convert a LeadTier variant to its canonical string key")
+pub fn tier_key(t: LeadTier) -> Str {
+    return match t {
+        .Enterprise => "Enterprise",
+        .MidMarket => "MidMarket",
+        .SelfServe => "SelfServe",
+    };
+}
+
+@intent("Convert a LeadTier variant to a display label")
+pub fn tier_label(t: LeadTier) -> Str {
+    return match t {
+        .Enterprise => "Enterprise",
+        .MidMarket => "Mid-Market",
+        .SelfServe => "Self-Serve",
+    };
+}
+
+@intent("Map a LeadTier variant to a semantic UI badge tone")
+pub fn tier_tone(t: LeadTier) -> Str {
+    return match t {
+        .Enterprise => "ok",
+        .MidMarket => "warn",
+        .SelfServe => "neutral",
+    };
+}
+
+@intent("Convert a numeric urgency score 1..=5 into a semantic badge tone")
+pub fn urgency_tone(u: Int) -> Str {
+    if u >= 4 {
+        return "err";
+    }
+    if u == 3 {
+        return "warn";
+    }
+    return "neutral";
+}
+
+@intent("Return all pipeline stages in canonical left-to-right Kanban order")
+pub fn all_stages() -> List<Stage> {
+    return [.Lead, .Qualified, .Proposal, .Won, .Lost];
+}
+
+@intent("Escape a string for safe embedding in a JSON string literal")
+pub fn crm_json_esc(raw: Str) -> Str {
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+}
+
+@intent("Serialize a Deal to JSON with flat string enum variants matching Json.schema<Deal>")
+pub fn deal_to_json(d: Deal) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"id\":\"");
+    sb.push_str(crm_json_esc(d.id));
+    sb.push_str("\",\"company\":\"");
+    sb.push_str(crm_json_esc(d.company));
+    sb.push_str("\",\"contact_name\":\"");
+    sb.push_str(crm_json_esc(d.contact_name));
+    sb.push_str("\",\"contact_email\":\"");
+    sb.push_str(crm_json_esc(d.contact_email));
+    sb.push_str("\",\"stage\":\"");
+    sb.push_str(stage_key(d.stage));
+    sb.push_str("\",\"tier\":\"");
+    sb.push_str(tier_key(d.tier));
+    sb.push_str("\",\"arr\":\"");
+    sb.push_str(Str.from_decimal(d.arr));
+    sb.push_str("\",\"owner\":\"");
+    sb.push_str(crm_json_esc(d.owner));
+    sb.push_str("\",\"urgency\":");
+    sb.push_str(Str.from_int(d.urgency));
+    sb.push_str(",\"notes\":\"");
+    sb.push_str(crm_json_esc(d.notes));
+    sb.push_str("\",\"updated_sec\":");
+    sb.push_str(Str.from_int(d.updated_sec));
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Serialize a DealListResp to JSON matching Json.schema<DealListResp>")
+pub fn deal_list_resp_to_json(resp: DealListResp) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"deals\":[");
+    var i = 0;
+    while i < resp.deals.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(deal_to_json(resp.deals[i]));
+        i = i + 1;
+    }
+    sb.push_str("],\"totals\":");
+    sb.push_str(f"{resp.totals}");
+    sb.push_str(",\"stages\":[");
+    var j = 0;
+    while j < resp.stages.len() {
+        if j > 0 {
+            sb.push_str(",");
+        }
+        let s = resp.stages[j];
+        sb.push_str(f"{s}");
+        j = j + 1;
+    }
+    sb.push_str("]}");
+    return sb.finish();
+}
+
+@intent("Serialize a TriageResp to JSON with flat string enum variants matching Json.schema<TriageResp>")
+pub fn triage_resp_to_json(r: TriageResp) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"tier\":\"");
+    sb.push_str(tier_key(r.tier));
+    sb.push_str("\",\"urgency\":");
+    sb.push_str(Str.from_int(r.urgency));
+    sb.push_str(",\"confidence\":");
+    sb.push_str(Str.from_float(r.confidence));
+    sb.push_str(",\"mode\":\"");
+    sb.push_str(crm_json_esc(r.mode));
+    sb.push_str("\",\"reason\":\"");
+    sb.push_str(crm_json_esc(r.reason));
+    sb.push_str("\",\"model_used\":\"");
+    sb.push_str(crm_json_esc(r.model_used));
+    sb.push_str("\",\"suggested_stage\":\"");
+    sb.push_str(stage_key(r.suggested_stage));
+    sb.push_str("\",\"suggested_arr\":\"");
+    sb.push_str(Str.from_decimal(r.suggested_arr));
+    sb.push_str("\"}");
+    return sb.finish();
+}
+
+test "stage and tier label, key, tone, and code helpers cover all variants" {
+    assert_eq(stage_key(.Lead), "Lead");
+    assert_eq(stage_key(.Qualified), "Qualified");
+    assert_eq(stage_key(.Proposal), "Proposal");
+    assert_eq(stage_key(.Won), "Won");
+    assert_eq(stage_key(.Lost), "Lost");
+    assert_eq(stage_label(.Won), "Closed Won");
+    assert_eq(stage_label(.Lost), "Closed Lost");
+    assert_eq(stage_label(.Lead), "Lead");
+    assert_eq(stage_label(.Qualified), "Qualified");
+    assert_eq(stage_label(.Proposal), "Proposal");
+    assert_eq(stage_tone(.Won), "ok");
+    assert_eq(stage_tone(.Lost), "err");
+    assert_eq(stage_tone(.Qualified), "warn");
+    assert_eq(stage_tone(.Proposal), "warn");
+    assert_eq(stage_tone(.Lead), "neutral");
+    assert_eq(stage_code(.Lead), 0);
+    assert_eq(stage_code(.Lost), 4);
+    assert_eq(tier_key(.Enterprise), "Enterprise");
+    assert_eq(tier_key(.MidMarket), "MidMarket");
+    assert_eq(tier_key(.SelfServe), "SelfServe");
+    assert_eq(tier_label(.MidMarket), "Mid-Market");
+    assert_eq(tier_label(.Enterprise), "Enterprise");
+    assert_eq(tier_label(.SelfServe), "Self-Serve");
+    assert_eq(tier_tone(.Enterprise), "ok");
+    assert_eq(tier_tone(.MidMarket), "warn");
+    assert_eq(tier_tone(.SelfServe), "neutral");
+    assert_eq(urgency_tone(5), "err");
+    assert_eq(urgency_tone(3), "warn");
+    assert_eq(urgency_tone(1), "neutral");
+    assert_eq(all_stages().len(), 5);
+    let sample = Deal { id: "dl-t", company: "Test \"Co\"", contact_name: "A", contact_email: "a@b.co", stage: .Qualified, tier: .Enterprise, arr: 1200.50d, owner: "Op", urgency: 4, notes: "ok", updated_sec: 1 };
+    let dj = deal_to_json(sample);
+    assert(dj.contains("\"stage\":\"Qualified\"") && dj.contains("\"tier\":\"Enterprise\"") && dj.contains("Test \\\"Co\\\""));
+    assert_eq(crm_json_esc("a\nb"), "a\\nb");
+    let lr = DealListResp { deals: [sample], totals: PipelineTotals { total_deals: 1, open_deals: 1, won_deals: 0, lost_deals: 0, total_arr: 1200.50d, weighted_arr: 420.175d, won_arr: 0.00d }, stages: [] };
+    assert(deal_list_resp_to_json(lr).contains("\"stage\":\"Qualified\""));
+    let tr = TriageResp { tier: .MidMarket, urgency: 3, confidence: 0.85, mode: "rule-fallback", reason: "ok", model_used: "rules", suggested_stage: .Lead, suggested_arr: 5000.00d };
+    assert(triage_resp_to_json(tr).contains("\"tier\":\"MidMarket\"") && triage_resp_to_json(tr).contains("\"suggested_stage\":\"Lead\""));
+}

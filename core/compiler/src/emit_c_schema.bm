@@ -38,7 +38,7 @@ fn sc_display_name(ty: BmType) -> Str {
 }
 
 @intent("Produce a compile-time JSON Schema fragment for a single BmType")
-fn sc_type_schema(st: SymTab, ty: BmType, depth: Int) -> Str {
+pub fn sc_type_schema(st: SymTab, ty: BmType, depth: Int) -> Str {
     if depth >= 6 { return "{\"type\":\"object\"}"; }
     return match ec_peel_alias(st, ty) {
         .TyNamed(n) => match n {
@@ -354,6 +354,7 @@ pub fn ec_emit_reflection_tables(mods: List<BmModule>, st: SymTab) -> Str {
     sc_emit_prim_info(sb, "Decimal", "{\"type\":\"string\"}");
     sc_emit_prim_info(sb, "Str", "{\"type\":\"string\"}");
     sc_emit_prim_info(sb, "Uuid", "{\"type\":\"string\"}");
+    sc_emit_prim_info(sb, "Unit", "{\"type\":\"null\"}");
     sc_emit_prim_info(sb, "Json", "{}");
     let scores = sc_collect_scores(mods, st);
     var i = 1;
@@ -383,6 +384,7 @@ test "emit_c_schema emits BmTypeInfo tables and JSON schemas for primitives scor
     let st = ec_build_symtab(mods);
     let c = ec_emit_reflection_tables(mods, st);
     assert(c.contains("__bm_type_Bool"), "Bool type info");
+    assert(c.contains("__bm_type_Unit"), "Unit type info");
     assert(c.contains("__bm_type_Score_1_5"), "Score type info");
     assert(c.contains("Score<1, 5>"), "Score display name");
     assert(c.contains("__bm_fields_DraftReply"), "struct field table");

@@ -132,13 +132,9 @@ pub fn strip_query(raw_path: Str) -> Str {
     return raw_path;
 }
 
-@intent("Extract and URL-decode the named query parameter value or return empty string")
-pub fn query_param(raw_path: Str, key: Str) -> Str {
-    if key == "" {
-        return "";
-    }
-    let qs = wku_query_slice(raw_path);
-    if qs == "" {
+@intent("Look up and URL-decode a key inside an ampersand-delimited form or query string")
+fn wku_kv_lookup(qs: Str, key: Str) -> Str {
+    if key == "" || qs == "" {
         return "";
     }
     let qn = qs.len();
@@ -157,6 +153,43 @@ pub fn query_param(raw_path: Str, key: Str) -> Str {
             return "";
         }
         pos = amp + 1;
+    }
+    return "";
+}
+
+@intent("Extract and URL-decode the named query parameter value or return empty string")
+pub fn query_param(raw_path: Str, key: Str) -> Str {
+    return wku_kv_lookup(wku_query_slice(raw_path), key);
+}
+
+@intent("Extract and URL-decode a named field from an application/x-www-form-urlencoded body")
+pub fn form_param(body: Str, key: Str) -> Str {
+    return wku_kv_lookup(body.trim(), key);
+}
+
+@intent("Extract the URL-decoded 0-based path segment ignoring empty leading or repeated slashes")
+pub fn path_segment(raw_path: Str, index: Int) -> Str {
+    if index < 0 {
+        return "";
+    }
+    let clean = strip_query(raw_path);
+    let n = clean.len();
+    var pos = 0;
+    var seg_idx = 0;
+    while pos < n {
+        while pos < n && clean.slice(pos, pos + 1) == "/" {
+            pos = pos + 1;
+        }
+        if pos >= n {
+            return "";
+        }
+        let slash = wku_find_from(clean, "/", pos);
+        let end_pos = if slash < 0 { n } else { slash };
+        if seg_idx == index {
+            return url_decode(clean.slice(pos, end_pos));
+        }
+        seg_idx = seg_idx + 1;
+        pos = end_pos + 1;
     }
     return "";
 }
@@ -261,4 +294,12 @@ test "url string search, decoding, and query helpers work" {
     assert(!csv_contains("io, crypto", "Crypto"));
     assert(!csv_contains("", "io"));
     assert_eq(join_chunks(["alpha", "-", "beta"]), "alpha-beta");
+    assert_eq(form_param("name=Ada+Lovelace&role=eng%2Blead", "name"), "Ada Lovelace");
+    assert_eq(form_param("name=Ada&role=eng%2Blead", "role"), "eng+lead");
+    assert_eq(form_param("a=1", "missing"), "");
+    assert_eq(path_segment("/api//v1/items/42%20a?x=1", 0), "api");
+    assert_eq(path_segment("/api//v1/items/42%20a?x=1", 1), "v1");
+    assert_eq(path_segment("/api//v1/items/42%20a?x=1", 3), "42 a");
+    assert_eq(path_segment("/api/v1", 5), "");
+    assert_eq(path_segment("/api/v1", -1), "");
 }

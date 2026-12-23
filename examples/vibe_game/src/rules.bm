@@ -1,0 +1,191 @@
+module rules uses {}
+import bm_web_kit.game;
+import types;
+
+@intent("Return the logical arena width in tiles")
+pub fn arena_width() -> Int {
+    return 20;
+}
+
+@intent("Return the logical arena height in tiles")
+pub fn arena_height() -> Int {
+    return 12;
+}
+
+@intent("Return the arcade round duration in seconds")
+pub fn round_duration_sec() -> Int {
+    return 45;
+}
+
+@intent("Compute maximum linear combo bonus allowed for a collected acorn unit count")
+@verified
+pub fn max_allowed_combo_bonus(collected: Int) -> Int
+    requires(bounds) collected >= 0 && collected <= 1000
+    ensures(non_neg) result >= 0
+    ensures(cap) result <= 50000
+{
+    if collected > 600 {
+        return 30000;
+    }
+    return collected * 50;
+}
+
+@intent("Clamp leaderboard fetch count into the valid inclusive range 1..=25")
+@verified
+pub fn clamp_leaderboard_cap(requested: Int) -> Int
+    requires(bounds) requested >= -1000 && requested <= 1000
+    ensures(lo) result >= 1
+    ensures(hi) result <= 25
+{
+    if requested < 1 {
+        return 1;
+    }
+    if requested > 25 {
+        return 25;
+    }
+    return requested;
+}
+
+@intent("Clamp an arena coordinate into 0..<axis_len reusing verified grid clamping")
+@verified
+pub fn clamp_arena_axis(coord: Int, axis_len: Int) -> Int
+    requires(bounds) coord >= -1000 && coord <= 1000 && axis_len >= 1 && axis_len <= 1000
+    ensures(lo) result >= 0
+    ensures(hi) result < axis_len
+{
+    return clamp_coord(coord, axis_len);
+}
+
+@intent("Verify whether an owl hazard anchor sits at a safe Manhattan distance from spawn")
+@verified
+pub fn is_safe_hazard_spawn(px: Int, py: Int, hx: Int, hy: Int) -> Bool
+    requires(bounds) px >= 0 && px <= 100 && py >= 0 && py <= 100 && hx >= 0 && hx <= 100 && hy >= 0 && hy <= 100
+{
+    return manhattan_dist(px, py, hx, hy) >= 4;
+}
+
+@intent("Formally verify run physics bounds, combo bonus ceiling, and exact score sum")
+@verified
+pub fn verify_run_envelope(collected: Int, combo_bonus: Int, elapsed_ticks: Int, claimed_score: Int) -> Bool
+    requires(envelope) collected >= 0 && collected <= 1000 && combo_bonus >= 0 && combo_bonus <= 100000 && elapsed_ticks >= 0 && elapsed_ticks <= 10000 && claimed_score >= 0 && claimed_score <= 10000000
+{
+    if elapsed_ticks < 1 || elapsed_ticks > 3600 {
+        return false;
+    }
+    if collected > 600 {
+        return false;
+    }
+    if collected > elapsed_ticks + 10 {
+        return false;
+    }
+    let max_bonus = collected * 50;
+    return verify_arcade_score(collected, combo_bonus, max_bonus, claimed_score);
+}
+
+@intent("Derive today's deterministic daily map with safe owl patrol anchors")
+pub fn build_daily_map(unix_sec: Int) -> DailyMap {
+    let w = arena_width();
+    let h = arena_height();
+    let seed = rng_seed_from_day(unix_sec);
+    let sx_step = rng_next(seed, 4);
+    let sy_step = rng_next(sx_step.seed, 4);
+    let spawn_x = clamp_arena_axis(8 + sx_step.value, w);
+    let spawn_y = clamp_arena_axis(4 + sy_step.value, h);
+    var cur_seed = sy_step.seed;
+    var hazards: List<SpawnPoint> = [];
+    var tries = 0;
+    while hazards.len() < 4 && tries < 24 {
+        let rx = rng_next(cur_seed, w);
+        let ry = rng_next(rx.seed, h);
+        cur_seed = ry.seed;
+        let hx = clamp_arena_axis(rx.value, w);
+        let hy = clamp_arena_axis(ry.value, h);
+        if is_safe_hazard_spawn(spawn_x, spawn_y, hx, hy) {
+            hazards.push(SpawnPoint { x: hx, y: hy });
+        }
+        tries = tries + 1;
+    }
+    if hazards.len() == 0 {
+        hazards.push(SpawnPoint { x: 1, y: 1 });
+    }
+    return DailyMap {
+        day_seed: seed,
+        grid_w: w,
+        grid_h: h,
+        spawn_x: spawn_x,
+        spawn_y: spawn_y,
+        duration_sec: round_duration_sec(),
+        hazards: hazards,
+    };
+}
+
+@intent("Sanitize a player handle for safe display on the ranked leaderboard")
+pub fn sanitize_player_name(raw: Str) -> Str {
+    let trimmed = raw.trim().replace("\r", "").replace("\n", "").replace("\t", " ");
+    if trimmed == "" {
+        return "sprout";
+    }
+    if trimmed.len() > 20 {
+        return trimmed.slice(0, 20);
+    }
+    return trimmed;
+}
+
+@intent("Assign a 1-based placement rank for a score among ranked JSON entries")
+pub fn compute_rank_from_entries(entries_json: List<Str>, score: Int) -> Int {
+    var rank = 1;
+    var i = 0;
+    while i < entries_json.len() {
+        match Json.parse(entries_json[i]) {
+            .Ok(j) => {
+                let s = j.get_field("score").as_int().unwrap_or(0);
+                if s > score {
+                    rank = rank + 1;
+                }
+            },
+            .Err(_) => {
+                rank = rank + 0;
+            },
+        }
+        i = i + 1;
+    }
+    return rank;
+}
+
+test "verified anti-cheat envelope accepts valid runs and rejects tampered payloads" {
+    assert_eq(arena_width(), 20);
+    assert_eq(arena_height(), 12);
+    assert_eq(round_duration_sec(), 45);
+    assert_eq(max_allowed_combo_bonus(10), 500);
+    assert_eq(max_allowed_combo_bonus(800), 30000);
+    assert_eq(clamp_leaderboard_cap(-5), 1);
+    assert_eq(clamp_leaderboard_cap(10), 10);
+    assert_eq(clamp_leaderboard_cap(90), 25);
+    assert_eq(clamp_arena_axis(-3, 20), 0);
+    assert_eq(clamp_arena_axis(25, 20), 19);
+    assert(is_safe_hazard_spawn(10, 6, 2, 2));
+    assert(!is_safe_hazard_spawn(10, 6, 11, 6));
+    assert(verify_run_envelope(24, 320, 2700, 560));
+    assert(verify_run_envelope(0, 0, 100, 0));
+    assert(!verify_run_envelope(24, 320, 0, 560));
+    assert(!verify_run_envelope(24, 320, 3601, 560));
+    assert(!verify_run_envelope(601, 100, 2700, 6110));
+    assert(!verify_run_envelope(30, 0, 5, 300));
+    assert(!verify_run_envelope(10, 501, 1000, 601));
+    assert(!verify_run_envelope(10, 50, 1000, 999));
+}
+
+test "daily map generation is deterministic and keeps owl spawns safe" {
+    let m1 = build_daily_map(1766448000);
+    let m2 = build_daily_map(1766449000);
+    assert_eq(m1.day_seed, m2.day_seed);
+    assert_eq(m1.spawn_x, m2.spawn_x);
+    assert_eq(m1.spawn_y, m2.spawn_y);
+    assert(m1.hazards.len() >= 1);
+    assert(is_safe_hazard_spawn(m1.spawn_x, m1.spawn_y, m1.hazards[0].x, m1.hazards[0].y));
+    assert_eq(sanitize_player_name("  mossy\n  "), "mossy");
+    assert_eq(sanitize_player_name("   "), "sprout");
+    assert_eq(sanitize_player_name("abcdefghijklmnopqrstuvwxyz").len(), 20);
+    let rank = compute_rank_from_entries(["{\"score\":500}", "{\"score\":300}", "{\"score\":120}"], 320);
+    assert_eq(rank, 2);
+}

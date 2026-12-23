@@ -5,6 +5,7 @@ import emit_c_types
 import emit_c_wrappers
 import emit_c_ctx
 import emit_c_stdlib_ext
+import emit_c_schema
 
 @intent("Emit C11 code for fs.* static namespace calls")
 fn ec_static_fs(ce_in: CEmit, meth: Str, args: List<EVal>) -> StdRes {
@@ -18,6 +19,14 @@ fn ec_static_fs(ce_in: CEmit, meth: Str, args: List<EVal>) -> StdRes {
     if meth == "mtime_ms" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_mtime_ms(" + args[1].code + ")", ty: int_ty }); }
     if meth == "read_to_str" && args.len() >= 2 { return ec_std_ok(ec_emit_fs_read(ce_in, args[1].code)); }
     if meth == "write_str" && args.len() >= 3 { return ec_std_ok(ec_emit_fs_write(ce_in, args[1].code, args[2].code)); }
+    if meth == "append_str" && args.len() >= 3 {
+        let te = ec_fresh_tmp(ce_in, "fap");
+        let ce = te.ce;
+        let rk = ec_res_key(ce.tab, unit_ty, str_ty);
+        ce.sb.push("    BmStr " + te.name + " = {0};\n");
+        ce.sb.push("    bool " + te.name + "_ok = bm_fs_append_str(" + args[1].code + ", " + args[2].code + ", &" + te.name + ");\n");
+        return ec_std_ok(EVal { ce: ce, code: "(" + te.name + "_ok ? __bm_ok_" + rk + "(BM_UNIT) : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(unit_ty, str_ty) });
+    }
     if meth == "read_bytes" && args.len() >= 2 {
         let tb = ec_fresh_tmp(ce_in, "fsb");
         let te = ec_fresh_tmp(tb.ce, "fsbe");
@@ -123,6 +132,22 @@ fn ec_static_proc_http(ce_in: CEmit, ns: Str, meth: Str, args: List<EVal>) -> St
             ce.sb.push("    bool " + tr.name + "_ok = bm_http_request(" + args[1].code + ", " + args[2].code + ", " + args[3].code + ", " + args[4].code + ", &" + tr.name + ", &" + te.name + ");\n");
             return ec_std_ok(EVal { ce: ce, code: "(" + tr.name + "_ok ? __bm_ok_" + rk + "(" + tr.name + ") : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(str_ty, str_ty) });
         }
+        if meth == "req_header" && args.len() >= 2 {
+            let tv = ec_fresh_tmp(ce_in, "rhv");
+            let ce = tv.ce;
+            let ok = ec_opt_key(ce.tab, str_ty);
+            ce.sb.push("    BmStr " + tv.name + " = {0};\n");
+            return ec_std_ok(EVal { ce: ce, code: "(bm_req_header_get(" + args[1].code + ", &" + tv.name + ") ? __bm_some_" + ok + "(" + tv.name + ") : __bm_none_" + ok + "())", ty: .TyOption(str_ty) });
+        }
+        if meth == "req_headers" { return ec_std_ok(EVal { ce: ce_in, code: "bm_req_headers_all()", ty: .TyMap(str_ty, str_ty) }); }
+        if meth == "set_test_headers" && args.len() >= 2 {
+            ce_in.sb.push("    bm_req_headers_set_test(" + args[1].code + ");\n");
+            return ec_std_ok(EVal { ce: ce_in, code: "BM_UNIT", ty: .TyUnit });
+        }
+        if meth == "clear_test_headers" {
+            ce_in.sb.push("    bm_req_headers_clear_test();\n");
+            return ec_std_ok(EVal { ce: ce_in, code: "BM_UNIT", ty: .TyUnit });
+        }
     }
     return ec_std_none(ce_in);
 }
@@ -157,6 +182,10 @@ fn ec_static_data(ce_in: CEmit, ns: Str, meth: Str, targs: List<BmType>, args: L
         return ec_std_none(ce_in);
     }
     if ns == "Json" {
+        if meth == "schema" && targs.len() >= 2 {
+            let target = ec_peel_alias(ce_in.tab, targs[1]);
+            return ec_std_ok(EVal { ce: ce_in, code: ec_bm_str(sc_type_schema(ce_in.tab, target, 0)), ty: str_ty });
+        }
         if meth == "decode_validated" && targs.len() >= 2 && args.len() >= 2 {
             let target = ec_peel_alias(ce_in.tab, targs[1]);
             let cname = ec_mangle(ast_type_key(target));
@@ -385,4 +414,16 @@ test "emit_c_stdlib emits static bindings across fs, crypto, http, Json, proc, B
     assert(c.contains("bm_fs_rename(") && c.contains("bm_fs_hard_link("), "fs rename/link emitted");
     assert(c.contains("bm_proc_exec_inherit("), "bm_proc_exec_inherit emitted");
     assert(c.contains("bm_io_println(") && c.contains("bm_io_eprintln("), "io calls emitted");
+    let r21 = ec_emit_static_call(r20.val.ce, "fs", "append_str", no_t, two_s);
+    let r22 = ec_emit_static_call(r21.val.ce, "http", "req_header", no_t, one_s);
+    let r23 = ec_emit_static_call(r22.val.ce, "http", "req_headers", no_t, no_a);
+    let r24 = ec_emit_static_call(r23.val.ce, "http", "set_test_headers", no_t, one_s);
+    let r25 = ec_emit_static_call(r24.val.ce, "http", "clear_test_headers", no_t, no_a);
+    var sch_t: List<BmType> = [.TyUnit]; sch_t.push(.TyNamed("Int"));
+    let r26 = ec_emit_static_call(r25.val.ce, "Json", "schema", sch_t, no_a);
+    assert(r21.handled && r22.handled && r23.handled && r24.handled && r25.handled && r26.handled, "wave1 static stdlib handled");
+    assert(r22.val.code.contains("bm_req_header_get(") && r23.val.code == "bm_req_headers_all()", "http req header calls emitted");
+    assert(r26.val.code.contains("integer"), "Json.schema<Int>() emitted");
+    let c2 = r26.val.ce.sb.finish();
+    assert(c2.contains("bm_fs_append_str(") && c2.contains("bm_req_headers_set_test(") && c2.contains("bm_req_headers_clear_test()"), "wave1 statements emitted");
 }

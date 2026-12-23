@@ -158,7 +158,7 @@ fn st_check_call(st_in: StWalk, name: Str, args: List<BmExpr>) -> StWalk {
 @intent("Check whether method name belongs to fs, proc, env, crypto, net, or io stdlib namespace")
 fn st_is_stdlib_meth(ns: Str, meth: Str) -> Bool {
     if ns == "fs" {
-        return meth == "read_to_str" || meth == "write_str" || meth == "read_bytes" || meth == "write_bytes" || meth == "mkdir_all" || meth == "exists" || meth == "read_dir" || meth == "is_dir" || meth == "remove_file" || meth == "mtime_ms" || meth == "canonicalize" || meth == "rename" || meth == "link";
+        return meth == "read_to_str" || meth == "write_str" || meth == "append_str" || meth == "read_bytes" || meth == "write_bytes" || meth == "mkdir_all" || meth == "exists" || meth == "read_dir" || meth == "is_dir" || meth == "remove_file" || meth == "mtime_ms" || meth == "canonicalize" || meth == "rename" || meth == "link";
     }
     if ns == "proc" { return meth == "run" || meth == "run_checked" || meth == "exec_inherit"; }
     if ns == "env" { return meth == "get" || meth == "args" || meth == "cwd"; }
@@ -177,12 +177,9 @@ fn st_check_method(st_in: StWalk, recv: BmExpr, meth: Str, args: List<BmExpr>) -
     let ns = match recv { .EIdent(n) => n, _ => "" };
     if (ns == "fs" || ns == "proc") && st_is_stdlib_meth(ns, meth) {
         st = st_req_cap(st, ns, ns + "." + meth);
-        if args.len() >= 2 && st_expr_is_untrusted(st, args[1]) {
-            st = st_push_err(st, "E_TAINT_VIOLATION", "Untrusted<Str> cannot be passed to " + ns + "." + meth);
-        }
-        if ns == "fs" && (meth == "rename" || meth == "link") && args.len() >= 3 && st_expr_is_untrusted(st, args[2]) {
-            st = st_push_err(st, "E_TAINT_VIOLATION", "Untrusted<Str> cannot be passed to " + ns + "." + meth);
-        }
+        if args.len() >= 2 && st_expr_is_untrusted(st, args[1]) { st = st_push_err(st, "E_TAINT_VIOLATION", "Untrusted<Str> cannot be passed to " + ns + "." + meth); }
+        if ns == "fs" && (meth == "rename" || meth == "link") && args.len() >= 3 && st_expr_is_untrusted(st, args[2]) { st = st_push_err(st, "E_TAINT_VIOLATION", "Untrusted<Str> cannot be passed to " + ns + "." + meth); }
+        if ns == "fs" && (meth == "write_str" || meth == "append_str") && args.len() >= 3 && st_expr_is_secret(st, args[2]) { st = st_push_err(st, "E_SECRET_LEAK", "cannot pass Secret<T> to fs." + meth); }
     } else if (ns == "env" || ns == "crypto") && st_is_stdlib_meth(ns, meth) {
         st = st_req_cap(st, ns, ns + "." + meth);
     } else if (ns == "http" || ns == "net") && st_is_stdlib_meth(ns, meth) {
@@ -487,9 +484,11 @@ test "sema_types enforces capabilities, taint, secrets, f-strings, unwrap, decid
     assert(codes.contains("E_TAUTOLOGICAL_TEST"), "tautological assert(true) detected");
     var m2 = ast_empty_module("fs2", "fs2.bm"); m2.uses_caps.push("fs");
     var f2 = ast_seed_fn(); f2.name = "rn"; f2.start_line = 2;
-    f2.params.push(BmParam { name: "dst", ty: .TyUntrusted(.TyNamed("Str")) });
+    f2.params.push(BmParam { name: "dst", ty: .TyUntrusted(.TyNamed("Str")) }); f2.params.push(BmParam { name: "sec", ty: .TySecret(.TyNamed("Str")) });
     f2.body.push(.SExpr(.EMethod(.EIdent("fs"), "rename", [.ENone, .ELitStr("a"), .EIdent("dst")]), true));
+    f2.body.push(.SExpr(.EMethod(.EIdent("fs"), "append_str", [.ENone, .ELitStr("a"), .EIdent("sec")]), true));
+    f2.body.push(.SExpr(.EMethod(.EIdent("http"), "req_header", [.ENone, .ELitStr("host")]), true));
     m2.fns.push(f2);
     let r2 = st_check_module_types(m2, [ast_empty_module("", ""), m2]);
-    assert(r2.issues.len() == 2 && r2.issues[1].code == "E_TAINT_VIOLATION", "fs.rename dst taint rejected");
+    assert(r2.issues.len() == 3 && r2.issues[1].code == "E_TAINT_VIOLATION" && r2.issues[2].code == "E_SECRET_LEAK", "fs taint/secret and req_header no-cap");
 }

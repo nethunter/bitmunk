@@ -71,6 +71,11 @@ fn ac_build_lock(proj_dir: Str, m: AcornManifest, existing: List<AcornLockEntry>
     return out;
 }
 
+@intent("Locate a bundled package directory under BITMUNK_HOME/packages or cwd/packages")
+pub fn ac_find_bundled_pkg(dep_name: Str) -> Str {
+    return store_find_bundled_pkg(dep_name);
+}
+
 @intent("Add or update a dependency in acorn.bm, optionally importing it into the local store")
 pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_store: Bool, allow_uses: List<Str>, json: Bool) -> Int {
     if dep_name == "" {
@@ -83,11 +88,19 @@ pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_st
         ac_emit_err("E_MANIFEST_ERROR", "no acorn.bm found in `" + proj_dir + "`", bm_path, json);
         return 1;
     }
+    var resolved = "";
+    var effective_store = use_store;
     if dep_path == "" {
-        ac_emit_err("E_REGISTRY_NOT_CONFIGURED", "remote registry is not configured yet for `" + dep_name + "`; pass --path <dir> (and optional --store)", bm_path, json);
-        return 1;
+        let bundled = ac_find_bundled_pkg(dep_name);
+        if bundled == "" {
+            ac_emit_err("E_REGISTRY_NOT_CONFIGURED", "remote registry is not configured yet for `" + dep_name + "`; pass --path <dir> (and optional --store)", bm_path, json);
+            return 1;
+        }
+        resolved = bundled;
+        effective_store = true;
+    } else {
+        resolved = manifest_resolve_dep_dir(proj_dir, dep_path);
     }
-    let resolved = manifest_resolve_dep_dir(proj_dir, dep_path);
     if !fs.is_dir(resolved) {
         ac_emit_err("E_DEP_NOT_FOUND", "dependency `" + dep_name + "` path `" + resolved + "` does not exist", bm_path, json);
         return 1;
@@ -102,7 +115,7 @@ pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_st
     if ver == "" { let dm = manifest_load(resolved); if dm.found { ver = dm.version; } }
     var sha = manifest_dir_merkle_sha256(resolved);
     var lock_src = dep_path; var man_path_field = dep_path;
-    if use_store {
+    if effective_store {
         match store_import_dir(resolved) {
             .Ok(imported_sha) => { sha = imported_sha; lock_src = "store:" + imported_sha; man_path_field = ""; },
             .Err(e) => { ac_emit_err("E_STORE_ERROR", e, resolved, json); return 1; },
@@ -122,7 +135,7 @@ pub fn cmd_add(proj_dir: Str, dep_name: Str, dep_path: Str, dep_ver: Str, use_st
     let we2 = ac_write_text(lock_path, manifest_format_lock_json(next_lock));
     if we2 != "" { ac_emit_err("E_LOCKFILE_ERROR", we2, lock_path, json); return 1; }
     if json {
-        println("{\"ok\":true,\"name\":\"" + man_escape_str(dep_name) + "\",\"version\":\"" + man_escape_str(ver) + "\",\"source\":\"" + man_escape_str(lock_src) + "\",\"stored\":" + Str.from_bool(use_store) + ",\"allow_uses\":" + ac_json_str_array(caps) + ",\"sha256_merkle\":\"" + man_escape_str(sha) + "\"}");
+        println("{\"ok\":true,\"name\":\"" + man_escape_str(dep_name) + "\",\"version\":\"" + man_escape_str(ver) + "\",\"source\":\"" + man_escape_str(lock_src) + "\",\"stored\":" + Str.from_bool(effective_store) + ",\"allow_uses\":" + ac_json_str_array(caps) + ",\"sha256_merkle\":\"" + man_escape_str(sha) + "\"}");
     } else {
         println("added dep `" + dep_name + "` (" + lock_src + ") sha256=" + sha + " allow_uses=[" + man_join_strs(caps, ", ") + "]");
     }
@@ -338,6 +351,15 @@ test "commands add store-backed deps install lock tree and handle missing regist
     assert(ac_resolve_dep_root(app_dir, app_m.deps[1], lock) != "", "resolved dep root");
     assert_eq(cmd_install(app_dir, false), 0);
     assert_eq(cmd_add(app_dir, "remote_pkg", "", "", false, [""], true), 1);
+    assert_eq(ac_find_bundled_pkg("no_such_bundled_pkg_xyz"), "");
+    let b_json = ac_find_bundled_pkg("bm_json");
+    if b_json != "" {
+        assert_eq(cmd_add(app_dir, "bm_json", "", "", false, [""], true), 0);
+        let lock_b = ac_read_lock(app_dir);
+        let bj_idx = ac_find_lock_idx(lock_b, "bm_json");
+        assert(bj_idx >= 1, "bm_json locked");
+        assert(lock_b[bj_idx].source.starts_with("store:"), "bm_json stored as store:<sha>");
+    }
     assert_eq(cmd_verify("/nonexistent/acorn", app_dir, true), 0);
     assert_eq(cmd_verify("/nonexistent/acorn", root + "/missing_app", true), 1);
     let bad_args: List<Str> = ["--version"];

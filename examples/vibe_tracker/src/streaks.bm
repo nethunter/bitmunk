@@ -1,0 +1,137 @@
+module streaks uses {}
+
+@intent("Compute updated consecutive-day streak when a daily goal transitions to met")
+@verified
+pub fn update_streak(current: Int, goal_was_met: Bool, goal_now_met: Bool) -> Int
+    requires(bounds) current >= 0 && current <= 10000
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= 10001
+    ensures(monotonic_when_met) !goal_now_met || result >= current
+{
+    if !goal_now_met {
+        return current;
+    }
+    if goal_was_met {
+        return current;
+    }
+    return current + 1;
+}
+
+@intent("Return the greater of the previous best streak and the current streak")
+@verified
+pub fn best_streak_after(best: Int, current: Int) -> Int
+    requires(bounds) best >= 0 && best <= 10001 && current >= 0 && current <= 10001
+    ensures(ge_best) result >= best
+    ensures(ge_current) result >= current
+    ensures(bounded) result <= 10001
+{
+    if current > best {
+        return current;
+    }
+    return best;
+}
+
+@intent("Compute remaining check-ins needed today clamped at zero once target is met")
+@verified
+pub fn remaining_goal(done: Int, target: Int) -> Int
+    requires(bounds) done >= 0 && done <= 240 && target >= 1 && target <= 24
+    ensures(non_neg) result >= 0
+    ensures(bounded) result <= target
+{
+    if done >= target {
+        return 0;
+    }
+    return target - done;
+}
+
+@intent("Compute daily completion percentage in 0..=100 using linear repeated subtraction")
+@verified
+pub fn completion_pct(done: Int, target: Int) -> Int
+    requires(bounds) done >= 0 && done <= 240 && target >= 1 && target <= 24
+    ensures(lo) result >= 0
+    ensures(hi) result <= 100
+{
+    if done >= target {
+        return 100;
+    }
+    var rem = done * 100;
+    var pct = 0;
+    while rem >= target && pct < 100 invariant pct >= 0 && pct <= 100 && rem >= 0 && rem <= 24000 {
+        rem = rem - target;
+        pct = pct + 1;
+    }
+    return pct;
+}
+
+@intent("Clamp an incremented daily check-in count into 0..=240")
+@verified
+pub fn next_completed_count(existing: Int, delta: Int) -> Int
+    requires(bounds) existing >= 0 && existing <= 240 && delta >= 1 && delta <= 24
+    ensures(lo) result >= existing
+    ensures(hi) result <= 240
+{
+    let total = existing + delta;
+    if total > 240 {
+        return 240;
+    }
+    return total;
+}
+
+@intent("Add focus minutes with a hard verified ceiling to prevent overflow")
+@verified
+pub fn add_focus_minutes(existing: Int, added: Int) -> Int
+    requires(bounds) existing >= 0 && existing <= 1000000 && added >= 1 && added <= 240
+    ensures(lo) result >= existing
+    ensures(hi) result <= 1000000
+{
+    let total = existing + added;
+    if total > 1000000 {
+        return 1000000;
+    }
+    return total;
+}
+
+@intent("Compute aggregate percentage across multiple habits from summed done and target counts")
+@verified
+pub fn aggregate_pct(done_sum: Int, target_sum: Int) -> Int
+    requires(bounds) done_sum >= 0 && done_sum <= 2400 && target_sum >= 0 && target_sum <= 2400
+    ensures(lo) result >= 0
+    ensures(hi) result <= 100
+{
+    if target_sum <= 0 {
+        return 0;
+    }
+    if done_sum >= target_sum {
+        return 100;
+    }
+    var rem = done_sum * 100;
+    var pct = 0;
+    while rem >= target_sum && pct < 100 invariant pct >= 0 && pct <= 100 && rem >= 0 && rem <= 240000 {
+        rem = rem - target_sum;
+        pct = pct + 1;
+    }
+    return pct;
+}
+
+test "verified streak and goal math covers transitions, bounds, and caps" {
+    assert_eq(update_streak(5, false, true), 6);
+    assert_eq(update_streak(6, true, true), 6);
+    assert_eq(update_streak(5, false, false), 5);
+    assert_eq(best_streak_after(4, 7), 7);
+    assert_eq(best_streak_after(9, 7), 9);
+    assert_eq(remaining_goal(2, 5), 3);
+    assert_eq(remaining_goal(5, 5), 0);
+    assert_eq(remaining_goal(8, 5), 0);
+    assert_eq(completion_pct(0, 4), 0);
+    assert_eq(completion_pct(1, 4), 25);
+    assert_eq(completion_pct(3, 4), 75);
+    assert_eq(completion_pct(1, 3), 33);
+    assert_eq(completion_pct(5, 4), 100);
+    assert_eq(next_completed_count(3, 2), 5);
+    assert_eq(next_completed_count(235, 10), 240);
+    assert_eq(add_focus_minutes(45, 25), 70);
+    assert_eq(add_focus_minutes(999990, 30), 1000000);
+    assert_eq(aggregate_pct(0, 0), 0);
+    assert_eq(aggregate_pct(5, 10), 50);
+    assert_eq(aggregate_pct(12, 10), 100);
+}

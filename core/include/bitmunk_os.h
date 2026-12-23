@@ -16,6 +16,7 @@ void bm_io_eprintln(BmStr msg);
 
 bool bm_fs_read_to_str(BmStr path, BmStr* out_content, BmStr* out_err);
 bool bm_fs_write_str(BmStr path, BmStr content, BmStr* out_err);
+bool bm_fs_append_str(BmStr path, BmStr content, BmStr* out_err);
 bool bm_fs_read_bytes(BmStr path, BmBytes* out_bytes, BmStr* out_err);
 bool bm_fs_write_bytes(BmStr path, BmBytes data, BmStr* out_err);
 bool bm_fs_mkdir_all(BmStr path, BmStr* out_err);

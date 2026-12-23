@@ -6,7 +6,7 @@
   },
   "bm_web_kit": {
     "path": "../../packages/bm_web_kit",
-    "sha256_merkle": "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78",
-    "allowed_uses": ["crypto"]
+    "sha256_merkle": "25ecde4ef534453d51ad17643d966042da5d07115ea3efa1350f78a97aba878a",
+    "allowed_uses": ["crypto", "fs", "secret.expose"]
   }
 }

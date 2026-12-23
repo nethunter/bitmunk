@@ -770,8 +770,150 @@ pub extern "C" fn bm_request_arena_exit() {
         }
     });
     ARENA_ACTIVE_THREADS.fetch_sub(1, Ordering::Relaxed);
+    REQ_HEADERS.with(|h| h.borrow_mut().clear());
     crate::cache_rt::cache_release_thread_locks();
     drop(pinned);
+}
+
+thread_local! {
+    static REQ_HEADERS: RefCell<Vec<(Vec<u8>, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    static TEST_REQ_HEADERS: RefCell<Option<Vec<(Vec<u8>, Vec<u8>)>>> = const { RefCell::new(None) };
+}
+
+fn trim_ascii_ows_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some(&b) = s.first() {
+        if b == b' ' || b == b'\t' {
+            s = &s[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&b) = s.last() {
+        if b == b' ' || b == b'\t' {
+            s = &s[..s.len() - 1];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+pub fn bm_req_headers_enter_raw(head: &[u8]) {
+    let mut parsed: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut lines = head.split(|&b| b == b'\n');
+    let _ = lines.next();
+    for raw_line in lines {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            continue;
+        };
+        let raw_name = trim_ascii_ows_bytes(&line[..colon]);
+        if raw_name.is_empty() {
+            continue;
+        }
+        let val = trim_ascii_ows_bytes(&line[colon + 1..]);
+        let name: Vec<u8> = raw_name.iter().map(|b| b.to_ascii_lowercase()).collect();
+        if let Some((_, existing)) = parsed.iter_mut().find(|(k, _)| k == &name) {
+            if name == b"cookie" {
+                existing.extend_from_slice(b"; ");
+            } else {
+                existing.extend_from_slice(b", ");
+            }
+            existing.extend_from_slice(val);
+        } else {
+            parsed.push((name, val.to_vec()));
+        }
+    }
+    REQ_HEADERS.with(|h| {
+        *h.borrow_mut() = parsed;
+    });
+}
+
+fn with_active_req_headers<R>(f: impl FnOnce(&[(Vec<u8>, Vec<u8>)]) -> R) -> R {
+    TEST_REQ_HEADERS.with(|th| {
+        let tb = th.borrow();
+        if let Some(ref hdrs) = *tb {
+            f(hdrs.as_slice())
+        } else {
+            REQ_HEADERS.with(|rh| {
+                let rb = rh.borrow();
+                f(rb.as_slice())
+            })
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_req_header_get(name: BmStr, out_val: *mut BmStr) -> bool {
+    let needle = name.as_bytes();
+    with_active_req_headers(|hdrs| {
+        if let Some((_, v)) = hdrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(needle)) {
+            if !out_val.is_null() {
+                unsafe { *out_val = BmStr::from_rust_bytes(v) };
+            }
+            true
+        } else {
+            false
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn bm_req_headers_all() -> *mut BmMap {
+    let mut map = bm_map_new(std::mem::size_of::<BmStr>());
+    with_active_req_headers(|hdrs| {
+        for (k, v) in hdrs {
+            let ks = BmStr {
+                ptr: k.as_ptr(),
+                len: k.len() as u64,
+                arc: ptr::null_mut(),
+            };
+            let vs = BmStr::from_rust_bytes(v);
+            unsafe {
+                bm_map_insert(&mut map, ks, (&vs as *const BmStr) as *const c_void);
+            }
+        }
+    });
+    map
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_req_headers_set_test(hdrs: *const BmMap) {
+    let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    if !hdrs.is_null() {
+        let m = unsafe { &*hdrs };
+        let str_sz = std::mem::size_of::<BmStr>();
+        if m.val_size == str_sz {
+            for (k, mv) in &m.entries {
+                let vbytes = mv.as_slice(str_sz);
+                let mut s = BmStr::empty();
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        vbytes.as_ptr(),
+                        (&mut s as *mut BmStr) as *mut u8,
+                        str_sz,
+                    );
+                }
+                let lk: Vec<u8> = k.as_bytes().iter().map(|b| b.to_ascii_lowercase()).collect();
+                let vb = s.as_bytes().to_vec();
+                if let Some((_, existing)) = entries.iter_mut().find(|(ek, _)| ek == &lk) {
+                    *existing = vb;
+                } else {
+                    entries.push((lk, vb));
+                }
+            }
+        }
+    }
+    TEST_REQ_HEADERS.with(|th| {
+        *th.borrow_mut() = Some(entries);
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn bm_req_headers_clear_test() {
+    TEST_REQ_HEADERS.with(|th| {
+        *th.borrow_mut() = None;
+    });
 }
 
 #[no_mangle]
@@ -1341,6 +1483,100 @@ pub extern "C" fn bm_str_to_lower(s: BmStr) -> BmStr {
             len: bytes.len() as u64,
             arc,
         }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_str_to_upper(s: BmStr) -> BmStr {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return BmStr::empty();
+    }
+    if !bytes.iter().any(|b| b.is_ascii_lowercase()) {
+        return bm_str_retain(s);
+    }
+    let arc = unsafe { bm_arc_alloc(bytes.len(), None) };
+    let dst = arc as *mut u8;
+    for (i, &b) in bytes.iter().enumerate() {
+        unsafe { *dst.add(i) = b.to_ascii_uppercase() };
+    }
+    BmStr {
+        ptr: arc as *const u8,
+        len: bytes.len() as u64,
+        arc,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn bm_str_replace(s: BmStr, needle: BmStr, repl: BmStr) -> BmStr {
+    let hay = s.as_bytes();
+    let ndl = needle.as_bytes();
+    if hay.is_empty() || ndl.is_empty() || ndl.len() > hay.len() {
+        return bm_str_retain(s);
+    }
+    let Some(first_pos) = find_subbytes(hay, ndl) else {
+        return bm_str_retain(s);
+    };
+    let rep = repl.as_bytes();
+    let nlen = ndl.len();
+    let rlen = rep.len();
+    let mut count: usize = 1;
+    let mut scan = first_pos + nlen;
+    while scan <= hay.len().saturating_sub(nlen) {
+        if let Some(rel) = find_subbytes(&hay[scan..], ndl) {
+            count += 1;
+            scan += rel + nlen;
+        } else {
+            break;
+        }
+    }
+    let out_len = hay
+        .len()
+        .checked_sub(count * nlen)
+        .and_then(|base| base.checked_add(count.checked_mul(rlen)?))
+        .expect("bm_str_replace size overflow");
+    if out_len == 0 {
+        return BmStr::empty();
+    }
+    let arc = unsafe { bm_arc_alloc(out_len, None) };
+    let dst = arc as *mut u8;
+    let mut write_pos = 0usize;
+    let mut read_pos = 0usize;
+    let mut match_pos = first_pos;
+    loop {
+        let prefix_len = match_pos - read_pos;
+        if prefix_len > 0 {
+            unsafe {
+                ptr::copy_nonoverlapping(hay.as_ptr().add(read_pos), dst.add(write_pos), prefix_len);
+            }
+            write_pos += prefix_len;
+        }
+        if rlen > 0 {
+            unsafe {
+                ptr::copy_nonoverlapping(rep.as_ptr(), dst.add(write_pos), rlen);
+            }
+            write_pos += rlen;
+        }
+        read_pos = match_pos + nlen;
+        if read_pos > hay.len().saturating_sub(nlen) {
+            break;
+        }
+        if let Some(rel) = find_subbytes(&hay[read_pos..], ndl) {
+            match_pos = read_pos + rel;
+        } else {
+            break;
+        }
+    }
+    let tail_len = hay.len() - read_pos;
+    if tail_len > 0 {
+        unsafe {
+            ptr::copy_nonoverlapping(hay.as_ptr().add(read_pos), dst.add(write_pos), tail_len);
+        }
+    }
+    BmStr {
+        ptr: arc as *const u8,
+        len: out_len as u64,
+        arc,
     }
 }
 
@@ -3125,6 +3361,43 @@ pub unsafe extern "C" fn bm_map_val_at(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn bm_map_keys(map: *const BmMap) -> *mut BmList {
+    if map.is_null() {
+        return bm_list_new(std::mem::size_of::<BmStr>());
+    }
+    let m = unsafe { &*map };
+    let mut keys: Vec<BmStr> = Vec::with_capacity(m.entries.len());
+    for (k, _) in &m.entries {
+        keys.push(BmStr::from_rust_bytes(k.as_bytes()));
+    }
+    bm_list_from_bm_strs(&keys)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bm_map_remove(map_ptr: *mut *mut BmMap, key: BmStr) -> bool {
+    if map_ptr.is_null() || unsafe { (*map_ptr).is_null() } {
+        return false;
+    }
+    if unsafe { (**map_ptr).find_idx(key.as_bytes()).is_none() } {
+        return false;
+    }
+    let ptr = unsafe { bm_map_make_mut(map_ptr) };
+    let m = unsafe { &mut *ptr };
+    if let Some(idx) = m.find_idx(key.as_bytes()) {
+        m.entries.remove(idx);
+        if m.entries.is_empty() {
+            m.slots.clear();
+        } else {
+            let cap = m.slots.len();
+            m.rehash(cap);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn bm_map_retain(map: *mut BmMap) -> *mut BmMap {
     if map.is_null() {
         return ptr::null_mut();
@@ -3718,6 +3991,148 @@ mod rt_opt_tests {
             assert!(h1 >= 0 && h1 == h2);
             bm_bytes_release(hb);
             bm_str_release(hay);
+        }
+    }
+
+    #[test]
+    fn wave1_strings_maps_and_req_headers() {
+        unsafe {
+            // bm_str_to_upper preserves UTF-8 and retains fast path
+            let up_src = BmStr::from_rust_str("Abc-é-z");
+            let up = bm_str_to_upper(up_src);
+            assert_eq!(up.to_owned_string(), "ABC-é-Z");
+            let already_up = bm_str_to_upper(up);
+            assert_eq!(already_up.arc, up.arc);
+            bm_str_release(already_up);
+            bm_str_release(up);
+            bm_str_release(up_src);
+
+            // bm_str_replace
+            let rsrc = BmStr::from_rust_str("a-b-c--d");
+            let r_dash = BmStr::from_rust_str("-");
+            let r_under = BmStr::from_rust_str("_");
+            let r_empty = BmStr::from_rust_str("");
+            let r_miss = BmStr::from_rust_str("XYZ");
+            let rep = bm_str_replace(rsrc, r_dash, r_under);
+            assert_eq!(rep.to_owned_string(), "a_b_c__d");
+            let rep_del = bm_str_replace(rsrc, r_dash, r_empty);
+            assert_eq!(rep_del.to_owned_string(), "abcd");
+            let rep_same1 = bm_str_replace(rsrc, r_empty, r_under);
+            assert_eq!(rep_same1.arc, rsrc.arc);
+            let rep_same2 = bm_str_replace(rsrc, r_miss, r_under);
+            assert_eq!(rep_same2.arc, rsrc.arc);
+            let r_grow_src = BmStr::from_rust_str("xx");
+            let r_grow_n = BmStr::from_rust_str("x");
+            let r_grow_r = BmStr::from_rust_str("123");
+            let rep_grow = bm_str_replace(r_grow_src, r_grow_n, r_grow_r);
+            assert_eq!(rep_grow.to_owned_string(), "123123");
+            bm_str_release(rep);
+            bm_str_release(rep_del);
+            bm_str_release(rep_same1);
+            bm_str_release(rep_same2);
+            bm_str_release(rep_grow);
+            bm_str_release(r_grow_src);
+            bm_str_release(r_grow_n);
+            bm_str_release(r_grow_r);
+            bm_str_release(rsrc);
+            bm_str_release(r_dash);
+            bm_str_release(r_under);
+            bm_str_release(r_empty);
+            bm_str_release(r_miss);
+
+            // bm_map_keys & bm_map_remove (including CoW shared map)
+            let mut m = bm_map_new(std::mem::size_of::<i64>());
+            for (k, v) in [("first", 1i64), ("second", 2), ("third", 3)] {
+                let ks = BmStr::from_rust_str(k);
+                bm_map_insert(&mut m, ks, (&v as *const i64).cast::<c_void>());
+                bm_str_release(ks);
+            }
+            let keys = bm_map_keys(m);
+            assert_eq!(bm_list_len(keys), 3);
+            let mut got_keys = Vec::new();
+            for i in 0..bm_list_len(keys) {
+                let mut ks = BmStr::empty();
+                assert!(bm_list_get(keys, i, (&mut ks as *mut BmStr).cast::<c_void>()));
+                got_keys.push(ks.to_owned_string());
+                bm_str_release(ks);
+            }
+            assert_eq!(got_keys, vec!["first", "second", "third"]);
+            bm_list_release(keys);
+
+            let m_shared = bm_map_retain(m);
+            let k_miss = BmStr::from_rust_str("nope");
+            assert!(!bm_map_remove(&mut m, k_miss));
+            let k_mid = BmStr::from_rust_str("second");
+            assert!(bm_map_remove(&mut m, k_mid));
+            assert_eq!(bm_map_len(m), 2);
+            assert_eq!(bm_map_len(m_shared), 3);
+            assert!(!bm_map_contains(m, k_mid));
+            assert!(bm_map_contains(m_shared, k_mid));
+            let k_first = BmStr::from_rust_str("first");
+            let mut out_v = 0i64;
+            assert!(bm_map_get(m, k_first, (&mut out_v as *mut i64).cast::<c_void>()));
+            assert_eq!(out_v, 1);
+            let k_third = BmStr::from_rust_str("third");
+            assert!(bm_map_get(m, k_third, (&mut out_v as *mut i64).cast::<c_void>()));
+            assert_eq!(out_v, 3);
+            bm_map_release(m_shared);
+            bm_map_release(m);
+            bm_str_release(k_miss);
+            bm_str_release(k_mid);
+            bm_str_release(k_first);
+            bm_str_release(k_third);
+
+            // Request headers parsing, joining, arena cleanup, and test overrides
+            bm_request_arena_enter();
+            bm_req_headers_enter_raw(
+                b"GET /items HTTP/1.1\r\nHost: example.com\r\nX-Tag:  a \t\r\nX-Tag: b\r\nCookie: s=1\r\nCOOKIE: t=2",
+            );
+            let mut hv = BmStr::empty();
+            let q_host = BmStr::from_rust_str("HOST");
+            assert!(bm_req_header_get(q_host, &mut hv));
+            assert_eq!(hv.to_owned_string(), "example.com");
+            bm_str_release(hv);
+            let q_tag = BmStr::from_rust_str("x-tag");
+            assert!(bm_req_header_get(q_tag, &mut hv));
+            assert_eq!(hv.to_owned_string(), "a, b");
+            bm_str_release(hv);
+            let q_cookie = BmStr::from_rust_str("cookie");
+            assert!(bm_req_header_get(q_cookie, &mut hv));
+            assert_eq!(hv.to_owned_string(), "s=1; t=2");
+            bm_str_release(hv);
+
+            // Test override takes precedence
+            let mut th = bm_map_new(std::mem::size_of::<BmStr>());
+            let tk = BmStr::from_rust_str("X-Test");
+            let tv = BmStr::from_rust_str("mocked");
+            bm_map_insert(&mut th, tk, (&tv as *const BmStr).cast::<c_void>());
+            bm_req_headers_set_test(th);
+            assert!(!bm_req_header_get(q_host, &mut hv));
+            let q_test = BmStr::from_rust_str("x-test");
+            assert!(bm_req_header_get(q_test, &mut hv));
+            assert_eq!(hv.to_owned_string(), "mocked");
+            bm_str_release(hv);
+            let all = bm_req_headers_all();
+            assert_eq!(bm_map_len(all), 1);
+            let mut av = BmStr::empty();
+            assert!(bm_map_get(all, q_test, (&mut av as *mut BmStr).cast::<c_void>()));
+            assert_eq!(av.to_owned_string(), "mocked");
+            bm_map_release(all);
+            bm_req_headers_clear_test();
+            assert!(bm_req_header_get(q_host, &mut hv));
+            assert_eq!(hv.to_owned_string(), "example.com");
+            bm_str_release(hv);
+            bm_map_release(th);
+            bm_str_release(tk);
+            bm_str_release(tv);
+            bm_str_release(q_host);
+            bm_str_release(q_tag);
+            bm_str_release(q_cookie);
+            bm_str_release(q_test);
+            bm_request_arena_exit();
+            let q_after = BmStr::from_rust_str("HOST");
+            assert!(!bm_req_header_get(q_after, &mut hv));
+            bm_str_release(q_after);
         }
     }
 }

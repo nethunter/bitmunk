@@ -1,0 +1,255 @@
+module rpc uses {}
+import http;
+import url;
+
+@intent("Describe a typed Bitmunk RPC procedure with compile-time JSON schemas")
+pub struct RpcProc {
+    @desc("Procedure name mounted at /rpc/<name>")
+    pub name: Str,
+    @desc("Short human and agent summary of what the procedure does")
+    pub summary: Str,
+    @desc("Whether callers must supply valid session or bearer auth")
+    pub auth_required: Bool,
+    @desc("JSON Schema string describing the expected request body")
+    pub input_schema: Str,
+    @desc("JSON Schema string describing the returned data payload")
+    pub output_schema: Str,
+}
+
+@intent("Construct an RpcProc descriptor record")
+pub fn rpc_proc(
+    name: Str,
+    summary: Str,
+    auth_required: Bool,
+    input_schema: Str,
+    output_schema: Str,
+) -> RpcProc {
+    return RpcProc {
+        name: name,
+        summary: summary,
+        auth_required: auth_required,
+        input_schema: input_schema,
+        output_schema: output_schema,
+    };
+}
+
+@intent("Escape JSON string control characters, quotes, and backslashes")
+fn wkr_json_esc(raw: Str) -> Str {
+    let s1 = raw.replace("\\", "\\\\");
+    let s2 = s1.replace("\"", "\\\"");
+    let s3 = s2.replace("\n", "\\n");
+    let s4 = s3.replace("\r", "\\r");
+    return s4.replace("\t", "\\t");
+}
+
+@intent("Return a raw JSON schema string or a permissive empty object schema when blank")
+fn wkr_norm_schema(raw: Str) -> Str {
+    let trimmed = raw.trim();
+    if trimmed == "" {
+        return "{\"type\":\"object\"}";
+    }
+    return trimmed;
+}
+
+@intent("Match a typed RPC procedure name from /rpc/<proc> excluding schema and client endpoints")
+pub fn rpc_match_proc(raw_path: Str) -> Option<Str> {
+    let clean = strip_query(raw_path);
+    match match_path_prefix(clean, "/rpc/") {
+        .Some(name) => {
+            if name == "schema.json" || name == "client.js" || name.contains("/") {
+                return .None;
+            }
+            return .Some(name);
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+@intent("Build a 200 OK typed RPC success envelope response")
+pub fn rpc_ok(proc_name: Str, data_json: Str) -> Str {
+    let body = "{\"ok\":true,\"proc\":\"" + wkr_json_esc(proc_name) + "\",\"data\":" + data_json + "}";
+    return respond_json("200 OK", body);
+}
+
+@intent("Build a structured typed RPC error envelope response with explicit HTTP status")
+pub fn rpc_err(status_line: Str, proc_name: Str, code: Str, msg: Str) -> Str {
+    let body = "{\"ok\":false,\"proc\":\"" + wkr_json_esc(proc_name) + "\",\"error\":{\"code\":\"" + wkr_json_esc(code) + "\",\"message\":\"" + wkr_json_esc(msg) + "\"}}";
+    return respond_json(status_line, body);
+}
+
+@intent("Build a 422 Unprocessable Entity RPC validation error response")
+pub fn rpc_validation_err(proc_name: Str, err_msg: Str) -> Str {
+    return rpc_err("422 Unprocessable Entity", proc_name, "E_RPC_VALIDATION", err_msg);
+}
+
+@intent("Build a 401 Unauthorized RPC error response")
+pub fn rpc_unauthorized(proc_name: Str, msg: Str) -> Str {
+    return rpc_err("401 Unauthorized", proc_name, "E_UNAUTHORIZED", msg);
+}
+
+@intent("Build a 429 Too Many Requests RPC rate limit error response")
+pub fn rpc_rate_limited(proc_name: Str) -> Str {
+    return rpc_err("429 Too Many Requests", proc_name, "E_RATE_LIMITED", "Rate limit exceeded; retry shortly.");
+}
+
+@intent("Emit the bitmunk-rpc/1.0 JSON schema manifest describing all registered procedures")
+pub fn rpc_schema_manifest_json(service_name: Str, procs: List<RpcProc>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"protocol\":\"bitmunk-rpc/1.0\",\"service\":\"");
+    sb.push_str(wkr_json_esc(service_name));
+    sb.push_str("\",\"endpoint\":\"/rpc/<proc>\",\"procedures\":[");
+    var i = 0;
+    while i < procs.len() {
+        let p = procs[i];
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str("{\"name\":\"");
+        sb.push_str(wkr_json_esc(p.name));
+        sb.push_str("\",\"summary\":\"");
+        sb.push_str(wkr_json_esc(p.summary));
+        sb.push_str("\",\"auth_required\":");
+        sb.push_str(if p.auth_required { "true" } else { "false" });
+        sb.push_str(",\"input_schema\":");
+        sb.push_str(wkr_norm_schema(p.input_schema));
+        sb.push_str(",\"output_schema\":");
+        sb.push_str(wkr_norm_schema(p.output_schema));
+        sb.push_str("}");
+        i = i + 1;
+    }
+    sb.push_str("]}");
+    return sb.finish();
+}
+
+@intent("Build the JSON map of procedure schemas embedded into the browser RPC client")
+fn wkr_schemas_map_json(procs: List<RpcProc>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{");
+    var i = 0;
+    while i < procs.len() {
+        let p = procs[i];
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str("\"");
+        sb.push_str(wkr_json_esc(p.name));
+        sb.push_str("\":{\"auth_required\":");
+        sb.push_str(if p.auth_required { "true" } else { "false" });
+        sb.push_str(",\"input\":");
+        sb.push_str(wkr_norm_schema(p.input_schema));
+        sb.push_str(",\"output\":");
+        sb.push_str(wkr_norm_schema(p.output_schema));
+        sb.push_str("}");
+        i = i + 1;
+    }
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Emit the runtime schema validator helper for the zero-dependency RPC browser client")
+fn wkr_client_validator_js() -> Str {
+    return join_chunks([
+        "function makeErr(code,msg,path,dir){var e=new Error(code+': '+msg);e.code=code;e.path=path||'$';e.direction=dir||'input';return e;}\n",
+        "function checkSchema(s,val,path,dir){\n",
+        "if(!s||typeof s!=='object'){return;}\n",
+        "if(Array.isArray(s.enum)&&s.enum.indexOf(val)<0){throw makeErr('E_RPC_CLIENT_SCHEMA','expected one of '+s.enum.join(', '),path,dir);}\n",
+        "var t=s.type;\n",
+        "if(t==='object'){\n",
+        "if(val===null||typeof val!=='object'||Array.isArray(val)){throw makeErr('E_RPC_CLIENT_SCHEMA','expected object',path,dir);}\n",
+        "var req=Array.isArray(s.required)?s.required:[];\n",
+        "for(var i=0;i<req.length;i++){var rk=req[i];if(!Object.prototype.hasOwnProperty.call(val,rk)||val[rk]===undefined){throw makeErr('E_RPC_CLIENT_SCHEMA','missing required key '+rk,path+'.'+rk,dir);}}\n",
+        "var props=(s.properties&&typeof s.properties==='object')?s.properties:{};\n",
+        "var keys=Object.keys(val);\n",
+        "for(var j=0;j<keys.length;j++){var k=keys[j];if(s.additionalProperties===false&&!Object.prototype.hasOwnProperty.call(props,k)){throw makeErr('E_RPC_CLIENT_SCHEMA','unknown key '+k,path+'.'+k,dir);}if(Object.prototype.hasOwnProperty.call(props,k)){checkSchema(props[k],val[k],path+'.'+k,dir);}}\n",
+        "return;}\n",
+        "if(t==='array'){\n",
+        "if(!Array.isArray(val)){throw makeErr('E_RPC_CLIENT_SCHEMA','expected array',path,dir);}\n",
+        "if(s.items){for(var a=0;a<val.length;a++){checkSchema(s.items,val[a],path+'['+a+']',dir);}}\n",
+        "return;}\n",
+        "if(t==='string'){if(typeof val!=='string'){throw makeErr('E_RPC_CLIENT_SCHEMA','expected string',path,dir);}if(typeof s.minLength==='number'&&val.length<s.minLength){throw makeErr('E_RPC_CLIENT_SCHEMA','string shorter than '+s.minLength,path,dir);}if(typeof s.maxLength==='number'&&val.length>s.maxLength){throw makeErr('E_RPC_CLIENT_SCHEMA','string longer than '+s.maxLength,path,dir);}return;}\n",
+        "if(t==='integer'){if(typeof val!=='number'||!isFinite(val)||Math.floor(val)!==val){throw makeErr('E_RPC_CLIENT_SCHEMA','expected integer',path,dir);}if(typeof s.minimum==='number'&&val<s.minimum){throw makeErr('E_RPC_CLIENT_SCHEMA','below minimum '+s.minimum,path,dir);}if(typeof s.maximum==='number'&&val>s.maximum){throw makeErr('E_RPC_CLIENT_SCHEMA','above maximum '+s.maximum,path,dir);}return;}\n",
+        "if(t==='number'){if(typeof val!=='number'||!isFinite(val)){throw makeErr('E_RPC_CLIENT_SCHEMA','expected number',path,dir);}if(typeof s.minimum==='number'&&val<s.minimum){throw makeErr('E_RPC_CLIENT_SCHEMA','below minimum '+s.minimum,path,dir);}if(typeof s.maximum==='number'&&val>s.maximum){throw makeErr('E_RPC_CLIENT_SCHEMA','above maximum '+s.maximum,path,dir);}return;}\n",
+        "if(t==='boolean'){if(typeof val!=='boolean'){throw makeErr('E_RPC_CLIENT_SCHEMA','expected boolean',path,dir);}return;}\n",
+        "if(t==='null'){if(val!==null){throw makeErr('E_RPC_CLIENT_SCHEMA','expected null',path,dir);}}\n",
+        "}\n",
+    ]);
+}
+
+@intent("Emit a zero-dependency browser JS client exposing window.rpc with strict schema validation")
+pub fn rpc_client_js(procs: List<RpcProc>) -> Str {
+    let schemas_json = wkr_schemas_map_json(procs);
+    let sb = StrBuf.new();
+    sb.push_str("(function(){\nvar schemas=");
+    sb.push_str(schemas_json);
+    sb.push_str(";\nvar bearerToken='';\n");
+    sb.push_str(wkr_client_validator_js());
+    sb.push_str(join_chunks([
+        "function setBearerToken(t){bearerToken=(typeof t==='string')?t.trim():'';}\n",
+        "function getBearerToken(){return bearerToken;}\n",
+        "function validate(schema,val,dir){checkSchema(schema,val,'$',dir||'input');return true;}\n",
+        "function call(procName,input){\n",
+        "if(!Object.prototype.hasOwnProperty.call(schemas,procName)){return Promise.reject(makeErr('E_RPC_UNKNOWN_PROC','unknown procedure '+procName,'$','input'));}\n",
+        "var spec=schemas[procName];\n",
+        "try{validate(spec.input,input,'input');}catch(err){return Promise.reject(err);}\n",
+        "var headers={'Content-Type':'application/json','Accept':'application/json'};\n",
+        "if(bearerToken){headers['Authorization']='Bearer '+bearerToken;}\n",
+        "return window.fetch('/rpc/'+encodeURIComponent(procName),{method:'POST',headers:headers,body:JSON.stringify(input)}).then(function(res){\n",
+        "return res.text().then(function(txt){\n",
+        "var payload=null;try{payload=JSON.parse(txt);}catch(err){throw makeErr('E_RPC_BAD_RESPONSE','invalid JSON response','$','output');}\n",
+        "if(!payload||payload.ok!==true){var info=(payload&&payload.error)||{};throw makeErr(info.code||'E_RPC_ERROR',info.message||('HTTP '+res.status),'$','output');}\n",
+        "validate(spec.output,payload.data,'output');\n",
+        "return payload.data;\n",
+        "});});}\n",
+        "var procs={};Object.keys(schemas).forEach(function(k){procs[k]=function(input){return call(k,input);};});\n",
+        "window.rpc={schemas:schemas,setBearerToken:setBearerToken,getBearerToken:getBearerToken,validate:validate,call:call,procs:procs};\n",
+        "})();\n",
+    ]));
+    return sb.finish();
+}
+
+test "rpc envelopes, path matching, schema manifest, and browser client work" {
+    assert_eq(rpc_match_proc("/rpc/create_habit?dry=1").unwrap_or(""), "create_habit");
+    assert(rpc_match_proc("/rpc/schema.json").is_none());
+    assert(rpc_match_proc("/rpc/client.js").is_none());
+    assert(rpc_match_proc("/rpc/nested/op").is_none());
+    assert(rpc_match_proc("/rpc/").is_none());
+    assert(rpc_match_proc("/api/health").is_none());
+    let ok = rpc_ok("ping", "{\"pong\":true}");
+    assert(ok.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert(ok.contains("{\"ok\":true,\"proc\":\"ping\",\"data\":{\"pong\":true}}"));
+    let e422 = rpc_validation_err("ping", "bad \"field\"");
+    assert(e422.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"));
+    assert(e422.contains("E_RPC_VALIDATION") && e422.contains("bad \\\"field\\\""));
+    let e401 = rpc_unauthorized("secret_op", "sign in");
+    assert(e401.starts_with("HTTP/1.1 401 Unauthorized\r\n") && e401.contains("E_UNAUTHORIZED"));
+    let e429 = rpc_rate_limited("ping");
+    assert(e429.starts_with("HTTP/1.1 429 Too Many Requests\r\n") && e429.contains("E_RATE_LIMITED"));
+    let custom_err = rpc_err("409 Conflict", "add", "E_DUP", "exists");
+    assert(custom_err.starts_with("HTTP/1.1 409 Conflict\r\n") && custom_err.contains("E_DUP"));
+    let p = rpc_proc(
+        "create_habit",
+        "Create a daily habit",
+        true,
+        "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},\"required\":[\"title\"],\"additionalProperties\":false}",
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}",
+    );
+    let p_blank = rpc_proc("ping", "Health check", false, "", "");
+    let manifest = rpc_schema_manifest_json("tracker", [p, p_blank]);
+    assert(manifest.contains("\"protocol\":\"bitmunk-rpc/1.0\""));
+    assert(manifest.contains("\"service\":\"tracker\""));
+    assert(manifest.contains("\"endpoint\":\"/rpc/<proc>\""));
+    assert(manifest.contains("\"auth_required\":true"));
+    assert(manifest.contains("\"auth_required\":false"));
+    assert(manifest.contains("\"input_schema\":{\"type\":\"object\"}"));
+    let js = rpc_client_js([p, p_blank]);
+    assert(js.contains("window.rpc="));
+    assert(js.contains("E_RPC_UNKNOWN_PROC"));
+    assert(js.contains("E_RPC_CLIENT_SCHEMA"));
+    assert(js.contains("additionalProperties===false"));
+    assert(js.contains("Authorization']='Bearer '+bearerToken"));
+    assert(js.contains("setBearerToken"));
+    assert(js.contains("getBearerToken"));
+    assert(js.contains("validate(spec.output,payload.data,'output')"));
+}

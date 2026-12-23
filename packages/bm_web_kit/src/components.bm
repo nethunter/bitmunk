@@ -1,0 +1,262 @@
+module components uses {}
+import html;
+
+@intent("Clamp a progress percentage into the closed range 0..=100")
+@verified
+pub fn clamp_pct(pct: Int) -> Int
+    requires(in_bounds) pct >= -10000 && pct <= 10000
+    ensures(lo) result >= 0
+    ensures(hi) result <= 100
+{
+    if pct < 0 {
+        return 0;
+    }
+    if pct > 100 {
+        return 100;
+    }
+    return pct;
+}
+
+@intent("Map a tone token to a safe CSS modifier class name")
+fn wkcp_tone(raw: Str) -> Str {
+    if raw == "ok" || raw == "good" {
+        return "is-ok";
+    }
+    if raw == "warn" {
+        return "is-warn";
+    }
+    if raw == "err" || raw == "bad" {
+        return "is-err";
+    }
+    return "is-neutral";
+}
+
+@intent("Return a cohesive responsive CSS design system for Bitmunk web apps")
+pub fn vibe_shell_css(accent_hex: Str, dark_mode: Bool) -> Str {
+    let accent = if accent_hex.trim() == "" { "#0f766e" } else { escape_attr(accent_hex.trim()) };
+    let bg = if dark_mode { "#0b1120" } else { "#f8fafc" };
+    let surface = if dark_mode { "#111827" } else { "#ffffff" };
+    let ink = if dark_mode { "#f1f5f9" } else { "#0f172a" };
+    let muted = if dark_mode { "#94a3b8" } else { "#475569" };
+    let border = if dark_mode { "#1e293b" } else { "#e2e8f0" };
+    let sb = StrBuf.new();
+    sb.push_str(":root{--bm-accent:");
+    sb.push_str(accent);
+    sb.push_str(";--bm-bg:");
+    sb.push_str(bg);
+    sb.push_str(";--bm-surface:");
+    sb.push_str(surface);
+    sb.push_str(";--bm-ink:");
+    sb.push_str(ink);
+    sb.push_str(";--bm-muted:");
+    sb.push_str(muted);
+    sb.push_str(";--bm-border:");
+    sb.push_str(border);
+    sb.push_str(";}*{box-sizing:border-box;}body{margin:0;background:var(--bm-bg);color:var(--bm-ink);font:14px/1.5 system-ui,-apple-system,sans-serif;}");
+    sb.push_str(".bm-nav{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;background:var(--bm-surface);border-bottom:1px solid var(--bm-border);}");
+    sb.push_str(".bm-brand{font-weight:700;font-size:16px;}.bm-sub{color:var(--bm-muted);font-size:12px;}");
+    sb.push_str(".bm-card{background:var(--bm-surface);border:1px solid var(--bm-border);border-radius:12px;padding:16px;}");
+    sb.push_str(".bm-stat-val{font-size:28px;font-weight:700;margin:4px 0;}.bm-badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--bm-border);}");
+    sb.push_str(".is-ok{color:#047857;}.is-warn{color:#b45309;}.is-err{color:#b91c1c;}.is-neutral{color:var(--bm-muted);}");
+    sb.push_str(".bm-progress{height:10px;border-radius:999px;background:var(--bm-border);overflow:hidden;}.bm-progress-fill{height:100%;background:var(--bm-accent);}");
+    sb.push_str(".bm-table{width:100%;border-collapse:collapse;}.bm-table th,.bm-table td{padding:10px 12px;border-bottom:1px solid var(--bm-border);text-align:left;}");
+    sb.push_str(".bm-kanban-col{background:var(--bm-surface);border:1px solid var(--bm-border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;}");
+    sb.push_str(".bm-pricing.is-featured{border-color:var(--bm-accent);box-shadow:0 8px 24px rgba(15,118,110,.14);}");
+    return sb.finish();
+}
+
+@intent("Render an escaped top navigation bar with brand, subtitle, nav links, and actions")
+pub fn ui_navbar(brand: Str, subtitle: Str, nav_html: Str, actions_html: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<header class=\"bm-nav\"><div><span class=\"bm-brand\">");
+    sb.push_str(escape_html(brand));
+    sb.push_str("</span>");
+    if subtitle.trim() != "" {
+        sb.push_str(" <span class=\"bm-sub\">");
+        sb.push_str(escape_html(subtitle));
+        sb.push_str("</span>");
+    }
+    sb.push_str("</div><nav>");
+    sb.push_str(nav_html);
+    sb.push_str("</nav><div class=\"bm-nav-actions\">");
+    sb.push_str(actions_html);
+    sb.push_str("</div></header>");
+    return sb.finish();
+}
+
+@intent("Render an escaped KPI stat card with optional delta and tone indicator")
+pub fn ui_stat_card(label: Str, value: Str, delta: Str, tone: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<div class=\"bm-card bm-stat\"><div class=\"bm-sub\">");
+    sb.push_str(escape_html(label));
+    sb.push_str("</div><div class=\"bm-stat-val\">");
+    sb.push_str(escape_html(value));
+    sb.push_str("</div>");
+    if delta.trim() != "" {
+        sb.push_str("<div class=\"bm-stat-delta ");
+        sb.push_str(wkcp_tone(tone));
+        sb.push_str("\">");
+        sb.push_str(escape_html(delta));
+        sb.push_str("</div>");
+    }
+    sb.push_str("</div>");
+    return sb.finish();
+}
+
+@intent("Render an escaped status badge pill with semantic tone styling")
+pub fn ui_badge(label: Str, tone: Str) -> Str {
+    return "<span class=\"bm-badge " + wkcp_tone(tone) + "\">" + escape_html(label) + "</span>";
+}
+
+@intent("Render an accessible progress bar clamped to 0..=100 percent")
+pub fn ui_progress_bar(pct: Int, label: Str) -> Str {
+    let safe_pct = clamp_pct(pct);
+    let pct_s = Str.from_int(safe_pct);
+    let sb = StrBuf.new();
+    sb.push_str("<div class=\"bm-progress-wrap\" role=\"progressbar\" aria-valuenow=\"");
+    sb.push_str(pct_s);
+    sb.push_str("\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"");
+    sb.push_str(escape_attr(label));
+    sb.push_str("\"><div class=\"bm-progress\"><div class=\"bm-progress-fill\" style=\"width:");
+    sb.push_str(pct_s);
+    sb.push_str("%\"></div></div></div>");
+    return sb.finish();
+}
+
+@intent("Render an HTML data table with escaped headers, row fragments, and empty state text")
+pub fn ui_data_table(headers: List<Str>, rows_html: List<Str>, empty_text: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<table class=\"bm-table\"><thead><tr>");
+    var hi = 0;
+    while hi < headers.len() {
+        sb.push_str("<th>");
+        sb.push_str(escape_html(headers[hi]));
+        sb.push_str("</th>");
+        hi = hi + 1;
+    }
+    sb.push_str("</tr></thead><tbody>");
+    if rows_html.len() == 0 {
+        sb.push_str("<tr><td colspan=\"");
+        sb.push_str(Str.from_int(if headers.len() > 0 { headers.len() } else { 1 }));
+        sb.push_str("\" class=\"bm-sub\">");
+        sb.push_str(escape_html(empty_text));
+        sb.push_str("</td></tr>");
+    } else {
+        var ri = 0;
+        while ri < rows_html.len() {
+            sb.push_str(rows_html[ri]);
+            ri = ri + 1;
+        }
+    }
+    sb.push_str("</tbody></table>");
+    return sb.finish();
+}
+
+@intent("Render a Kanban stage column with header count, summary, and card fragments")
+pub fn ui_kanban_column(stage_id: Str, title: Str, count: Int, summary: Str, cards_html: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"bm-kanban-col\" data-stage=\"");
+    sb.push_str(escape_attr(stage_id));
+    sb.push_str("\"><header><strong>");
+    sb.push_str(escape_html(title));
+    sb.push_str("</strong> ");
+    sb.push_str(ui_badge(Str.from_int(count), "neutral"));
+    sb.push_str("<div class=\"bm-sub\">");
+    sb.push_str(escape_html(summary));
+    sb.push_str("</div></header>");
+    var i = 0;
+    while i < cards_html.len() {
+        sb.push_str(cards_html[i]);
+        i = i + 1;
+    }
+    sb.push_str("</section>");
+    return sb.finish();
+}
+
+@intent("Render a pricing tier card with escaped features and caller-supplied CTA markup")
+pub fn ui_pricing_card(
+    tier: Str,
+    price: Str,
+    period: Str,
+    desc: Str,
+    features: List<Str>,
+    cta_html: Str,
+    featured: Bool,
+) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<article class=\"bm-card bm-pricing");
+    if featured {
+        sb.push_str(" is-featured");
+    }
+    sb.push_str("\"><h3>");
+    sb.push_str(escape_html(tier));
+    sb.push_str("</h3><div class=\"bm-stat-val\">");
+    sb.push_str(escape_html(price));
+    sb.push_str(" <span class=\"bm-sub\">");
+    sb.push_str(escape_html(period));
+    sb.push_str("</span></div><p class=\"bm-sub\">");
+    sb.push_str(escape_html(desc));
+    sb.push_str("</p><ul>");
+    var i = 0;
+    while i < features.len() {
+        sb.push_str("<li>");
+        sb.push_str(escape_html(features[i]));
+        sb.push_str("</li>");
+        i = i + 1;
+    }
+    sb.push_str("</ul>");
+    sb.push_str(cta_html);
+    sb.push_str("</article>");
+    return sb.finish();
+}
+
+@intent("Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes")
+pub fn csv_escape_cell(raw: Str) -> Str {
+    var safe = raw;
+    if safe.starts_with("=") || safe.starts_with("+") || safe.starts_with("-") || safe.starts_with("@") {
+        safe = "'" + safe;
+    }
+    if safe.contains(",") || safe.contains("\"") || safe.contains("\n") || safe.contains("\r") {
+        return "\"" + safe.replace("\"", "\"\"") + "\"";
+    }
+    return safe;
+}
+
+@intent("Format a list of values as a single RFC 4180 CSV line with formula protection")
+pub fn csv_row(cells: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < cells.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(csv_escape_cell(cells[i]));
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+test "components render escaped UI primitives, verified clamps, and safe CSV rows" {
+    assert_eq(clamp_pct(-15), 0);
+    assert_eq(clamp_pct(42), 42);
+    assert_eq(clamp_pct(150), 100);
+    let css_dark = vibe_shell_css("#2563eb", true);
+    assert(css_dark.contains("--bm-accent:#2563eb") && css_dark.contains("#0b1120"));
+    assert(vibe_shell_css("", false).contains("#0f766e"));
+    let nav = ui_navbar("App <1>", "Beta", "<a href=\"/\">Home</a>", "<button>Go</button>");
+    assert(nav.contains("App &lt;1&gt;") && nav.contains("Beta"));
+    assert(ui_stat_card("MRR", "$1,200", "+12%", "ok").contains("is-ok"));
+    assert(ui_stat_card("Err", "2", "alert", "err").contains("is-err"));
+    assert(ui_badge("Pending", "warn").contains("is-warn"));
+    assert(ui_progress_bar(120, "Goal <1>").contains("aria-valuenow=\"100\""));
+    let tbl_empty = ui_data_table(["Name", "Val"], [], "None <yet>");
+    assert(tbl_empty.contains("colspan=\"2\"") && tbl_empty.contains("None &lt;yet&gt;"));
+    assert(ui_data_table(["Name"], ["<tr><td>Ada</td></tr>"], "Empty").contains("Ada"));
+    let col = ui_kanban_column("won", "Won", 3, "$9k", ["<div>Deal</div>"]);
+    assert(col.contains("data-stage=\"won\"") && col.contains("Deal"));
+    let card = ui_pricing_card("Pro", "$29", "/mo", "Teams", ["SSO", "Audit"], "<button>Buy</button>", true);
+    assert(card.contains("is-featured") && card.contains("<li>SSO</li>"));
+    assert_eq(csv_escape_cell("=SUM(A1)"), "'=SUM(A1)");
+    assert_eq(csv_escape_cell("a,\"b\""), "\"a,\"\"b\"\"\"");
+    assert_eq(csv_row(["ok", "+1", "x,y"]), "ok,'+1,\"x,y\"");
+}

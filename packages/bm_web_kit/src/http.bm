@@ -14,16 +14,70 @@ pub fn http_response_cached(status_line: Str, content_type: Str, cache_control: 
     sb.push_str("\r\nReferrer-Policy: strict-origin-when-cross-origin");
     sb.push_str("\r\nX-Powered-By: Bitmunk/0.2.1");
     sb.push_str("\r\nAccess-Control-Allow-Origin: *");
-    sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS");
+    sb.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
     sb.push_str("\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept");
     sb.push_str("\r\nConnection: close\r\n\r\n");
     sb.push_str(body);
     return sb.finish();
 }
 
+@intent("Escape JSON string control characters, quotes, and backslashes without external deps")
+fn wkh_json_esc(raw: Str) -> Str {
+    let s1 = raw.replace("\\", "\\\\");
+    let s2 = s1.replace("\"", "\\\"");
+    let s3 = s2.replace("\n", "\\n");
+    let s4 = s3.replace("\r", "\\r");
+    return s4.replace("\t", "\\t");
+}
+
 @intent("Build a non-cacheable HTTP/1.1 response defaulting to Cache-Control: no-store")
 pub fn http_response(status_line: Str, content_type: Str, body: Str) -> Str {
     return http_response_cached(status_line, content_type, "no-store", body);
+}
+
+@intent("Build a non-cacheable JSON HTTP/1.1 response with an explicit status line")
+pub fn respond_json(status_line: Str, json_body: Str) -> Str {
+    return http_response(status_line, "application/json; charset=utf-8", json_body);
+}
+
+@intent("Build a 201 Created JSON HTTP/1.1 response")
+pub fn respond_created_json(json_body: Str) -> Str {
+    return respond_json("201 Created", json_body);
+}
+
+@intent("Build a 400 Bad Request structured JSON error response")
+pub fn respond_bad_request(code: Str, msg: Str) -> Str {
+    let body = "{\"ok\":false,\"error\":{\"code\":\"" + wkh_json_esc(code) + "\",\"message\":\"" + wkh_json_esc(msg) + "\"}}";
+    return respond_json("400 Bad Request", body);
+}
+
+@intent("Build a 404 Not Found structured JSON error response")
+pub fn respond_not_found(msg: Str) -> Str {
+    let body = "{\"ok\":false,\"error\":{\"code\":\"E_NOT_FOUND\",\"message\":\"" + wkh_json_esc(msg) + "\"}}";
+    return respond_json("404 Not Found", body);
+}
+
+@intent("Build a 303 See Other redirect response with Location header")
+pub fn respond_redirect(location: Str) -> Str {
+    let clean_loc = location.replace("\r", "").replace("\n", "");
+    let sb = StrBuf.new();
+    sb.push_str("HTTP/1.1 303 See Other\r\nLocation: ");
+    sb.push_str(clean_loc);
+    sb.push_str("\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n");
+    return sb.finish();
+}
+
+@intent("Return true when the request targets JSON via query format, API/RPC prefix, or Accept header")
+pub fn wants_json(raw_path: Str) -> Bool {
+    if to_lower(query_param(raw_path, "format").trim()) == "json" {
+        return true;
+    }
+    let clean = strip_query(raw_path);
+    if clean.starts_with("/api/") || clean.starts_with("/rpc/") {
+        return true;
+    }
+    let accept = to_lower(http.req_header("accept").unwrap_or(""));
+    return accept.contains("application/json");
 }
 
 @intent("Build a 200 OK UTF-8 HTML response with explicit Cache-Control")
@@ -134,7 +188,7 @@ test "http response builders, resolvers, and verified clamps work" {
     assert(raw.contains("Referrer-Policy: strict-origin-when-cross-origin"));
     assert(raw.contains("X-Powered-By: Bitmunk/0.2.1"));
     assert(raw.contains("Access-Control-Allow-Origin: *"));
-    assert(raw.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS"));
+    assert(raw.contains("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS"));
     assert(raw.contains("Access-Control-Allow-Headers: Content-Type, Authorization, Accept"));
     assert(raw.contains("Connection: close\r\n\r\nnope"));
     assert(respond_html("<p>ok</p>", "public, max-age=60").contains("text/html; charset=utf-8"));
@@ -143,6 +197,25 @@ test "http response builders, resolvers, and verified clamps work" {
     assert(respond_text("hi", "no-cache").contains("Cache-Control: no-cache"));
     assert(respond_svg("<svg/>").contains("public, max-age=3600, s-maxage=86400"));
     assert(respond_no_content().starts_with("HTTP/1.1 204 No Content\r\n"));
+    let rj = respond_json("200 OK", "{\"ok\":true}");
+    assert(rj.contains("application/json; charset=utf-8") && rj.contains("{\"ok\":true}"));
+    assert(respond_created_json("{\"id\":1}").starts_with("HTTP/1.1 201 Created\r\n"));
+    let br = respond_bad_request("E_BAD", "bad \"quote\"");
+    assert(br.starts_with("HTTP/1.1 400 Bad Request\r\n") && br.contains("bad \\\"quote\\\""));
+    let nf = respond_not_found("missing item");
+    assert(nf.starts_with("HTTP/1.1 404 Not Found\r\n") && nf.contains("E_NOT_FOUND"));
+    let redir = respond_redirect("/login\r\nInjected: 1");
+    assert(redir.starts_with("HTTP/1.1 303 See Other\r\nLocation: /loginInjected: 1\r\n"));
+    assert(wants_json("/dashboard?format=json"));
+    assert(wants_json("/api/items"));
+    assert(wants_json("/rpc/ping"));
+    http.clear_test_headers();
+    assert(!wants_json("/dashboard"));
+    var hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    hdrs.insert("accept", "application/json, text/plain");
+    http.set_test_headers(hdrs);
+    assert(wants_json("/dashboard"));
+    http.clear_test_headers();
     assert(is_get_or_head("GET"));
     assert(is_get_or_head("head"));
     assert(!is_get_or_head("POST"));

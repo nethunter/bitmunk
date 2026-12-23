@@ -1,0 +1,284 @@
+module auth uses { crypto, secret.expose }
+import http;
+import security;
+
+@intent("Parse a named cookie value from an HTTP Cookie header string")
+pub fn parse_cookie(cookie_header: Str, cookie_name: Str) -> Option<Str> {
+    let want = cookie_name.trim();
+    if want == "" || cookie_header.trim() == "" {
+        return .None;
+    }
+    let n = cookie_header.len();
+    var pos = 0;
+    while pos <= n {
+        let semi = str_find(cookie_header.slice(pos, n), ";");
+        let seg = (if semi < 0 { cookie_header.slice(pos, n) } else { cookie_header.slice(pos, pos + semi) }).trim();
+        let eq = str_find(seg, "=");
+        if eq > 0 && seg.slice(0, eq).trim() == want {
+            return .Some(seg.slice(eq + 1, seg.len()).trim());
+        }
+        if semi < 0 {
+            return .None;
+        }
+        pos = pos + semi + 1;
+    }
+    return .None;
+}
+
+@intent("Read a named request cookie wrapped as Secret<Str>")
+pub fn req_cookie_secret(cookie_name: Str) -> Option<Secret<Str>> {
+    let hdr = http.req_header("cookie").unwrap_or("");
+    return match parse_cookie(hdr, cookie_name) {
+        .Some(v) => if v == "" { .None } else { .Some(Secret.new(v)) },
+        .None => .None,
+    };
+}
+
+@intent("Read a bearer token from the Authorization request header wrapped as Secret<Str>")
+pub fn req_bearer_token() -> Option<Secret<Str>> {
+    let hdr = http.req_header("authorization").unwrap_or("").trim();
+    if hdr.len() <= 7 {
+        return .None;
+    }
+    let pfx = to_lower(hdr.slice(0, 7));
+    if pfx != "bearer " {
+        return .None;
+    }
+    let tok = hdr.slice(7, hdr.len()).trim();
+    if tok == "" {
+        return .None;
+    }
+    return .Some(Secret.new(tok));
+}
+
+@intent("Resolve a signing secret from an optional env value or fall back to dev_fallback")
+pub fn load_signing_secret(env_opt: Option<Str>, dev_fallback: Str) -> Secret<Str> {
+    let raw = match env_opt {
+        .Some(v) => {
+            let trimmed = v.trim();
+            yield if trimmed != "" { trimmed } else { dev_fallback };
+        },
+        .None => dev_fallback,
+    };
+    return Secret.new(raw);
+}
+
+@intent("Find the last dot offset in a string or return -1 when absent")
+fn wka_last_dot(raw: Str) -> Int {
+    var i = raw.len() - 1;
+    while i >= 0 {
+        if raw.slice(i, i + 1) == "." {
+            return i;
+        }
+        i = i - 1;
+    }
+    return -1;
+}
+
+@intent("Sign a subject and expiry unix timestamp into a Secret<Str> HMAC session token")
+pub fn sign_session(signing_key: Secret<Str>, subject: Str, exp_unix_sec: Int) -> Secret<Str> {
+    let clean_sub = subject.replace("|", "_").replace("\r", "").replace("\n", "");
+    let payload = clean_sub + "|" + Str.from_int(exp_unix_sec);
+    let sig = Secret.expose(signing_key, fn(key_raw: Str) -> Str {
+        return hmac_sign(key_raw, payload).slice(0, 32);
+    });
+    return Secret.new(payload + "." + sig);
+}
+
+@intent("Verify a Secret<Str> HMAC session token against signing_key and expiry returning the subject")
+pub fn verify_session(signing_key: Secret<Str>, token: Secret<Str>, now_unix_sec: Int) -> Option<Str> {
+    let tok_raw = Secret.expose(token, fn(raw: Str) -> Str {
+        return raw;
+    });
+    let dot = wka_last_dot(tok_raw);
+    if dot <= 0 || dot + 1 >= tok_raw.len() {
+        return .None;
+    }
+    let payload = tok_raw.slice(0, dot);
+    let sig = tok_raw.slice(dot + 1, tok_raw.len());
+    let sig_ok = Secret.expose(signing_key, fn(key_raw: Str) -> Bool {
+        return hmac_sign(key_raw, payload).slice(0, 32) == sig;
+    });
+    if !sig_ok {
+        return .None;
+    }
+    let bar = str_find(payload, "|");
+    if bar <= 0 || bar + 1 >= payload.len() {
+        return .None;
+    }
+    let exp_sec = payload.slice(bar + 1, payload.len()).parse_int().unwrap_or(0);
+    if exp_sec < now_unix_sec {
+        return .None;
+    }
+    return .Some(payload.slice(0, bar));
+}
+
+@intent("Build an HTTP response setting an HttpOnly SameSite=Lax cookie from a Secret<Str> token")
+pub fn http_response_set_secret_cookie(
+    status_line: Str,
+    content_type: Str,
+    cookie_name: Str,
+    token: Secret<Str>,
+    max_age_sec: Int,
+    body: Str,
+) -> Str {
+    let tok_val = Secret.expose(token, fn(raw: Str) -> Str {
+        return raw.replace("\r", "").replace("\n", "").replace(";", "");
+    });
+    let sb = StrBuf.new();
+    sb.push_str("HTTP/1.1 ");
+    sb.push_str(status_line);
+    sb.push_str("\r\nContent-Type: ");
+    sb.push_str(content_type);
+    sb.push_str("\r\nCache-Control: no-store");
+    sb.push_str("\r\nX-Content-Type-Options: nosniff");
+    sb.push_str("\r\nSet-Cookie: ");
+    sb.push_str(cookie_name.replace("\r", "").replace("\n", ""));
+    sb.push_str("=");
+    sb.push_str(tok_val);
+    sb.push_str("; HttpOnly; SameSite=Lax; Path=/; Max-Age=");
+    sb.push_str(Str.from_int(if max_age_sec < 0 { 0 } else { max_age_sec }));
+    sb.push_str("\r\nConnection: close\r\n\r\n");
+    sb.push_str(body);
+    return sb.finish();
+}
+
+@intent("Issue a signed API key formatted as <prefix>_<key_id>_<sig16> wrapped in Secret<Str>")
+pub fn issue_signed_api_key(prefix: Str, signing_key: Secret<Str>, key_id: Str) -> Secret<Str> {
+    let clean_pfx = prefix.replace("_", "-").replace("\r", "").replace("\n", "");
+    let clean_id = key_id.replace("_", "-").replace("\r", "").replace("\n", "");
+    let payload = clean_pfx + "_" + clean_id;
+    let sig16 = Secret.expose(signing_key, fn(key_raw: Str) -> Str {
+        return hmac_sign(key_raw, payload).slice(0, 16);
+    });
+    return Secret.new(payload + "_" + sig16);
+}
+
+@intent("Verify a signed API key against prefix and signing_key returning the embedded key_id")
+pub fn verify_signed_api_key(prefix: Str, signing_key: Secret<Str>, token: Secret<Str>) -> Option<Str> {
+    let clean_pfx = prefix.replace("_", "-").replace("\r", "").replace("\n", "");
+    let raw = Secret.expose(token, fn(s: Str) -> Str {
+        return s;
+    });
+    let head = clean_pfx + "_";
+    if !raw.starts_with(head) {
+        return .None;
+    }
+    let rest = raw.slice(head.len(), raw.len());
+    let sep = str_find(rest, "_");
+    if sep <= 0 || sep + 1 >= rest.len() {
+        return .None;
+    }
+    let key_id = rest.slice(0, sep);
+    let sig = rest.slice(sep + 1, rest.len());
+    let payload = clean_pfx + "_" + key_id;
+    let ok = Secret.expose(signing_key, fn(key_raw: Str) -> Bool {
+        return hmac_sign(key_raw, payload).slice(0, 16) == sig;
+    });
+    if !ok {
+        return .None;
+    }
+    return .Some(key_id);
+}
+
+@intent("Return a non-sensitive masked preview showing only prefix and last 4 characters of a secret")
+pub fn secret_masked_preview(token: Secret<Str>) -> Str {
+    return Secret.expose(token, fn(raw: Str) -> Str {
+        let n = raw.len();
+        if n <= 4 {
+            return "...****";
+        }
+        if n <= 12 {
+            return "..." + raw.slice(n - 4, n);
+        }
+        return raw.slice(0, 8) + "..." + raw.slice(n - 4, n);
+    });
+}
+
+@intent("Format a single escaped JSON key-value field exposing a Secret<Str> for one-time reveal")
+pub fn reveal_once_json_field(field_name: Str, secret_val: Secret<Str>) -> Str {
+    let esc_field = field_name.replace("\\", "\\\\").replace("\"", "\\\"");
+    let esc_val = Secret.expose(secret_val, fn(raw: Str) -> Str {
+        return raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r");
+    });
+    return "\"" + esc_field + "\":\"" + esc_val + "\"";
+}
+
+@intent("Enforce an atomic fixed-window per-actor rate limit using cache key locking")
+pub fn rate_limit_check(
+    bucket: Str,
+    actor_key: Str,
+    limit_per_window: Int,
+    window_sec: Int,
+    now_unix_sec: Int,
+) -> Bool {
+    if limit_per_window <= 0 {
+        return false;
+    }
+    let win = if window_sec <= 0 { 60 } else { window_sec };
+    let tbl = "bm_rl_" + bucket;
+    let lk = cache.lock_key(tbl, actor_key);
+    defer {
+        cache.unlock_key(lk);
+    }
+    let cur_raw = cache.get(tbl, actor_key).unwrap_or("");
+    let bar = str_find(cur_raw, "|");
+    var start_sec = now_unix_sec;
+    var count = 0;
+    if bar > 0 && bar + 1 < cur_raw.len() {
+        let prev_start = cur_raw.slice(0, bar).parse_int().unwrap_or(0);
+        let prev_count = cur_raw.slice(bar + 1, cur_raw.len()).parse_int().unwrap_or(0);
+        if now_unix_sec - prev_start < win {
+            start_sec = prev_start;
+            count = prev_count;
+        }
+    }
+    if count >= limit_per_window {
+        return false;
+    }
+    cache.put(tbl, actor_key, Str.from_int(start_sec) + "|" + Str.from_int(count + 1));
+    return true;
+}
+
+test "auth cookies, bearer headers, sessions, API keys, previews, and rate limits work" {
+    assert_eq(parse_cookie("theme=dark; bm_sess=tok123; lang=en", "bm_sess").unwrap_or(""), "tok123");
+    assert(parse_cookie("theme=dark", "bm_sess").is_none());
+    assert(parse_cookie("", "bm_sess").is_none());
+    http.clear_test_headers();
+    var hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    hdrs.insert("cookie", "bm_sess=cookie_tok_99");
+    hdrs.insert("authorization", "Bearer api_tok_88");
+    http.set_test_headers(hdrs);
+    assert(req_cookie_secret("bm_sess").is_some());
+    assert(req_cookie_secret("missing").is_none());
+    assert(req_bearer_token().is_some());
+    http.clear_test_headers();
+    assert(req_bearer_token().is_none());
+
+    let sk = load_signing_secret(.Some("  prod-key  "), "dev-key");
+    let sk_dev = load_signing_secret(.None, "dev-key");
+    let sess = sign_session(sk, "user@example.com", 2000);
+    assert_eq(verify_session(sk, sess, 1500).unwrap_or(""), "user@example.com");
+    assert(verify_session(sk, sess, 2500).is_none());
+    assert(verify_session(sk_dev, sess, 1500).is_none());
+    let resp = http_response_set_secret_cookie("200 OK", "text/html", "bm_sess", sess, 3600, "ok");
+    assert(resp.contains("Set-Cookie: bm_sess=") && resp.contains("HttpOnly; SameSite=Lax; Path=/; Max-Age=3600"));
+
+    let ak = issue_signed_api_key("lp", sk, "key42");
+    assert_eq(verify_signed_api_key("lp", sk, ak).unwrap_or(""), "key42");
+    assert(verify_signed_api_key("other", sk, ak).is_none());
+    assert(verify_signed_api_key("lp", sk_dev, ak).is_none());
+    let masked = secret_masked_preview(Secret.new("lp_live_123456a9f2"));
+    assert_eq(masked, "lp_live_...a9f2");
+    assert_eq(secret_masked_preview(Secret.new("tiny")), "...****");
+    assert_eq(reveal_once_json_field("api_key", Secret.new("k\"1")), "\"api_key\":\"k\\\"1\"");
+
+    let bkt = "bm_web_kit_auth_test";
+    cache.clear("bm_rl_" + bkt);
+    assert(rate_limit_check(bkt, "ip1", 2, 60, 1000));
+    assert(rate_limit_check(bkt, "ip1", 2, 60, 1010));
+    assert(!rate_limit_check(bkt, "ip1", 2, 60, 1020));
+    assert(rate_limit_check(bkt, "ip1", 2, 60, 1061));
+    assert(!rate_limit_check(bkt, "ip2", 0, 60, 1000));
+    cache.clear("bm_rl_" + bkt);
+}

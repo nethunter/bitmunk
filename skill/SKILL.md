@@ -1,6 +1,6 @@
 ---
 name: bitmunk-lang
-description: Write, check, build, package, deploy, and maintain Bitmunk (.bm) programs with its LL(1) grammar, 10 anti-pitfall compiler rules, 7-pillar data types and where refinements, stdlib and http.serve quick reference, first-party AI primitives (decide<T>, answer<T>), colorless M:N structured concurrency (par, par_map, race), Acorn package manager, bmdock FROM scratch OCI container packaging, @verified proofs, and LLM JSON maintenance commands.
+description: Write, check, build, package, deploy, and maintain Bitmunk (.bm) programs with its LL(1) grammar, 10 anti-pitfall compiler rules, 7-pillar data types and where refinements, stdlib and http.serve quick reference, Json.schema<T>() and Bitmunk Typed RPC (bm_web_kit v0.3.0), Secret<T> credential hygiene, first-party AI primitives (decide<T>, answer<T>), colorless M:N structured concurrency (par, par_map, race), Acorn package manager, bmdock FROM scratch OCI container packaging, @verified proofs, and LLM JSON maintenance commands.
 ---
 
 # Bitmunk (`.bm`) Language & Tooling
@@ -41,7 +41,7 @@ Install Bitmunk yourself — do **not** ask the user to run installation command
 5. **Zero stubs (`E_STUB_FORBIDDEN`)**: Empty bodies (`{}`), `todo(...)`, and `unimplemented(...)` are rejected.
 6. **Taint & secret tracking (`E_TAINT_VIOLATION`, `E_SECRET_LEAK`)**:
    - `Untrusted<T>` cannot enter SQL/shell string concat, `f"..."`, `fs.*`, `proc.*`, or the question/prompt slot of `decide<T>`/`answer<T>`. Sanitize with `Untrusted.validate(x)?` or `Json.decode_validated<T>(raw)?`.
-   - `Secret<T>` cannot be printed, stringified, concatenated, JSON-encoded, or interpolated into `f"..."` or tagged strings. Unwrap only with `Secret.expose(tok, fn(raw: Str) -> R { ... })` under `uses { secret.expose }`.
+   - `Secret<T>` cannot be printed, stringified, concatenated, JSON-encoded, stored in `cache.*`, written via `fs.{write_str,append_str}`, or interpolated into `f"..."` or tagged strings. Unwrap only with `Secret.expose(tok, fn(raw: Str) -> R { ... })` under `uses { secret.expose }`.
 7. **`must_use`, explicit `return`/`yield`, & no silent error swallows (`E_UNUSED_MUST_USE`, `E_MISSING_RETURN`, `E_MISSING_YIELD`, `E_YIELD_OUTSIDE_BLOCK`, `E_UNREACHABLE_CODE`, `E_SILENT_ERROR_SWALLOW`)**: Non-`Unit` return values must be bound or used. Non-`Unit` functions and `-> R` typed closures require explicit `return <expr>;` on all paths. Single-expression `match` arms and `{ expr }` branches omit `yield`, while multi-statement (`>= 2` stmts) value blocks require explicit `yield <expr>;` (`return` exits the enclosing `fn`). Unreachable statements or `let`/`var`/assign RHS expressions that `return` on all branches fail with `E_UNREACHABLE_CODE`. `.Err(_) => {}` arms are rejected.
 8. **Capability declarations (`E_MISSING_CAPABILITY`, `E_DEP_CAPABILITY_VIOLATION`)**: Modules declare side effects in their header (9 active capabilities; `http` aliases `net`; `ffi` is reserved/unimplemented):
    `module app.triage uses { io, fs, env, net, crypto, proc, ai.decide, ai.answer, secret.expose }`
@@ -79,7 +79,7 @@ test "double_val computes twice input" {
 
 ## 2. 7-Pillar Data Types & Executable `where` Refinements
 
-- **Primitives**: `Int` (checked 64-bit signed), `Float`, `Bool`, `Str`, `Bytes`, `Char`, `Byte`, `Unit`, `Decimal` (exact 128-bit, literal `19.99d`), `Uuid`, `Duration` (`10ns`, `50us`, `100ms`, `5s`, `2m`, `1h`), `Instant` (`Instant.now().elapsed_ms()`).
+- **Primitives**: `Int` (checked 64-bit signed), `Float`, `Bool`, `Str`, `Bytes`, `Char`, `Byte`, `Unit`, `Decimal` (exact 128-bit, literal `19.99d`), `Uuid`, `Duration` (`10ns`, `50us`, `100ms`, `5s`, `2m`, `1h`), `Instant` (`Instant.now().elapsed_ms()`, `Instant.unix_ms()`, `Instant.unix_sec()`).
 - **Bindings**: `let` is strictly read-only (`E_IMMUTABLE_BINDING`); declare mutable bindings with `var`. Function/closure params, `for` vars, and `match` bindings are always read-only. Builder handles (`StrBuf`, `ByteBuf`) remain appendable via `let`.
 - **Refinement aliases**: `pub type Email = Str where self.contains("@")`
 - **Structs with invariants**:
@@ -103,7 +103,7 @@ test "double_val computes twice input" {
   }
   ```
 - **Strings & interpolation**: `f"hello {x}"` returns `Str` (auto-formatting scalars and JSON-serializing `struct`/`enum`). `sql"..."` and `html"..."` return `Interp` (`.render()`, `.tag_name()`/`.tag`, `.parts()`, `.args()`, `.is_arg_tainted(i)`). `html"..."` auto-escapes HTML entities on `.render()` and `f"{html_interp}"`.
-- **Collections & wrappers**: `List<T>` (0-indexed), `Map<Str, V>` (`Str` keys only), `Set<Str>` (`Str` items only), `StrBuf`, `ByteBuf`, `Option<T>`, `Result<T, E>` (bare or `.Ok`/`.Err`/`.Some`/`.None`; use `.Ok()` / `Ok()` / `.Ok` for `Result<Unit, E>`; **no `==`/`!=` on `Option`/`Result`** — use `match`, `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(def)`), `Decision<T>`, `Untrusted<T>`, `Secret<T>`, `Score<MIN, MAX>`, `Json`, `Interp`. No positional tuples — use named `struct` types.
+- **Collections & wrappers**: `List<T>` (0-indexed), `Map<Str, V>` (`Str` keys only — **always write explicit `Map.new<Str, V>()`**, never bare `Map.new()`!), `Set<Str>` (`Str` items only), `StrBuf`, `ByteBuf`, `Option<T>`, `Result<T, E>` (bare or `.Ok`/`.Err`/`.Some`/`.None`; use `.Ok()` / `Ok()` / `.Ok` for `Result<Unit, E>`; **no `==`/`!=` on `Option`/`Result`** — use `match`, `.is_some()`, `.is_none()`, `.is_ok()`, `.is_err()`, `.unwrap_or(def)`), `Decision<T>`, `Untrusted<T>`, `Secret<T>`, `Score<MIN, MAX>`, `Json`, `Interp`. No positional tuples — use named `struct` types.
 - **Contracts & cleanup**: `requires <pure_expr>`, `ensures <pure_expr>` (using `result`), and LIFO `defer { ... }` blocks executed on `return`, `yield`, `?`, `break`, `continue`, and scope exit.
 - **Generics**: Static monomorphization via `struct Pair<A, B>` and `fn id<T>(x: T) -> T` (no `trait`/`impl`/`extern`).
 
@@ -113,13 +113,17 @@ Full signatures, return/error types, and unexposed API table live in **[`docs/st
 
 - **I/O & builtins**: `println(s)`, `eprintln(s)`, `io.println(s)`, `io.eprintln(s)`, `assert(cond[, msg])`, `assert_eq(a, b)` *(no `print`/`io.print`)*.
 - **`env`**: `env.args() -> List<Str>` (`args[0]` is executable), `env.cwd() -> Str`, `env.get(k) -> Option<Str>`.
-- **`fs`**: `fs.exists(p)`, `fs.is_dir(p)`, `fs.mtime_ms(p)`, `fs.read_to_str(p)`, `fs.write_str(p, s)`, `fs.read_bytes(p)`, `fs.write_bytes(p, b)`, `fs.mkdir_all(p)`, `fs.remove_file(p)`, `fs.read_dir(p)`, `fs.canonicalize(p)`.
+- **`fs`**: `fs.exists(p)`, `fs.is_dir(p)`, `fs.mtime_ms(p)`, `fs.read_to_str(p)`, `fs.write_str(p, s)`, `fs.append_str(p, s)` *(creates parent dirs; `E_SECRET_LEAK` on `Secret<T>`)*, `fs.read_bytes(p)`, `fs.write_bytes(p, b)`, `fs.mkdir_all(p)`, `fs.remove_file(p)`, `fs.rename(src, dst)`, `fs.link(src, dst)`, `fs.read_dir(p)`, `fs.canonicalize(p)`.
 - **`proc`**: `proc.run(cmd, args)`, `proc.run_checked(cmd, args)`, `proc.exec_inherit(cmd, args)` *(`--docker`/`bmdock` require `--allow-proc` or fail `E_SCRATCH_PROC_FORBIDDEN`)*.
 - **`crypto`**: `crypto.sha256_hex(Str|Bytes) -> Str`, `crypto.hmac_sha256_hex(Bytes, Bytes) -> Str` *(both `Bytes`!)*, `crypto.argon2_hash(s) -> Result<Str, Str>`, `crypto.argon2_verify(pwd, hash) -> Bool` *(returns `Bool`, not `Result`)*.
-- **`Json`**: `Json.decode_validated<T>(raw)`, `Json.parse(s)`, `Json.stringify(j)`, `Json.obj_keys(j)`; methods `.get_field(k)`, `.at(i)`, `.as_str()`, `.as_int()`, `.as_float()`, `.as_bool()`, `.len()`, `.kind()`, `.stringify()`, `.obj_keys()`. Serialize structs via `f"{dto}"` *(no `Json.encode`)*.
-- **`Str` / `StrBuf`**: `Str.from_{int,bool,float,decimal,uuid}`, `.len()`, `.is_empty()`, `.trim()`, `.contains()`, `.starts_with()`, `.ends_with()`, `.slice(s, e)`, `.char_at(i)`, `.parse_int()`, `.parse_float()` *(no `.split`/`.to_lower`/`.to_upper`/`.replace`/`.find`)*. `StrBuf.new()`, `.push`/`.push_str`, `.finish()` *(no `.len()`)*.
-- **`http` client**: `http.get(url)`, `http.post_json(url, body[, headers_map])`, `http.request(method, url, headers_list, body_bytes) -> Result<Str, Str>` (JSON envelope: `status`, `location`, `www_authenticate`, `docker_content_digest`, `content_type`, `body`).
-- **`http.serve(host, port, handler_fn) -> Result<Unit, Str>`**: `handler_fn` MUST be a **named top-level fn** `fn(method: Str, raw_path: Str, body: Str) -> Str` (no closures, no request headers; `raw_path` includes `?query`). Return raw `"HTTP/1.1 <status>\r\nContent-Type: ...\r\n\r\n<body>"` (auto-adds `Content-Length`/`Connection: close`) or a plain body (`200 OK`, auto-detects `{`/`[` JSON, `<!DOCTYPE`/`<html` HTML, else `text/plain`).
+- **`cache` (no capability; `E_SECRET_LEAK` on `Secret<T>`)**: `cache.get(tbl, k)`, `cache.contains(tbl, k)`, `cache.len(tbl)`, `cache.version(tbl)`, `cache.put(tbl, k, v)`, `cache.put_scored(tbl, k, score, v)`, `cache.put_if_absent(tbl, k, v)`, `cache.put_scored_if_absent(tbl, k, score, v)`, `cache.remove(tbl, k)`, `cache.clear(tbl)`, `cache.values(tbl)`, `cache.keys(tbl)`, `cache.lock_key(tbl, k) -> Int`, `cache.unlock_key(tok)`.
+- **`Instant`**: `Instant.now()`, `.elapsed_ms()`, `Instant.unix_ms() -> Int`, `Instant.unix_sec() -> Int`.
+- **`Json`**: `Json.schema<T>() -> Str`, `Json.decode_validated<T>(raw)`, `Json.parse(s)`, `Json.stringify(j)`, `Json.obj_keys(j)`; methods `.get_field(k)`, `.at(i)`, `.as_str()`, `.as_int()`, `.as_float()`, `.as_bool()`, `.len()`, `.kind()`, `.stringify()`, `.obj_keys()`. Serialize structs via `f"{dto}"` *(no `Json.encode`)*.
+- **`Str` / `StrBuf`**: `Str.from_{int,bool,float,decimal,uuid}`, `.len()`, `.is_empty()`, `.trim()`, `.to_lower()`, `.to_upper()`, `.replace(needle, repl)`, `.split(sep)`, `.find(sub) -> Option<Int>`, `.contains()`, `.starts_with()`, `.ends_with()`, `.slice(s, e)`, `.char_at(i)`, `.byte_at(i)`, `.find_byte(byte, start)`, `.hash()`, `.html_escape()`, `.json_escape()`, `.json_quote()`, `.parse_int()`, `.parse_float()`. `StrBuf.new()`, `.push`/`.push_str`, `.push_html(s)`, `.push_json(s)`, `.finish()` *(no `.len()`)*.
+- **`List` / `Map` / `Set`**: `List.new<T>()`, `.len()`, `.is_empty()`, `.push(x)`, `.set(i, v)`, `.sort()`, `.extend(other)`, `.get(i)`. **`Map.new<Str, V>()`** *(explicit type args required!)*, `.len()`, `.contains(k)`, `.insert(k, v)`, `.get(k)`, `.keys() -> List<Str>`, `.remove(k) -> Bool`. `Set.new<Str>()`, `.len()`, `.contains(x)`, `.insert(x)`.
+- **`http` client (`uses { net }`)**: `http.get(url)`, `http.post_json(url, body[, headers_map])`, `http.request(method, url, headers_list, body_bytes) -> Result<Str, Str>` (JSON envelope: `status`, `location`, `www_authenticate`, `docker_content_digest`, `content_type`, `body`).
+- **`http` request headers (no `uses { net }` required!)**: `http.req_header(name) -> Option<Str>`, `http.req_headers() -> Map<Str, Str>`, `http.set_test_headers(hdrs)`, `http.clear_test_headers()`.
+- **`http.serve(host, port, handler_fn) -> Result<Unit, Str>` (`uses { net }`)**: `handler_fn` MUST be a **named top-level fn** `fn(method: Str, raw_path: Str, body: Str) -> Str` (no closures; `raw_path` includes `?query`; read headers via `http.req_header`). Return raw `"HTTP/1.1 <status>\r\nContent-Type: ...\r\n\r\n<body>"` (auto-adds `Content-Length`/`Connection: close`) or a plain body (`200 OK`, auto-detects `{`/`[` JSON, `<!DOCTYPE`/`<html` HTML, else `text/plain`).
 
 ## 3. First-Party AI Primitives: `decide<T>` vs `answer<T>`
 
@@ -202,16 +206,16 @@ Package {
         max_clone_stmts: 8,
     },
     deps: [
-        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto"] },
+        Dep { name: "bm_web_kit", path: "../../packages/bm_web_kit", allow_uses: ["crypto", "fs", "secret.expose"] },
     ],
 }
 ```
 
 Commands (standalone `acorn` binary built from `core/acorn/`):
-- `acorn templates [--json]` — list templates (`cli`, `lib`, `web`, `ai-agent`, `macos-ui`, `android-app`, `ffi-binding`)
-- `acorn new <dir> [-t/--template <id>] [--lib]` — scaffold a package (`web` calls `http.serve`; `ai-agent` uses `decide<Queue>(context, question)`)
+- `acorn templates [--json]` — list all 11 templates (`cli`, `lib`, `web`, `ai-agent`, `macos-ui`, `android-app`, `ffi-binding`, plus vibe quick-starts `tracker`, `crm`, `saas`, `game`)
+- `acorn new <dir> [-t/--template <id>] [--lib]` — scaffold a package (`tracker`/`crm`/`saas`/`game` auto-import bundled `bm_web_kit` v0.3.0 + `bm_json` with real Merkle lockfiles, Typed RPC, `BM_DRY_RUN=1`, and inline tests)
 - `acorn init [dir] [-t/--template <id>] [--lib]` — initialize Acorn in an existing directory without clobbering files
-- `acorn add <name> --path <dir> [--store] [--version <v>] --allow-uses <caps>` — add a dependency (optionally imported into `~/.acorn/store/v1/<sha256>`)
+- `acorn add <name> [--path <dir>] [--store] [--version <v>] --allow-uses <caps>` — add a dependency (`acorn add <bundled_pkg>` auto-resolves bundled packages like `bm_web_kit`/`bm_json` into `~/.acorn/store/v1/<sha256>` without `--path`)
 - `acorn install [dir]` — verify local store and lockfile entries
 - `acorn lock [dir]` — compute deterministic SHA-256 Merkle hashes into `acorn.lock.json`
 - `acorn verify [dir] [--json]` — verify lockfile integrity (`E_LOCKFILE_MISMATCH`) and capability ceilings
@@ -256,12 +260,30 @@ When authoring or modifying `@verified` pure logic (see `docs/THREAT_MODEL.md` a
    - Optionally inspect independently: `bitmunk-core check audit.bmcert --json` / `bitmunk-core show audit.bmcert --symbol <mod::fn> --json`.
    - Run **mutation testing**: temporarily break a `@verified` body or tighten a postcondition, confirm `bitmunk check <path> --no-cache --json` fails with exit `1` (`E_VERIFICATION_FAILED`), then revert and re-verify `bitmunk test <path> --json`.
 
-## 7. Generic Laravel-Enabling Web Primitives
+## 7. Generic Web Primitives & `bm_web_kit` v0.3.0
 
-- **Zero-macro DTO reflection**: Compile-time `BmTypeInfo` metadata enables `Json.decode_validated<T>(raw)`, `f"{dto}"` JSON serialization, and JSON Schema emission with `where` enforcement.
+`bm_web_kit` v0.3.0 (`allow_uses: ["crypto", "fs", "secret.expose"]`) provides 12 modules: `sql`, `html`, `security`, `url`, `http`, `ui`, `client`, `store`, `auth`, `rpc`, `components`, `game`.
+
+- **Zero-macro DTO reflection**: Compile-time `BmTypeInfo` metadata enables `Json.decode_validated<T>(raw)`, `f"{dto}"` JSON serialization, and `Json.schema<T>() -> Str` emission with `where` enforcement.
 - **Tagged safe interpolation**: `sql"SELECT * FROM orders WHERE id = {id}"` and `html"<h1>Hello {name}</h1>"` produce `Interp` (`.render()`, `.tag_name()`, `.parts()`, `.args()`, `.is_arg_tainted(i)`). `html"..."` auto-escapes HTML entities on `.render()` and `f"{html_interp}"`. Bitmunk has no built-in SQL driver; pass `sql"..."` parts and bound args to your own DB adapter.
-- **Taint & secret wrappers**: `Untrusted<T>` enforces explicit sanitization; `Secret<T>` prevents accidental logging/serialization outside `Secret.expose` (`uses { secret.expose }`).
-- **Capability DI, `defer`, money & HTTP**: `uses { ... }` modules, LIFO `defer`, `Decimal` (`19.99d`), `Uuid.v4()` / `Uuid.parse()`, `crypto.{sha256_hex,hmac_sha256_hex,argon2_hash,argon2_verify}`, `http.{get,post_json,request,serve}`, and `par_map`.
+- **Taint & secret wrappers**: `Untrusted<T>` enforces explicit sanitization; `Secret<T>` prevents accidental logging/persistence/serialization outside `Secret.expose` (`uses { secret.expose }`).
+- **Capability DI, `defer`, money & HTTP**: `uses { ... }` modules, LIFO `defer`, `Decimal` (`19.99d`), `Uuid.v4()` / `Uuid.parse()`, `crypto.{sha256_hex,hmac_sha256_hex,argon2_hash,argon2_verify}`, `cache.*`, `http.{get,post_json,request,serve,req_header,req_headers}`, and `par_map`.
+
+### 7.1 Mandatory Credential Hygiene (`Secret<T>`)
+
+All API keys, `Authorization: Bearer` tokens, session cookies, webhook secrets, and signing keys MUST be typed **`Secret<Str>`** at ingress/minting boundaries via `bm_web_kit.auth`:
+- **Ingress & minting**: `req_bearer_token() -> Option<Secret<Str>>`, `req_cookie_secret(cookie_name) -> Option<Secret<Str>>`, `load_signing_secret(env_opt, dev_fallback) -> Secret<Str>`, `sign_session(key, sub, exp_sec) -> Secret<Str>`, `verify_session(key, tok, now_sec) -> Option<Str>`, `issue_signed_api_key(pfx, key, key_id) -> Secret<Str>`, `verify_signed_api_key(pfx, key, tok) -> Option<Str>`.
+- **Safe egress**: `secret_masked_preview(tok) -> Str` (prefix + last 4 only), `reveal_once_json_field(field, val) -> Str`, `http_response_set_secret_cookie(status, ctype, name, tok, max_age_sec, body) -> Str` (`HttpOnly; SameSite=Lax; Cache-Control: no-store`).
+- **Static enforcement (`E_SECRET_LEAK`)**: Never pass `Secret<T>` to `println`/`eprintln`, `f"..."`, tagged strings, `cache.*`, `fs.{write_str,append_str}`, `.to_str()`, `.to_json()`, or `Json.stringify`. Unwrap only inside `Secret.expose(tok, fn(raw: Str) -> R { ... })`.
+
+### 7.2 Canonical Client/Server Protocol — Bitmunk Typed RPC (`Json.schema<T>()` + `bm_web_kit.rpc`)
+
+Prefer **Bitmunk Typed RPC** (tRPC/Connect-style) over ad-hoc REST or GraphQL for all browser ↔ server queries and mutations:
+- **Single source of truth**: `.bm` `struct`/`enum` DTOs + `where` refinements → compile-time **`Json.schema<T>() -> Str`**.
+- **One route shape**: `POST /rpc/<proc>` matched via `rpc_match_proc(raw_path)` and decoded via `Json.decode_validated<Req>(Untrusted.new(body))`.
+- **One envelope**: `{"ok":true,"proc":"<name>","data":...}` (`rpc_ok`) / `{"ok":false,"proc":"<name>","error":{"code":"...","message":"..."}}` (`rpc_err`, `rpc_validation_err`, `rpc_unauthorized`, `rpc_rate_limited`).
+- **Introspection & validating SDK**: Serve `GET /rpc/schema.json` (`rpc_schema_manifest_json`, linked from `/llms.txt`) and `GET /rpc/client.js` (`rpc_client_js`, exposing `window.rpc.call(proc, input)`, `window.rpc.procs[proc](input)`, and `window.rpc.setBearerToken(tok)`).
+- **Test header map gotcha**: Always write **`Map.new<Str, Str>()`** (never bare `Map.new()`) before `http.set_test_headers(hdrs)`.
 
 ## 8. Mandatory Container Packaging & Deployment (`bmdock`)
 

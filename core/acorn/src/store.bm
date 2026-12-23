@@ -36,6 +36,23 @@ pub fn store_has(sha: Str) -> Bool {
     return sha != "" && fs.is_dir(store_pkg_dir(sha));
 }
 
+@intent("Locate a bundled package directory under BITMUNK_HOME/packages or cwd/packages")
+pub fn store_find_bundled_pkg(dep_name: Str) -> Str {
+    if dep_name == "" || dep_name.contains("/") || dep_name.contains("..") { return ""; }
+    match env.get("BITMUNK_HOME") {
+        .Some(h) => {
+            if h != "" {
+                let cand = path_strip_slash(h) + "/packages/" + dep_name;
+                if fs.exists(cand + "/acorn.bm") { return cand; }
+            }
+        },
+        .None => {},
+    }
+    let cwd_cand = path_strip_slash(env.cwd()) + "/packages/" + dep_name;
+    if fs.exists(cwd_cand + "/acorn.bm") { return cwd_cand; }
+    return "";
+}
+
 @intent("Copy a package directory tree into the store skipping build and VCS directories")
 fn store_copy_tree(src_root: Str, dest_root: Str) -> Result<Unit, Str> {
     let files = man_sort_dedup_strs(man_collect_rel_files(src_root, "", [""]));
@@ -139,7 +156,8 @@ pub fn cmd_store(subcmd: Str, json: Bool) -> Int {
 @intent("Return built-in ecosystem catalog entries including planned platform bindings")
 pub fn builtin_catalog() -> List<CatalogEntry> {
     var out: List<CatalogEntry> = [];
-    out.push(CatalogEntry { name: "bm_web_kit", version: "0.1.0", category: "web", caps: "crypto", status: "bundled", summary: "Parameterized SQL/HTML builders, session signing, and CSRF primitives." });
+    out.push(CatalogEntry { name: "bm_json", version: "0.1.0", category: "data", caps: "", status: "bundled", summary: "Pure Bitmunk JSON encoding, escaping, and decoding helpers." });
+    out.push(CatalogEntry { name: "bm_web_kit", version: "0.3.0", category: "web", caps: "crypto,fs,secret.expose", status: "bundled", summary: "Typed RPC (rpc), Secret<Str> auth (auth), durable WAL storage (store), UI components (components), and arcade game helpers (game)." });
     out.push(CatalogEntry { name: "bmdock", version: "0.1.0", category: "container", caps: "io,fs,env,proc,crypto,net,secret.expose", status: "bundled", summary: "Scratch OCI/Docker image compiler and registry pusher written in Bitmunk." });
     out.push(CatalogEntry { name: "macos_ui", version: "0.1.0", category: "macos", caps: "io", status: "planned-binding", summary: "Native macOS AppKit/SwiftUI bindings for declarative desktop apps." });
     out.push(CatalogEntry { name: "android_sdk", version: "0.1.0", category: "android", caps: "io,fs,net", status: "planned-binding", summary: "Android NDK/Jetpack activity, intent, and UI bindings." });
@@ -203,4 +221,14 @@ test "store imports verifies lists and searches content-addressable packages" {
         .Ok(_) => { assert(false, "expected error for missing dir"); },
         .Err(e) => { assert(e.contains("does not exist"), "missing dir error"); },
     }
+    let cat = builtin_catalog();
+    assert(cat.len() >= 7, "catalog has bm_json and bundled entries");
+    assert_eq(cat[0].name, "bm_json");
+    assert_eq(cat[0].version, "0.1.0");
+    assert_eq(cat[1].name, "bm_web_kit");
+    assert_eq(cat[1].version, "0.3.0");
+    assert_eq(cat[1].caps, "crypto,fs,secret.expose");
+    assert_eq(store_find_bundled_pkg(""), "");
+    assert_eq(store_find_bundled_pkg("../escape"), "");
+    assert_eq(store_find_bundled_pkg("no_such_bundled_pkg_xyz"), "");
 }

@@ -288,7 +288,7 @@ fn tc_infer_static_method(ctx: TcCtx, ns: Str, meth: Str, args: List<BmExpr>) ->
         if meth == "exists" || meth == "is_dir" { return .TyNamed("Bool"); }
         if meth == "read_to_str" || meth == "canonicalize" { return .TyResult(str_ty, str_ty); }
         if meth == "read_bytes" { return .TyResult(.TyNamed("Bytes"), str_ty); }
-        if meth == "write_str" || meth == "write_bytes" || meth == "mkdir_all" || meth == "remove_file" || meth == "rename" || meth == "link" { return .TyResult(unit_ty, str_ty); }
+        if meth == "write_str" || meth == "append_str" || meth == "write_bytes" || meth == "mkdir_all" || meth == "remove_file" || meth == "rename" || meth == "link" { return .TyResult(unit_ty, str_ty); }
         if meth == "read_dir" { return .TyResult(.TyList(str_ty), str_ty); }
         if meth == "mtime_ms" { return .TyNamed("Int"); }
     }
@@ -299,6 +299,9 @@ fn tc_infer_static_method(ctx: TcCtx, ns: Str, meth: Str, args: List<BmExpr>) ->
     if ns == "http" {
         if meth == "get" || meth == "post_json" || meth == "request" { return .TyResult(str_ty, str_ty); }
         if meth == "serve" { return .TyResult(unit_ty, str_ty); }
+        if meth == "req_header" { return .TyOption(str_ty); }
+        if meth == "req_headers" { return .TyMap(str_ty, str_ty); }
+        if meth == "set_test_headers" || meth == "clear_test_headers" { return unit_ty; }
     }
     if ns == "env" {
         if meth == "args" { return .TyList(str_ty); }
@@ -355,9 +358,11 @@ fn tc_infer_method(ctx: TcCtx, recv: BmExpr, meth: Str, args: List<BmExpr>) -> B
     if meth == "push" || meth == "push_str" || meth == "push_html" || meth == "push_json" || meth == "set" || meth == "sort" || meth == "extend" { return .TyUnit; }
     if meth == "len" || meth == "byte_at" || meth == "find_byte" || meth == "hash" || meth == "kind" || meth == "elapsed_ms" { return .TyNamed("Int"); }
     if meth == "is_empty" || meth == "is_some" || meth == "is_none" || meth == "is_ok" || meth == "is_err" || meth == "contains" || meth == "starts_with" || meth == "ends_with" || meth == "is_arg_tainted" { return .TyNamed("Bool"); }
-    if meth == "trim" || meth == "to_lower" || meth == "html_escape" || meth == "json_escape" || meth == "json_quote" || meth == "slice" || meth == "to_str" || meth == "to_json" || meth == "stringify" || meth == "render" || meth == "tag_name" {
+    if meth == "trim" || meth == "to_lower" || meth == "to_upper" || meth == "replace" || meth == "html_escape" || meth == "json_escape" || meth == "json_quote" || meth == "slice" || meth == "to_str" || meth == "to_json" || meth == "stringify" || meth == "render" || meth == "tag_name" {
         return match rty { .TyNamed(n) => if n == "Bytes" && meth == "slice" { .TyNamed("Bytes") } else { .TyNamed("Str") }, _ => .TyNamed("Str") };
     }
+    if meth == "keys" { return match rty { .TyMap(_, _) => .TyList(.TyNamed("Str")), _ => tc_unknown() }; }
+    if meth == "remove" { return match rty { .TyMap(_, _) => .TyNamed("Bool"), _ => tc_unknown() }; }
     if meth == "char_at" { return .TyNamed("Char"); }
     if meth == "parse_int" || meth == "as_int" || meth == "find" { return .TyOption(.TyNamed("Int")); }
     if meth == "parse_float" || meth == "as_float" { return .TyOption(.TyNamed("Float")); }
@@ -419,6 +424,7 @@ fn tc_infer_expr_d(ctx: TcCtx, e: BmExpr, d: Int) -> BmType {
         .EMethodGen(recv, meth, targs, _) => {
             let ns = match recv { .EIdent(n) => n, _ => "" };
             if (ns == "Json" || ns == "json") && meth == "decode_validated" && targs.len() >= 2 { return .TyResult(targs[1], .TyNamed("Str")); }
+            if (ns == "Json" || ns == "json") && meth == "schema" && targs.len() >= 2 { return .TyNamed("Str"); }
             if ns == "List" && meth == "new" && targs.len() >= 2 { return .TyList(targs[1]); }
             if ns == "Map" && meth == "new" && targs.len() >= 3 { return .TyMap(targs[1], targs[2]); }
             if ns == "Set" && meth == "new" && targs.len() >= 2 { return .TySet(targs[1]); }

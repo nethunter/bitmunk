@@ -1,0 +1,148 @@
+module types uses {}
+
+@intent("Request payload to initialize a daily seeded arcade run")
+pub struct StartRunReq {
+    @desc("Optional client unix timestamp in seconds; zero uses server UTC clock")
+    pub unix_sec: Int,
+} where self.unix_sec >= 0 && self.unix_sec <= 4102444800
+
+@intent("Response payload containing daily map parameters and one-time challenge token")
+pub struct StartRunResp {
+    @desc("Unique server-assigned run identifier bound to the signed challenge token")
+    pub run_id: Str,
+    @desc("Deterministic daily PRNG seed derived from UTC day")
+    pub day_seed: Int,
+    @desc("Arena grid width in logical tiles")
+    pub grid_w: Int,
+    @desc("Arena grid height in logical tiles")
+    pub grid_h: Int,
+    @desc("Round length in whole seconds")
+    pub duration_sec: Int,
+    @desc("Initial player tile X coordinate")
+    pub spawn_x: Int,
+    @desc("Initial player tile Y coordinate")
+    pub spawn_y: Int,
+    @desc("Unix timestamp in seconds when the run challenge token expires")
+    pub expires_at: Int,
+    @desc("One-time HMAC-signed challenge token authorizing score submission")
+    pub challenge_token: Str,
+} where self.grid_w >= 1 && self.grid_h >= 1 && self.duration_sec >= 1
+
+@intent("Request payload for submitting a finished run score for anti-cheat verification")
+pub struct SubmitScoreReq {
+    @desc("Player handle shown on the leaderboard")
+    pub player: Str,
+    @desc("Total acorn value units collected during the run")
+    pub collected: Int,
+    @desc("Bonus points accumulated from consecutive combos and golden acorns")
+    pub combo_bonus: Int,
+    @desc("Total simulation ticks elapsed at 60Hz")
+    pub elapsed_ticks: Int,
+    @desc("Total score claimed by the game client")
+    pub claimed_score: Int,
+    @desc("Optional challenge token when Authorization Bearer header is not sent")
+    pub challenge_token: Str,
+} where self.player.trim().len() >= 1 && self.player.len() <= 24 && self.collected >= 0 && self.combo_bonus >= 0 && self.elapsed_ticks >= 0 && self.claimed_score >= 0
+
+@intent("Response payload summarizing anti-cheat validation and leaderboard placement")
+pub struct SubmitScoreResp {
+    @desc("Whether the score passed server-side verified anti-cheat checks")
+    pub accepted: Bool,
+    @desc("Human-readable verification outcome message")
+    pub reason: Str,
+    @desc("Leaderboard rank starting at 1, or 0 when rejected")
+    pub rank: Int,
+    @desc("Score recorded for this run")
+    pub score: Int,
+    @desc("Highest score currently on the leaderboard")
+    pub best_score: Int,
+    @desc("Sanitized player handle")
+    pub player: Str,
+    @desc("Run identifier verified from the signed challenge token")
+    pub run_id: Str,
+    @desc("Confirms the server enforced statically verified QF-LIA bounds")
+    pub verified_static: Bool,
+}
+
+@intent("Request payload to fetch top entries from the ranked leaderboard")
+pub struct LeaderboardReq {
+    @desc("Maximum number of ranked entries to return between 1 and 25")
+    pub max_items: Int,
+} where self.max_items >= 1 && self.max_items <= 25
+
+@intent("Single ranked entry stored in the Acorn Rush leaderboard")
+pub struct LeaderboardEntry {
+    @desc("Unique run identifier or demo seed identifier")
+    pub run_id: Str,
+    @desc("Sanitized player handle")
+    pub player: Str,
+    @desc("Verified final score")
+    pub score: Int,
+    @desc("Total acorn value units collected")
+    pub collected: Int,
+    @desc("Combo bonus earned")
+    pub combo_bonus: Int,
+    @desc("Elapsed simulation ticks")
+    pub elapsed_ticks: Int,
+    @desc("Daily map seed played")
+    pub day_seed: Int,
+    @desc("Whether the score was verified on the server")
+    pub verified: Bool,
+} where self.score >= 0 && self.collected >= 0 && self.combo_bonus >= 0
+
+@intent("Response payload returning ordered top scores and daily context")
+pub struct LeaderboardResp {
+    @desc("Active deterministic daily map seed")
+    pub day_seed: Int,
+    @desc("Total number of recorded runs in the leaderboard table")
+    pub total_runs: Int,
+    @desc("Top ranked leaderboard entries in descending score order")
+    pub entries: List<LeaderboardEntry>,
+}
+
+@intent("Deterministic logical tile coordinate on the daily arena grid")
+pub struct SpawnPoint {
+    @desc("Logical tile X coordinate")
+    pub x: Int,
+    @desc("Logical tile Y coordinate")
+    pub y: Int,
+} where self.x >= 0 && self.y >= 0
+
+@intent("Deterministic daily arena layout generated from UTC day seed")
+pub struct DailyMap {
+    @desc("Positive daily PRNG seed")
+    pub day_seed: Int,
+    @desc("Logical grid width in tiles")
+    pub grid_w: Int,
+    @desc("Logical grid height in tiles")
+    pub grid_h: Int,
+    @desc("Player spawn tile X coordinate")
+    pub spawn_x: Int,
+    @desc("Player spawn tile Y coordinate")
+    pub spawn_y: Int,
+    @desc("Round duration in seconds")
+    pub duration_sec: Int,
+    @desc("Initial owl hazard patrol anchors")
+    pub hazards: List<SpawnPoint>,
+} where self.grid_w >= 1 && self.grid_h >= 1 && self.duration_sec >= 1
+
+test "DTO schemas and where refinements validate Acorn Rush contracts" {
+    let start_schema = Json.schema<StartRunReq>();
+    let submit_schema = Json.schema<SubmitScoreReq>();
+    let lb_schema = Json.schema<LeaderboardReq>();
+    assert(start_schema.contains("unix_sec"));
+    assert(submit_schema.contains("claimed_score") && submit_schema.contains("challenge_token"));
+    assert(lb_schema.contains("max_items"));
+    let ok_req = Json.decode_validated<SubmitScoreReq>(
+        Untrusted.new("{\"player\":\"nova\",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":150,\"challenge_token\":\"tok\"}"),
+    );
+    assert(ok_req.is_ok());
+    let bad_req = Json.decode_validated<SubmitScoreReq>(
+        Untrusted.new("{\"player\":\"  \",\"collected\":10,\"combo_bonus\":50,\"elapsed_ticks\":900,\"claimed_score\":150,\"challenge_token\":\"tok\"}"),
+    );
+    assert(bad_req.is_err());
+    let bad_lb = Json.decode_validated<LeaderboardReq>(Untrusted.new("{\"max_items\":99}"));
+    assert(bad_lb.is_err());
+    let pt = SpawnPoint { x: 4, y: 7 };
+    assert(f"{pt}".contains("\"x\":4") && f"{pt}".contains("\"y\":7"));
+}

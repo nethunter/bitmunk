@@ -1,0 +1,45 @@
+module main uses { io, env, net, fs, crypto, secret.expose }
+import bm_web_kit.http;
+import router;
+
+@intent("Return true when dry-run mode is enabled via environment variable")
+fn is_dry_run(raw_opt: Option<Str>) -> Bool {
+    return match raw_opt {
+        .Some(v) => v.trim() == "1" || v.trim().to_lower() == "true",
+        .None => false,
+    };
+}
+
+@intent("Start the Acorn Rush HTTP server or execute dry-run self-check")
+pub fn main() -> Int {
+    bootstrap_state();
+    let host = resolve_host_opt(env.get("HOST"), "127.0.0.1");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
+    if is_dry_run(env.get("BM_DRY_RUN")) {
+        let health = handle_request("GET", "/health", "");
+        let seed = current_day_seed(0);
+        println(f"acorn-rush dry-run ok host={host} port={port} day_seed={seed}");
+        if health.contains("\"ok\":true") {
+            return 0;
+        }
+        return 1;
+    }
+    println(f"acorn-rush listening on http://{host}:{port}");
+    match http.serve(host, port, handle_request) {
+        .Ok(_) => {
+            return 0;
+        },
+        .Err(err) => {
+            eprintln(f"server error: {err}");
+            return 1;
+        },
+    }
+}
+
+test "is_dry_run detects enabled and disabled env flags" {
+    assert(is_dry_run(.Some("1")));
+    assert(is_dry_run(.Some(" true ")));
+    assert(!is_dry_run(.Some("0")));
+    assert(!is_dry_run(.Some("")));
+    assert(!is_dry_run(.None));
+}

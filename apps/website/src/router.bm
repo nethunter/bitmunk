@@ -176,7 +176,7 @@ test "router serves html, llms.txt, assets, runtime, JSON APIs, HTML fragments, 
     assert(handle_http_request("GET", "/api/acorn/package?name=does_not_exist", "").contains("404 Not Found"));
     assert(handle_http_request("GET", "/api/acorn/package?format=html&name=does_not_exist", "").contains("Package not found"));
 
-    let ver_body = "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto\",\"lock_hash\":\"\"}";
+    let ver_body = "{\"package_name\":\"bm_web_kit\",\"allow_uses\":\"crypto,fs,secret.expose\",\"lock_hash\":\"\"}";
     assert(handle_http_request("POST", "/api/acorn/verify", ver_body).contains("\"verified\":true"));
     assert(handle_http_request("POST", "/api/acorn/verify?format=html", ver_body).contains("text/html; charset=utf-8"));
     let miss = handle_http_request("GET", "/nope", "");

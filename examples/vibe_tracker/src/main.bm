@@ -1,0 +1,22 @@
+module main uses { io, env, net, fs, crypto, secret.expose }
+import router;
+import bm_web_kit.http;
+
+@intent("Run PulseTrack HTTP server or emit health JSON under BM_DRY_RUN=1")
+pub fn main() -> Int {
+    let _seeded = bootstrap_store();
+    if env.get("BM_DRY_RUN").is_some() {
+        println(handle_request("GET", "/health", ""));
+        return 0;
+    }
+    let host = resolve_host_opt(env.get("HOST"), "0.0.0.0");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
+    println("PulseTrack listening on http://" + host + ":" + Str.from_int(port));
+    return match http.serve(host, port, handle_request) {
+        .Ok(_) => 0,
+        .Err(err) => {
+            eprintln(err);
+            yield 1;
+        },
+    };
+}
