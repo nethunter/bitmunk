@@ -1,0 +1,220 @@
+module acorn.templates_macos uses {}
+
+import scan
+
+@intent("Convert a single ASCII character to uppercase if lowercase")
+fn mac_upper_ch(ch: Str) -> Str {
+    let lo = "abcdefghijklmnopqrstuvwxyz";
+    let hi = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    var i = 0;
+    while i < 26 {
+        if lo.slice(i, i + 1) == ch { return hi.slice(i, i + 1); }
+        i = i + 1;
+    }
+    return ch;
+}
+
+@intent("Mangle a package name to a valid C identifier fragment")
+pub fn mac_c_ident(s: Str) -> Str {
+    let ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        if ok.contains(ch) { sb.push(ch); } else { sb.push("_"); }
+        i = i + 1;
+    }
+    let out = sb.finish();
+    if out == "" { return "app"; }
+    return out;
+}
+
+@intent("Convert a package name into PascalCase for Swift module and type names")
+pub fn mac_pascal(s: Str) -> Str {
+    let sb = StrBuf.new();
+    var cap = true;
+    var i = 0;
+    while i < s.len() {
+        let ch = s.slice(i, i + 1);
+        if ch == "_" || ch == "-" || ch == "." || ch == " " {
+            cap = true;
+        } else if cap {
+            sb.push(mac_upper_ch(ch));
+            cap = false;
+        } else {
+            sb.push(ch);
+        }
+        i = i + 1;
+    }
+    let out = sb.finish();
+    if out == "" { return "BitmunkApp"; }
+    return out;
+}
+
+@intent("Generate Bitmunk src/lib.bm core with @export SwiftUI reducer and inline tests")
+fn mac_lib_bm(pkg_name: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("module lib uses {}\n\n");
+    sb.push("@desc(\"Immutable macOS window state validated by Bitmunk where invariants\")\n");
+    sb.push("pub struct WindowState {\n");
+    sb.push("    @desc(\"Window display title\")\n    pub title: Str,\n");
+    sb.push("    @desc(\"Non-negative counter value\")\n    pub counter: Int,\n");
+    sb.push("    @desc(\"Whether the SwiftUI sidebar is visible\")\n    pub sidebar_open: Bool,\n");
+    sb.push("} where self.title != \"\" && self.counter >= 0\n\n");
+    sb.push("@desc(\"UI actions dispatched from the SwiftUI shell into the Bitmunk core\")\n");
+    sb.push("pub enum UiAction {\n    Increment,\n    Decrement,\n    ToggleSidebar,\n    SetTitle(Str),\n    Reset,\n}\n\n");
+    sb.push("@intent(\"Create initial validated WindowState for the SwiftUI shell\")\n@export\n");
+    sb.push("pub fn initial_window(title: Str) -> Result<WindowState, Str> {\n");
+    sb.push("    let clean = title.trim();\n");
+    sb.push("    if clean == \"\" { return .Err(\"window title cannot be empty\"); }\n");
+    sb.push("    return .Ok(WindowState { title: clean, counter: 0, sidebar_open: true });\n}\n\n");
+    sb.push("@intent(\"Reduce a UiAction into the next validated WindowState\")\n@export\n");
+    sb.push("pub fn reduce_window(state: WindowState, action: UiAction) -> Result<WindowState, Str> {\n");
+    sb.push("    return match action {\n");
+    sb.push("        .Increment => .Ok(WindowState { title: state.title, counter: state.counter + 1, sidebar_open: state.sidebar_open }),\n");
+    sb.push("        .Decrement => if state.counter <= 0 { .Err(\"counter cannot go below zero\") } else { .Ok(WindowState { title: state.title, counter: state.counter - 1, sidebar_open: state.sidebar_open }) },\n");
+    sb.push("        .ToggleSidebar => .Ok(WindowState { title: state.title, counter: state.counter, sidebar_open: !state.sidebar_open }),\n");
+    sb.push("        .SetTitle(next) => if next.trim() == \"\" { .Err(\"window title cannot be empty\") } else { .Ok(WindowState { title: next.trim(), counter: state.counter, sidebar_open: state.sidebar_open }) },\n");
+    sb.push("        .Reset => .Ok(WindowState { title: state.title, counter: 0, sidebar_open: state.sidebar_open }),\n");
+    sb.push("    };\n}\n\n");
+    sb.push("@intent(\"Render a concise status summary string for the macOS sidebar\")\n@export\n");
+    sb.push("pub fn render_summary(state: WindowState) -> Str {\n");
+    sb.push("    return f\"window({state.title}):count={state.counter}\";\n}\n\n");
+    sb.push("test \"macos core reducer enforces invariants and updates state\" {\n");
+    sb.push("    match initial_window(\"\") {\n        .Ok(_) => assert(false, \"empty title should fail\"),\n        .Err(e) => assert(e.contains(\"empty\")),\n    }\n");
+    sb.push("    match initial_window(\"" + pn + "\") {\n        .Err(e) => assert(false, e),\n        .Ok(s0) => {\n");
+    sb.push("            assert_eq(s0.counter, 0);\n");
+    sb.push("            match reduce_window(s0, .Decrement) {\n                .Ok(_) => assert(false, \"negative counter rejected\"),\n                .Err(e) => assert(e.contains(\"below zero\")),\n            }\n");
+    sb.push("            match reduce_window(s0, .Increment) {\n                .Err(e) => assert(false, e),\n                .Ok(s1) => {\n");
+    sb.push("                    assert_eq(s1.counter, 1);\n");
+    sb.push("                    assert(render_summary(s1).contains(\"count=1\"));\n");
+    sb.push("                    match reduce_window(s1, .SetTitle(\"Renamed\")) {\n                        .Err(e) => assert(false, e),\n                        .Ok(s2) => assert_eq(s2.title, \"Renamed\"),\n                    }\n");
+    sb.push("                    match reduce_window(s1, .ToggleSidebar) {\n                        .Err(e) => assert(false, e),\n                        .Ok(s3) => assert_eq(s3.sidebar_open, false),\n                    }\n");
+    sb.push("                    match reduce_window(s1, .Reset) {\n                        .Err(e) => assert(false, e),\n                        .Ok(s4) => assert_eq(s4.counter, 0),\n                    }\n");
+    sb.push("                },\n            }\n        },\n    }\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate SwiftPM Package.swift linking the Bitmunk static library and C bridge")
+fn mac_package_swift(pkg_id: Str, pascal: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("// swift-tools-version: 5.9\nimport PackageDescription\n\n");
+    sb.push("let package = Package(\n");
+    sb.push("    name: \"" + pascal + "App\",\n");
+    sb.push("    platforms: [.macOS(.v13)],\n");
+    sb.push("    products: [\n        .executable(name: \"" + pascal + "App\", targets: [\"" + pascal + "App\"])\n    ],\n");
+    sb.push("    targets: [\n");
+    sb.push("        .target(\n            name: \"" + pascal + "C\",\n            path: \"Sources/" + pascal + "C\",\n            publicHeadersPath: \"include\"\n        ),\n");
+    sb.push("        .executableTarget(\n            name: \"" + pascal + "App\",\n            dependencies: [\"" + pascal + "C\"],\n            path: \"Sources/" + pascal + "App\",\n");
+    sb.push("            linkerSettings: [\n                .unsafeFlags([\"-L../target\", \"-l" + pkg_id + "\"]),\n                .linkedFramework(\"Security\"),\n                .linkedFramework(\"CoreFoundation\")\n            ]\n        )\n    ]\n)\n");
+    return sb.finish();
+}
+
+@intent("Generate SwiftUI App.swift entrypoint for the macOS shell")
+fn mac_app_swift(pascal: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("import SwiftUI\n\n@main\nstruct " + pascal + "App: App {\n");
+    sb.push("    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n");
+    sb.push("        .defaultSize(width: 760, height: 480)\n    }\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate SwiftUI ContentView.swift driving state through the generated Bitmunk bridge")
+fn mac_content_view_swift(pkg_name: Str, pascal: Str) -> Str {
+    let pn = man_escape_str(pkg_name);
+    let sb = StrBuf.new();
+    sb.push("import SwiftUI\n\nstruct ContentView: View {\n");
+    sb.push("    @State private var state: WindowState\n");
+    sb.push("    @State private var titleDraft: String\n");
+    sb.push("    @State private var errorMessage: String? = nil\n\n");
+    sb.push("    init() {\n");
+    sb.push("        let initial = (try? " + pascal + "Core.initialWindow(title: \"" + pn + "\")) ?? WindowState(title: \"" + pn + "\", counter: 0, sidebarOpen: true)\n");
+    sb.push("        _state = State(initialValue: initial)\n");
+    sb.push("        _titleDraft = State(initialValue: initial.title)\n    }\n\n");
+    sb.push("    private func dispatch(_ action: UiAction) {\n");
+    sb.push("        do {\n            state = try " + pascal + "Core.reduceWindow(state: state, action: action)\n");
+    sb.push("            titleDraft = state.title\n            errorMessage = nil\n");
+    sb.push("        } catch {\n            errorMessage = error.localizedDescription\n        }\n    }\n\n");
+    sb.push("    var body: some View {\n");
+    sb.push("        NavigationSplitView {\n");
+    sb.push("            List {\n");
+    sb.push("                Section(\"Bitmunk Core\") {\n");
+    sb.push("                    Label((try? " + pascal + "Core.renderSummary(state: state)) ?? state.title, systemImage: \"cpu\")\n");
+    sb.push("                    Toggle(\"Sidebar Open\", isOn: Binding(get: { state.sidebarOpen }, set: { _ in dispatch(.toggleSidebar) }))\n");
+    sb.push("                }\n                Section(\"Actions\") {\n");
+    sb.push("                    Button(\"Reset Counter\", role: .destructive) { dispatch(.reset) }\n");
+    sb.push("                }\n            }\n            .navigationSplitViewColumnWidth(min: 200, ideal: 240)\n");
+    sb.push("        } detail: {\n            VStack(spacing: 20) {\n");
+    sb.push("                Text(state.title).font(.largeTitle.bold())\n");
+    sb.push("                Text(\"\\(state.counter)\").font(.system(size: 64, weight: .semibold, design: .rounded)).monospacedDigit()\n");
+    sb.push("                HStack(spacing: 12) {\n");
+    sb.push("                    Button(\"Decrement\") { dispatch(.decrement) }.buttonStyle(.bordered)\n");
+    sb.push("                    Button(\"Increment\") { dispatch(.increment) }.buttonStyle(.borderedProminent)\n");
+    sb.push("                }\n                HStack(spacing: 8) {\n");
+    sb.push("                    TextField(\"Window title\", text: $titleDraft).textFieldStyle(.roundedBorder).frame(maxWidth: 260)\n");
+    sb.push("                    Button(\"Rename\") { dispatch(.setTitle(titleDraft)) }\n                }\n");
+    sb.push("                if let err = errorMessage {\n");
+    sb.push("                    Label(err, systemImage: \"exclamationmark.triangle.fill\").foregroundStyle(.red).padding(8)\n                }\n");
+    sb.push("            }\n            .padding(32)\n            .frame(maxWidth: .infinity, maxHeight: .infinity)\n        }\n    }\n}\n");
+    return sb.finish();
+}
+
+@intent("Generate macos/build.sh helper script that builds Bitmunk static lib, Swift bridge, and optional .app bundle")
+fn mac_build_sh(pkg_id: Str, pascal: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("#!/usr/bin/env bash\nset -euo pipefail\nROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n");
+    sb.push("cd \"$ROOT\"\n");
+    sb.push("acorn build . --lib --release \\\n");
+    sb.push("  --c-module \"" + pascal + "C\" \\\n");
+    sb.push("  --emit-header \"macos/Sources/" + pascal + "C/include/" + pkg_id + ".h\" \\\n");
+    sb.push("  --emit-swift \"macos/Sources/" + pascal + "App/BitmunkBridge.swift\"\n");
+    sb.push("swift build -c release --package-path macos\n");
+    sb.push("if [[ \"${1:-}\" == \"--app\" ]]; then\n");
+    sb.push("  APP=\"target/" + pascal + ".app\"\n");
+    sb.push("  mkdir -p \"$APP/Contents/MacOS\" \"$APP/Contents/Resources\"\n");
+    sb.push("  cp \"macos/.build/release/" + pascal + "App\" \"$APP/Contents/MacOS/" + pascal + "App\"\n");
+    sb.push("  cat > \"$APP/Contents/Info.plist\" <<EOF\n");
+    sb.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n");
+    sb.push("  <key>CFBundleExecutable</key><string>" + pascal + "App</string>\n");
+    sb.push("  <key>CFBundleIdentifier</key><string>dev.bitmunk." + pkg_id + "</string>\n");
+    sb.push("  <key>CFBundleName</key><string>" + pascal + "</string>\n");
+    sb.push("  <key>CFBundlePackageType</key><string>APPL</string>\n");
+    sb.push("  <key>CFBundleShortVersionString</key><string>0.1.0</string>\n");
+    sb.push("  <key>LSMinimumSystemVersion</key><string>13.0</string>\n");
+    sb.push("  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\nEOF\n");
+    sb.push("  echo \"built macOS app bundle: $APP\"\nfi\n");
+    return sb.finish();
+}
+
+@intent("Return all scaffold file path/content pairs for the macos-ui SwiftUI shell template")
+pub fn tpl_macos_swiftui_files(pkg_name: Str) -> List<Str> {
+    let pkg_id = mac_c_ident(pkg_name);
+    let pascal = mac_pascal(pkg_id);
+    let c_dir = "macos/Sources/" + pascal + "C";
+    let app_dir = "macos/Sources/" + pascal + "App";
+    let placeholder_h = "/* Run ./macos/build.sh (or acorn build --lib) to regenerate */\n#ifndef BM_PLACEHOLDER_H\n#define BM_PLACEHOLDER_H\n#include <stdint.h>\n#include <stdbool.h>\nvoid " + pkg_id + "_init(void);\nvoid " + pkg_id + "_free_str(char* ptr);\n#endif\n";
+    let mm = "module " + pascal + "C {\n    header \"" + pkg_id + ".h\"\n    export *\n}\n";
+    var out: List<Str> = [""];
+    out.push("src/lib.bm"); out.push(mac_lib_bm(pkg_name));
+    out.push("macos/Package.swift"); out.push(mac_package_swift(pkg_id, pascal));
+    out.push(c_dir + "/shim.c"); out.push("void __bm_spm_shim_" + pkg_id + "(void) {}\n");
+    out.push(c_dir + "/include/" + pkg_id + ".h"); out.push(placeholder_h);
+    out.push(c_dir + "/include/module.modulemap"); out.push(mm);
+    out.push(app_dir + "/App.swift"); out.push(mac_app_swift(pascal));
+    out.push(app_dir + "/ContentView.swift"); out.push(mac_content_view_swift(pkg_name, pascal));
+    out.push("macos/build.sh"); out.push(mac_build_sh(pkg_id, pascal));
+    return out;
+}
+
+test "templates_macos builds SwiftUI package, C bridge, and Bitmunk core files" {
+    assert_eq(mac_c_ident("my-mac app"), "my_mac_app");
+    assert_eq(mac_pascal("my_mac-app"), "MyMacApp");
+    let pairs = tpl_macos_swiftui_files("my-mac");
+    assert_eq(pairs.len(), 17);
+    assert_eq(pairs[1], "src/lib.bm");
+    assert(pairs[2].contains("@export") && pairs[2].contains("reduce_window"), "lib.bm exports reducer");
+    assert(pairs[4].contains("MyMacC") && pairs[4].contains("-lmy_mac"), "Package.swift links static lib");
+    assert(pairs[14].contains("NavigationSplitView") && pairs[14].contains("MyMacCore.reduceWindow"), "SwiftUI view calls bridge");
+    assert(pairs[16].contains("acorn build . --lib --release"), "build.sh runs acorn build --lib");
+}

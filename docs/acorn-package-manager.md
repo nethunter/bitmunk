@@ -97,7 +97,7 @@ Run `acorn templates` to list built-in starters, and `acorn new <dir> --template
 | `lib` | cross-platform | `none` | Pure library package (`--lib`, zero capabilities). |
 | `web` | server | `none` | HTTP server starter calling `http.serve("0.0.0.0", 8080, handle_request)` with raw `HTTP/1.1` responses. |
 | `ai-agent` | ai | `cascade` | Typed `decide<Queue>(context, question)` triage agent with deterministic `with mock` tests. |
-| `macos-ui` | macOS | `none` | Declarative AppKit/SwiftUI window & action reducer ready for the `macos_ui` binding package. |
+| `macos-ui` | macOS | `none` | SwiftUI macOS shell (`macos/Package.swift`, `App.swift`, `ContentView.swift`, `build.sh`) backed by an `@export` Bitmunk static library and generated Swift bridge. |
 | `android-app` | Android | `none` | Activity lifecycle, deep-link intent router & state starter ready for the `android_sdk` binding package. |
 | `ffi-binding` | native | `none` | C / Objective-C / JNI platform binding library contract starter (`include/binding.h` + `src/lib.bm`). |
 | **`tracker`** | web-app | `none` | **Vibe quick-start:** Habit & focus tracker with Typed RPC, WAL store, and `@verified` streak math (`bm_web_kit`, `bm_json`). |
@@ -125,7 +125,7 @@ Run `acorn templates` to list built-in starters, and `acorn new <dir> --template
 | `acorn store [status\|path] [--json]` | Inspect the local content-addressable store location and Merkle integrity. |
 | `acorn check [path] [--json] [--allow-untested] [--only <prefix>] [--allow-holes] [--no-cache] [--step-limit <N>] [--unlocked]` | Delegate to `bitmunk check` (verifies dependencies and runs all static compiler gates). |
 | `acorn test [path] [--live-ai] [--json] [--allow-untested] [--unlocked]` | Delegate to `bitmunk test` (verifies dependencies and executes inline TDD tests). |
-| `acorn build [path] [-o <out>] [--release] [--static] [--docker] [-t/--tag <ref>] [--oci-layout <dir>] [--load] [--push] [--insecure] [--port <p/tcp>] [--user <uid:gid>] [--allow-proc] [--ai-profile <p>] [--no-liveness] [--skip-tests] [--allow-untested] [--only <prefix>] [--allow-holes] [--no-cache] [--step-limit <N>] [--unlocked] [--emit-c/--emit-llvm/--emit-asm <file>] [--json]` | Delegate to `bitmunk build`. |
+| `acorn build [path] [-o <out>] [--release] [--static] [--lib] [--no-bundle-rt] [--arch <arch>] [--c-module <name>] [--docker] [-t/--tag <ref>] [--oci-layout <dir>] [--load] [--push] [--insecure] [--port <p/tcp>] [--user <uid:gid>] [--allow-proc] [--ai-profile <p>] [--no-liveness] [--skip-tests] [--allow-untested] [--only <prefix>] [--allow-holes] [--no-cache] [--step-limit <N>] [--unlocked] [--emit-c/--emit-llvm/--emit-asm/--emit-header/--emit-swift <file>] [--json]` | Delegate to `bitmunk build`. |
 | `acorn run [path] [--release] [--ai-profile <p>] [--unlocked] [-- <args>...]` | Delegate to `bitmunk run`. |
 | `acorn deadcode [path] [--json] [--reset]` | Delegate to `bitmunk deadcode`. |
 | `acorn map [path] [--json]` | Delegate to `bitmunk map`. |

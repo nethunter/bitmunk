@@ -10,6 +10,7 @@ import emit_c_ctx
 import emit_c_stdlib_ext
 import emit_c_expr
 import emit_c_contracts
+import emit_c_export
 
 @intent("Emit a liveness coverage hit statement for a function entry")
 fn ec_emit_cov(sb: StrBuf, fn_idx: Int, total_sites: Int) {
@@ -278,8 +279,8 @@ fn ec_emit_app_main(sb: StrBuf, tab: SymTab, uses_ai: Bool, ai_profile: Str, liv
     sb.push("}\n");
 }
 
-@intent("Emit complete deterministic strict C11 program erasing proved checks via proved_checks")
-pub fn emit_program_c_full_proved(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, ai_profile: Str, liveness_path: Str, cov_sites: List<Str>, live_ai: Bool, json_test: Bool, proved_checks: List<Str>) -> Str {
+@intent("Emit complete deterministic strict C11 program or C ABI library when lib_pkg is non-empty")
+fn emit_program_c_core(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, ai_profile: Str, liveness_path: Str, cov_sites: List<Str>, live_ai: Bool, json_test: Bool, proved_checks: List<Str>, lib_pkg: Str) -> Str {
     let tab = ec_build_symtab(mods);
     let sb = StrBuf.new();
     if liveness_path == "" { sb.push("#define BM_NO_LIVENESS 1\n"); }
@@ -320,12 +321,27 @@ pub fn emit_program_c_full_proved(mods: List<BmModule>, uses_ai: Bool, is_test: 
         sb.push(hoist_sb.finish());
         sb.push(body_sb.finish());
         ec_emit_test_main(sb, tab, uses_ai, liveness_path, total_sites, live_ai, json_test);
+    } else if lib_pkg != "" {
+        sb.push(hoist_sb.finish());
+        sb.push(body_sb.finish());
+        ec_emit_lib_exports(sb, tab, lib_pkg, uses_ai, ai_profile);
     } else {
         sb.push(hoist_sb.finish());
         sb.push(body_sb.finish());
         ec_emit_app_main(sb, tab, uses_ai, ai_profile, liveness_path, total_sites);
     }
     return sb.finish();
+}
+
+@intent("Emit complete deterministic strict C11 program erasing proved checks via proved_checks")
+pub fn emit_program_c_full_proved(mods: List<BmModule>, uses_ai: Bool, is_test: Bool, ai_profile: Str, liveness_path: Str, cov_sites: List<Str>, live_ai: Bool, json_test: Bool, proved_checks: List<Str>) -> Str {
+    return emit_program_c_core(mods, uses_ai, is_test, ai_profile, liveness_path, cov_sites, live_ai, json_test, proved_checks, "");
+}
+
+@intent("Emit complete deterministic strict C11 static library source with @export C ABI wrappers and no main()")
+pub fn emit_program_c_lib_proved(mods: List<BmModule>, pkg_name: Str, uses_ai: Bool, ai_profile: Str, proved_checks: List<Str>) -> Str {
+    let lp = if pkg_name == "" { "bitmunk_lib" } else { pkg_name };
+    return emit_program_c_core(mods, uses_ai, false, ai_profile, "", [""], false, false, proved_checks, lp);
 }
 
 @intent("Emit complete deterministic strict C11 program with full runtime checks (no proved check erasure)")
@@ -352,6 +368,8 @@ test "emit_program_c_full produces deterministic C11 with reflection json codecs
     assert(ct.contains("bm_ai_mock_begin()"), "AI mock begin emitted");
     assert(ct.contains("bm_liveness_init("), "liveness init emitted");
     assert(ct.contains("skipped"), "live_ai test skipped when live_ai=false");
+    let clib = emit_program_c_lib_proved(mods, "demo", false, "", [""]);
+    assert(clib.contains("void demo_init(void)") && !clib.contains("int main("), "lib mode omits main");
 }
 
 test "emit_program_c_full emits hoisted trampoline for http.serve" {

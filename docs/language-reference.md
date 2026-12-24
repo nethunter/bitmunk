@@ -24,6 +24,7 @@ import bm_web_kit.sql;
   - `@live_ai` on tests that hit live AI endpoints
   - `@allow_untested` on rare functions exempt from mandatory TDD coverage
   - `@verified` and `@spec` on formally verified functions and pure spec helpers (see §9)
+  - `@export` / `@export("c_symbol")` on `pub fn` items exported to C11 static libraries (`bitmunk build --lib`) and generated Swift bridges (`--emit-swift`)
 
 ### Reserved Keywords
 

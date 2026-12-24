@@ -1,0 +1,331 @@
+module bitmunk.emit_c_export uses {}
+
+import ast
+import parser_items
+import manifest_scan
+import sema_export
+import emit_c_types
+import emit_c_json_val
+import emit_c_json
+
+@intent("Classify a Bitmunk type into its C ABI marshaling kind")
+pub fn ex_val_kind(st: SymTab, ty: BmType) -> Str {
+    return match ec_peel_alias(st, ty) {
+        .TyUnit => "unit",
+        .TyScore(_, _) => "score",
+        .TyNamed(n) => match n {
+            "Unit" => "unit",
+            "Int" => "int",
+            "Float" => "float",
+            "Bool" => "bool",
+            "Byte" => "byte",
+            "Str" => "str",
+            _ => "json",
+        },
+        _ => "json",
+    };
+}
+
+@intent("Check whether a parameter type can fail validation or JSON decoding across FFI")
+pub fn ex_param_fallible(st: SymTab, ty: BmType) -> Bool {
+    let has_al = match ty { .TyNamed(n) => ec_has_alias(st, n), _ => false };
+    if has_al { return true; }
+    let k = ex_val_kind(st, ty);
+    return k == "json" || k == "score";
+}
+
+@intent("Check whether a return type peels to Result<T, E>")
+pub fn ex_is_result_ty(st: SymTab, ty: BmType) -> Bool {
+    return match ec_peel_alias(st, ty) { .TyResult(_, _) => true, _ => false };
+}
+
+@intent("Extract the success payload type from a Result<T, E> return or return ty unchanged")
+pub fn ex_ok_ty(st: SymTab, ty: BmType) -> BmType {
+    return match ec_peel_alias(st, ty) { .TyResult(o, _) => o, _ => ty };
+}
+
+@intent("Extract the error payload type from a Result<T, E> return or Str if not Result")
+pub fn ex_err_ty(st: SymTab, ty: BmType) -> BmType {
+    return match ec_peel_alias(st, ty) { .TyResult(_, e) => e, _ => .TyNamed("Str") };
+}
+
+@intent("Determine whether an @export C wrapper requires a trailing char** out_err parameter")
+pub fn ex_fn_fallible(st: SymTab, fd: BmFnDecl) -> Bool {
+    if ex_is_result_ty(st, fd.ret_ty) { return true; }
+    var pi = 1;
+    while pi < fd.params.len() {
+        if ex_param_fallible(st, fd.params[pi].ty) { return true; }
+        pi = pi + 1;
+    }
+    return false;
+}
+
+@intent("Return the public C ABI parameter type string for a Bitmunk parameter type")
+pub fn ex_c_param_type(st: SymTab, ty: BmType) -> Str {
+    return match ex_val_kind(st, ty) {
+        "int" => "int64_t",
+        "score" => "int64_t",
+        "float" => "double",
+        "bool" => "bool",
+        "byte" => "uint8_t",
+        _ => "const char*",
+    };
+}
+
+@intent("Return the public C ABI return type string for an @export function")
+pub fn ex_c_ret_type(st: SymTab, fd: BmFnDecl) -> Str {
+    let ok_k = ex_val_kind(st, ex_ok_ty(st, fd.ret_ty));
+    let fall = ex_fn_fallible(st, fd);
+    return match ok_k {
+        "unit" => if fall { "bool" } else { "void" },
+        "int" => "int64_t",
+        "score" => "int64_t",
+        "float" => "double",
+        "bool" => "bool",
+        "byte" => "uint8_t",
+        _ => "char*",
+    };
+}
+
+@intent("Return the C zero/failure return literal matching ex_c_ret_type")
+fn ex_c_fail_ret(st: SymTab, fd: BmFnDecl) -> Str {
+    let ok_k = ex_val_kind(st, ex_ok_ty(st, fd.ret_ty));
+    return match ok_k {
+        "unit" => "false",
+        "int" => "0",
+        "score" => "0",
+        "float" => "0.0",
+        "bool" => "false",
+        "byte" => "0",
+        _ => "NULL",
+    };
+}
+
+@intent("Format the public C parameter list for an @export function prototype or definition")
+fn ex_c_param_list(st: SymTab, fd: BmFnDecl) -> Str {
+    let sb = StrBuf.new();
+    let fall = ex_fn_fallible(st, fd);
+    var count = 0;
+    var pi = 1;
+    while pi < fd.params.len() {
+        let pr = fd.params[pi];
+        if count > 0 { sb.push(", "); }
+        let suffix = if ex_val_kind(st, pr.ty) == "json" { "_json" } else { "" };
+        sb.push(ex_c_param_type(st, pr.ty) + " " + se_c_ident_part(pr.name) + suffix);
+        count = count + 1;
+        pi = pi + 1;
+    }
+    if fall {
+        if count > 0 { sb.push(", "); }
+        sb.push("char** out_err");
+        count = count + 1;
+    }
+    if count == 0 { return "void"; }
+    return sb.finish();
+}
+
+@intent("Emit a static JSON decoder helper function for one composite @export parameter")
+fn ex_emit_param_decoder(sb: StrBuf, st: SymTab, sym: Str, pi: Int, pr: BmParam) {
+    let ct = ec_c_type_st(st, pr.ty);
+    let fnm = "__bm_ex_dec_" + sym + "_" + Str.from_int(pi);
+    sb.push("static bool " + fnm + "(const char* _raw, " + ct + "* _out, BmStr* _err) {\n");
+    sb.push("    BmStr _s = bm_str_from_cstr(_raw ? _raw : \"null\");\n");
+    sb.push("    BmJson* _j = bm_json_parse(_s, _err);\n");
+    sb.push("    if (!_j) return false;\n");
+    ec_json_decode_val(sb, st, "_j", "(*_out)", pr.ty, pr.name, 0);
+    sb.push("    return true;\n}\n\n");
+}
+
+@intent("Emit parameter conversion and validation statements inside an @export C wrapper")
+fn ex_emit_param_conv(sb: StrBuf, st: SymTab, sym: Str, fd: BmFnDecl, fail_ret: Str) {
+    var pi = 1;
+    while pi < fd.params.len() {
+        let pr = fd.params[pi];
+        let k = ex_val_kind(st, pr.ty);
+        let p_c = se_c_ident_part(pr.name) + if k == "json" { "_json" } else { "" };
+        let a_c = "_a_" + Str.from_int(pi);
+        let ct = ec_c_type_st(st, pr.ty);
+        let z = ec_zero_val_st(st, pr.ty);
+        let al_name = match pr.ty { .TyNamed(n) => if ec_has_alias(st, n) { n } else { "" }, _ => "" };
+        if k == "json" {
+            let dec_fn = "__bm_ex_dec_" + sym + "_" + Str.from_int(pi);
+            sb.push("    " + ct + " " + a_c + " = " + z + ";\n");
+            sb.push("    if (!" + dec_fn + "(" + p_c + ", &" + a_c + ", &_err)) { if (out_err) *out_err = __bm_dup_cstr(_err); bm_request_arena_exit(); return " + fail_ret + "; }\n");
+        } else if k == "str" {
+            sb.push("    BmStr " + a_c + " = bm_str_from_cstr(" + p_c + " ? " + p_c + " : \"\");\n");
+        } else {
+            sb.push("    " + ct + " " + a_c + " = " + p_c + ";\n");
+        }
+        if k == "score" {
+            match ec_peel_alias(st, pr.ty) {
+                .TyScore(lo, hi) => {
+                    sb.push("    if (!" + ec_val_score_name(lo, hi) + "(&" + a_c + ", &_err)) { if (out_err) *out_err = __bm_dup_cstr(_err); bm_request_arena_exit(); return " + fail_ret + "; }\n");
+                },
+                _ => {},
+            }
+        }
+        if al_name != "" && k != "json" {
+            sb.push("    if (!" + ec_val_name(al_name) + "(&" + a_c + ", &_err)) { if (out_err) *out_err = __bm_dup_cstr(_err); bm_request_arena_exit(); return " + fail_ret + "; }\n");
+        }
+        pi = pi + 1;
+    }
+}
+
+@intent("Emit return value conversion and arena cleanup inside an @export C wrapper")
+fn ex_emit_ret_conv(sb: StrBuf, st: SymTab, fd: BmFnDecl, val_c: Str) {
+    let ok_t = ex_ok_ty(st, fd.ret_ty);
+    let ok_k = ex_val_kind(st, ok_t);
+    let fall = ex_fn_fallible(st, fd);
+    if ok_k == "unit" {
+        sb.push("    bm_request_arena_exit();\n");
+        if fall { sb.push("    return true;\n"); } else { sb.push("    return;\n"); }
+        return;
+    }
+    if ok_k == "str" {
+        sb.push("    char* _out = __bm_dup_cstr(" + val_c + ");\n");
+        sb.push("    bm_request_arena_exit();\n    return _out;\n");
+        return;
+    }
+    if ok_k == "json" {
+        sb.push("    BmStrBuf* _sb = bm_strbuf_with_cap(128ULL);\n");
+        ec_json_write_val(sb, st, val_c, ok_t, 0);
+        sb.push("    BmStr _js = bm_strbuf_finish(_sb); bm_strbuf_free(_sb);\n");
+        sb.push("    char* _out = __bm_dup_cstr(_js); bm_str_release(_js);\n");
+        sb.push("    bm_request_arena_exit();\n    return _out;\n");
+        return;
+    }
+    sb.push("    bm_request_arena_exit();\n    return " + val_c + ";\n");
+}
+
+@intent("Emit one exported C ABI wrapper function body and any required param decoders")
+fn ex_emit_one_export(sb: StrBuf, st: SymTab, pkg_id: Str, fd: BmFnDecl) {
+    let sym = se_export_c_name(pkg_id, fd);
+    var pi = 1;
+    while pi < fd.params.len() {
+        if ex_val_kind(st, fd.params[pi].ty) == "json" {
+            ex_emit_param_decoder(sb, st, sym, pi, fd.params[pi]);
+        }
+        pi = pi + 1;
+    }
+    let cret = ex_c_ret_type(st, fd);
+    let fall = ex_fn_fallible(st, fd);
+    let fail_ret = ex_c_fail_ret(st, fd);
+    sb.push(cret + " " + sym + "(" + ex_c_param_list(st, fd) + ") {\n");
+    sb.push("    " + pkg_id + "_init();\n");
+    if fall { sb.push("    if (out_err) *out_err = NULL;\n    BmStr _err = {0};\n"); }
+    sb.push("    bm_request_arena_enter();\n");
+    ex_emit_param_conv(sb, st, sym, fd, fail_ret);
+    let asb = StrBuf.new();
+    pi = 1;
+    while pi < fd.params.len() {
+        if pi > 1 { asb.push(", "); }
+        asb.push("_a_" + Str.from_int(pi));
+        pi = pi + 1;
+    }
+    let call_expr = "__bm_fn_" + ec_mangle(fd.name) + "(" + asb.finish() + ")";
+    if ex_is_result_ty(st, fd.ret_ty) {
+        let rct = ec_c_type_st(st, fd.ret_ty);
+        let ety = ex_err_ty(st, fd.ret_ty);
+        sb.push("    " + rct + " _res = " + call_expr + ";\n");
+        sb.push("    if (!_res.is_ok) {\n");
+        if ex_val_kind(st, ety) == "str" {
+            sb.push("        if (out_err) *out_err = __bm_dup_cstr(_res.data.err);\n");
+        } else {
+            sb.push("        BmStrBuf* _sb = bm_strbuf_with_cap(64ULL);\n");
+            ec_json_write_val(sb, st, "_res.data.err", ety, 0);
+            sb.push("        BmStr _es = bm_strbuf_finish(_sb); bm_strbuf_free(_sb);\n");
+            sb.push("        if (out_err) *out_err = __bm_dup_cstr(_es); bm_str_release(_es);\n");
+        }
+        sb.push("        bm_request_arena_exit();\n        return " + fail_ret + ";\n    }\n");
+        ex_emit_ret_conv(sb, st, fd, "_res.data.ok");
+    } else if ex_val_kind(st, fd.ret_ty) == "unit" {
+        sb.push("    (void)" + call_expr + ";\n");
+        ex_emit_ret_conv(sb, st, fd, "BM_UNIT");
+    } else {
+        let vct = ec_c_type_st(st, fd.ret_ty);
+        sb.push("    " + vct + " _val = " + call_expr + ";\n");
+        ex_emit_ret_conv(sb, st, fd, "_val");
+    }
+    sb.push("}\n\n");
+}
+
+@intent("Emit C11 library runtime glue and all @export C ABI wrappers instead of main()")
+pub fn ec_emit_lib_exports(sb: StrBuf, tab: SymTab, pkg_name: Str, uses_ai: Bool, ai_profile: Str) {
+    let pkg_id = if pkg_name == "" { "bitmunk_lib" } else { se_c_ident_part(pkg_name) };
+    sb.push("static _Atomic bool __bm_lib_inited = false;\n\n");
+    sb.push("static char* __bm_dup_cstr(BmStr s) {\n");
+    sb.push("    char* out = (char*)malloc((size_t)s.len + 1ULL);\n");
+    sb.push("    if (!out) return NULL;\n");
+    sb.push("    if (s.ptr && s.len > 0ULL) memcpy(out, s.ptr, (size_t)s.len);\n");
+    sb.push("    out[s.len] = '\\0';\n");
+    sb.push("    return out;\n}\n\n");
+    sb.push("void " + pkg_id + "_init(void) {\n");
+    sb.push("    if (atomic_exchange_explicit(&__bm_lib_inited, true, memory_order_acq_rel)) return;\n");
+    if uses_ai && ai_profile != "" {
+        sb.push("    bm_ai_set_compiled_profile(" + ec_bm_str(ai_profile) + ");\n");
+    }
+    sb.push("}\n\n");
+    sb.push("void " + pkg_id + "_free_str(char* ptr) {\n    if (ptr) free(ptr);\n}\n\n");
+    var fi = 1;
+    while fi < tab.fns.len() {
+        if tab.fns[fi].is_export { ex_emit_one_export(sb, tab, pkg_id, tab.fns[fi]); }
+        fi = fi + 1;
+    }
+}
+
+@intent("Emit standalone C11 public header (.h) declaring init, free_str, and all @export functions")
+pub fn emit_c_header(mods: List<BmModule>, pkg_name: Str) -> Str {
+    let tab = ec_build_symtab(mods);
+    let pkg_id = if pkg_name == "" { "bitmunk_lib" } else { se_c_ident_part(pkg_name) };
+    let guard = "BM_LIB_" + pkg_id + "_H";
+    let sb = StrBuf.new();
+    sb.push("/* Generated by bitmunk --lib (self-hosted C11 ABI header) */\n");
+    sb.push("#ifndef " + guard + "\n#define " + guard + "\n\n");
+    sb.push("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n\n");
+    sb.push("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
+    sb.push("void " + pkg_id + "_init(void);\n");
+    sb.push("void " + pkg_id + "_free_str(char* ptr);\n\n");
+    var fi = 1;
+    while fi < tab.fns.len() {
+        let fd = tab.fns[fi];
+        if fd.is_export {
+            let sym = se_export_c_name(pkg_id, fd);
+            sb.push(ex_c_ret_type(tab, fd) + " " + sym + "(" + ex_c_param_list(tab, fd) + ");\n");
+        }
+        fi = fi + 1;
+    }
+    sb.push("\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n");
+    return sb.finish();
+}
+
+@intent("Emit a Clang/SwiftPM module.modulemap referencing the generated C header")
+pub fn emit_c_modulemap(c_mod_name: Str, header_basename: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push("module " + se_c_ident_part(c_mod_name) + " {\n");
+    sb.push("    header \"" + man_escape_str(header_basename) + "\"\n");
+    sb.push("    export *\n}\n");
+    return sb.finish();
+}
+
+test "emit_c_export emits C ABI trampolines, headers, and modulemaps for scalars, structs, and Result" {
+    let src = "module lib uses {}\npub struct Win { pub title: Str, pub count: Int } where self.count >= 0\npub enum Act { Inc, Rename(Str) }\n@export pub fn add(a: Int, b: Int) -> Int { return a + b; }\n@export pub fn step(w: Win, act: Act) -> Result<Win, Str> { return .Ok(w); }\n@export(\"ping_str\") pub fn ping(s: Str) -> Str { return s; }";
+    let pr = parse_source(src, "lib.bm");
+    assert(pr.ok, "export sample parses");
+    var mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(pr.mod_val);
+    let tab = ec_build_symtab(mods);
+    let sb = StrBuf.new();
+    ec_emit_lib_exports(sb, tab, "demo-mac", false, "");
+    let c = sb.finish();
+    assert(c.contains("void demo_mac_init(void)"), "init emitted");
+    assert(c.contains("void demo_mac_free_str(char* ptr)"), "free_str emitted");
+    assert(c.contains("int64_t demo_mac_add(int64_t a, int64_t b)"), "scalar export non-fallible");
+    assert(c.contains("char* demo_mac_step(const char* w_json, const char* act_json, char** out_err)"), "composite Result export fallible");
+    assert(c.contains("char* ping_str(const char* s)"), "custom symbol export");
+    assert(c.contains("bm_request_arena_enter();") && c.contains("bm_request_arena_exit();"), "request arena wraps calls");
+    let hdr = emit_c_header(mods, "demo-mac");
+    assert(hdr.contains("void demo_mac_free_str(char* ptr);"), "header declares free_str");
+    assert(hdr.contains("char* demo_mac_step(const char* w_json, const char* act_json, char** out_err);"), "header declares step");
+    assert(!hdr.contains("bitmunk_core.h"), "header stays standalone");
+    let mm = emit_c_modulemap("DemoMacC", "demo_mac.h");
+    assert(mm.contains("module DemoMacC") && mm.contains("header \"demo_mac.h\""), "modulemap valid");
+}

@@ -6,6 +6,7 @@ import manifest
 import sema
 import emit_c
 import driver_opts
+import driver_lib
 import report
 
 @intent("Convert a 1-indexed Str list into a 0-indexed Str list for proc.exec_inherit")
@@ -350,6 +351,10 @@ pub fn drv_build(opts: BuildOpts, quiet: Bool) -> Int {
     }
     let pkg = match loaded.manifest.name != "" { true => loaded.manifest.name, false => man_infer_pkg_name(loaded.proj_dir) };
     let prof = db_compiled_ai_profile(opts, loaded.manifest.ai_profile);
+    if opts.build_lib || opts.emit_swift_path != "" || opts.emit_header_path != "" {
+        let probe_c = emit_program_c_lib_proved(loaded.all_mods, pkg, sr.uses_ai, prof, vr.proved_checks);
+        return dl_build_lib(opts, loaded, sr, vr, db_needs_full_rt(caps, sr.uses_ai, probe_c), prof, home, quiet);
+    }
     let liv_path = match eff_no_liv { true => "", false => loaded.proj_dir + "/.bitmunk/liveness.json" };
     let c_src = emit_program_c_full_proved(loaded.all_mods, sr.uses_ai, opts.is_test, prof, liv_path, sr.cov_sites, opts.live_ai, opts.json, vr.proved_checks);
     let work_c = loaded.proj_dir + "/target/.bitmunk_build/" + pkg + ".c";

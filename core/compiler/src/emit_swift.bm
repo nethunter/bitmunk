@@ -1,0 +1,483 @@
+module bitmunk.emit_swift uses {}
+
+import ast
+import parser_items
+import manifest_scan
+import sema_export
+import emit_c_types
+import emit_c_export
+
+@intent("Convert a single ASCII character to uppercase if lowercase")
+fn sw_upper_ch(ch: Str) -> Str {
+    let lo = "abcdefghijklmnopqrstuvwxyz";
+    let hi = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    var i = 0;
+    while i < 26 {
+        if lo.slice(i, i + 1) == ch { return hi.slice(i, i + 1); }
+        i = i + 1;
+    }
+    return ch;
+}
+
+@intent("Convert a single ASCII character to lowercase if uppercase")
+fn sw_lower_ch(ch: Str) -> Str {
+    let lo = "abcdefghijklmnopqrstuvwxyz";
+    let hi = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    var i = 0;
+    while i < 26 {
+        if hi.slice(i, i + 1) == ch { return lo.slice(i, i + 1); }
+        i = i + 1;
+    }
+    return ch;
+}
+
+@intent("Convert a snake_case or kebab-case identifier into PascalCase for Swift types")
+pub fn sw_pascal(s: Str) -> Str {
+    let sb = StrBuf.new();
+    var cap = true;
+    var i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        if ch == "_" || ch == "-" || ch == "." || ch == " " {
+            cap = true;
+        } else if cap {
+            sb.push(sw_upper_ch(ch));
+            cap = false;
+        } else {
+            sb.push(ch);
+        }
+        i = i + 1;
+    }
+    let out = sb.finish();
+    if out == "" { return "Bitmunk"; }
+    return out;
+}
+
+@intent("Convert a snake_case or PascalCase identifier into lowerCamelCase for Swift members")
+pub fn sw_camel(s: Str) -> Str {
+    let p = sw_pascal(s);
+    if p.len() == 0 { return "item"; }
+    return sw_lower_ch(p.slice(0, 1)) + p.slice(1, p.len());
+}
+
+@intent("Escape Swift reserved keywords with backticks when used as identifiers")
+fn sw_ident(raw: Str) -> Str {
+    let kws = "|default|class|struct|enum|func|let|var|in|return|self|Self|init|case|switch|where|import|protocol|extension|public|private|internal|static|typealias|operator|repeat|for|while|if|else|guard|defer|throw|throws|try|catch|as|is|nil|true|false|Any|Type|Error|";
+    if kws.contains("|" + raw + "|") { return "`" + raw + "`"; }
+    return raw;
+}
+
+@intent("Map a Bitmunk type to its Swift Codable and Sendable type name")
+pub fn sw_type_name(st: SymTab, ty: BmType) -> Str {
+    return match ec_peel_alias(st, ty) {
+        .TyUnit => "Void",
+        .TyScore(_, _) => "Int64",
+        .TyOption(a) => sw_type_name(st, a) + "?",
+        .TyList(a) => "[" + sw_type_name(st, a) + "]",
+        .TyUntrusted(a) => sw_type_name(st, a),
+        .TyNamed(n) => match n {
+            "Unit" => "Void",
+            "Int" => "Int64",
+            "Duration" => "Int64",
+            "Instant" => "Int64",
+            "Float" => "Double",
+            "Bool" => "Bool",
+            "Byte" => "UInt8",
+            "Str" => "String",
+            "Decimal" => "String",
+            "Uuid" => "String",
+            _ => n,
+        },
+        _ => "String",
+    };
+}
+
+@intent("Collect struct and enum names transitively referenced by a BmType")
+fn sw_collect_type_refs(st: SymTab, ty: BmType, refs_in: List<Str>, depth: Int) -> List<Str> {
+    if depth >= 12 { return refs_in; }
+    var refs = refs_in;
+    let p = ec_peel_alias(st, ty);
+    match p {
+        .TyOption(a) => { refs = sw_collect_type_refs(st, a, refs, depth + 1); },
+        .TyList(a) => { refs = sw_collect_type_refs(st, a, refs, depth + 1); },
+        .TyUntrusted(a) => { refs = sw_collect_type_refs(st, a, refs, depth + 1); },
+        .TyResult(o, e) => {
+            refs = sw_collect_type_refs(st, o, refs, depth + 1);
+            refs = sw_collect_type_refs(st, e, refs, depth + 1);
+        },
+        .TyNamed(n) => {
+            if !ec_str_list_has(refs, n) && (ec_is_struct_name(st, n) || ec_is_enum_name(st, n)) {
+                refs.push(n);
+                var si = 1;
+                while si < st.structs.len() {
+                    if st.structs[si].name == n {
+                        var fi = 1;
+                        while fi < st.structs[si].fields.len() {
+                            refs = sw_collect_type_refs(st, st.structs[si].fields[fi].ty, refs, depth + 1);
+                            fi = fi + 1;
+                        }
+                    }
+                    si = si + 1;
+                }
+                var ei = 1;
+                while ei < st.enums.len() {
+                    if st.enums[ei].name == n {
+                        var vi = 1;
+                        while vi < st.enums[ei].variants.len() {
+                            var fi = 1;
+                            while fi < st.enums[ei].variants[vi].fields.len() {
+                                refs = sw_collect_type_refs(st, st.enums[ei].variants[vi].fields[fi], refs, depth + 1);
+                                fi = fi + 1;
+                            }
+                            vi = vi + 1;
+                        }
+                    }
+                    ei = ei + 1;
+                }
+            }
+        },
+        _ => {},
+    }
+    return refs;
+}
+
+@intent("Emit a Swift Codable, Sendable, Equatable struct matching Bitmunk JSON field keys")
+fn sw_emit_struct(sb: StrBuf, st: SymTab, sd: BmStructDecl) {
+    sb.push("public struct " + sd.name + ": Codable, Sendable, Equatable {\n");
+    var fi = 1;
+    while fi < sd.fields.len() {
+        let f = sd.fields[fi];
+        let fnm = sw_ident(sw_camel(f.name));
+        sb.push("    public var " + fnm + ": " + sw_type_name(st, f.ty) + "\n");
+        fi = fi + 1;
+    }
+    sb.push("\n    public init(");
+    fi = 1;
+    while fi < sd.fields.len() {
+        let f = sd.fields[fi];
+        if fi > 1 { sb.push(", "); }
+        sb.push(sw_ident(sw_camel(f.name)) + ": " + sw_type_name(st, f.ty));
+        fi = fi + 1;
+    }
+    sb.push(") {\n");
+    fi = 1;
+    while fi < sd.fields.len() {
+        let fnm = sw_ident(sw_camel(sd.fields[fi].name));
+        sb.push("        self." + fnm + " = " + fnm + "\n");
+        fi = fi + 1;
+    }
+    sb.push("    }\n");
+    if sd.fields.len() > 1 {
+        sb.push("\n    private enum CodingKeys: String, CodingKey {\n");
+        fi = 1;
+        while fi < sd.fields.len() {
+            let f = sd.fields[fi];
+            sb.push("        case " + sw_ident(sw_camel(f.name)) + " = \"" + man_escape_str(f.name) + "\"\n");
+            fi = fi + 1;
+        }
+        sb.push("    }\n");
+    }
+    sb.push("}\n\n");
+}
+
+@intent("Check whether an enum references itself recursively in any variant field")
+fn sw_enum_is_recursive(st: SymTab, en: BmEnumDecl) -> Bool {
+    var vi = 1;
+    while vi < en.variants.len() {
+        var fi = 1;
+        while fi < en.variants[vi].fields.len() {
+            let hit = match ec_peel_alias(st, en.variants[vi].fields[fi]) { .TyNamed(n) => n == en.name, _ => false };
+            if hit { return true; }
+            fi = fi + 1;
+        }
+        vi = vi + 1;
+    }
+    return false;
+}
+
+@intent("Emit Codable encode and decode methods matching Bitmunk tagged enum JSON wire format")
+fn sw_emit_enum_codable(sb: StrBuf, st: SymTab, en: BmEnumDecl) {
+    var has_val = false;
+    var max_multi = 0;
+    var vi = 1;
+    while vi < en.variants.len() {
+        let arity = en.variants[vi].fields.len() - 1;
+        if arity == 1 { has_val = true; }
+        if arity > 1 && arity > max_multi { max_multi = arity; }
+        vi = vi + 1;
+    }
+    sb.push("\n    private enum CodingKeys: String, CodingKey {\n        case tag\n");
+    if has_val { sb.push("        case value\n"); }
+    var mi = 0;
+    while mi < max_multi { sb.push("        case f" + Str.from_int(mi) + "\n"); mi = mi + 1; }
+    sb.push("    }\n\n    public init(from decoder: Decoder) throws {\n");
+    sb.push("        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {\n");
+    sb.push("            switch raw {\n");
+    vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        if v.fields.len() == 1 {
+            sb.push("            case \"" + man_escape_str(v.name) + "\": self = ." + sw_ident(sw_camel(v.name)) + "; return\n");
+        }
+        vi = vi + 1;
+    }
+    sb.push("            default: break\n            }\n        }\n");
+    sb.push("        let c = try decoder.container(keyedBy: CodingKeys.self)\n");
+    sb.push("        let tag = try c.decode(String.self, forKey: .tag)\n");
+    sb.push("        switch tag {\n");
+    vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        let cname = sw_ident(sw_camel(v.name));
+        let arity = v.fields.len() - 1;
+        if arity == 0 {
+            sb.push("        case \"" + man_escape_str(v.name) + "\": self = ." + cname + "\n");
+        } else if arity == 1 {
+            let t0 = sw_type_name(st, v.fields[1]);
+            sb.push("        case \"" + man_escape_str(v.name) + "\": self = ." + cname + "(try c.decode(" + t0 + ".self, forKey: .value))\n");
+        } else {
+            sb.push("        case \"" + man_escape_str(v.name) + "\": self = ." + cname + "(");
+            var fi = 1;
+            while fi < v.fields.len() {
+                if fi > 1 { sb.push(", "); }
+                sb.push("try c.decode(" + sw_type_name(st, v.fields[fi]) + ".self, forKey: .f" + Str.from_int(fi - 1) + ")");
+                fi = fi + 1;
+            }
+            sb.push(")\n");
+        }
+        vi = vi + 1;
+    }
+    sb.push("        default: throw DecodingError.dataCorruptedError(forKey: .tag, in: c, debugDescription: \"unknown " + en.name + " variant: \\(tag)\")\n");
+    sb.push("        }\n    }\n\n    public func encode(to encoder: Encoder) throws {\n");
+    sb.push("        var c = encoder.container(keyedBy: CodingKeys.self)\n");
+    sb.push("        switch self {\n");
+    vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        let cname = sw_ident(sw_camel(v.name));
+        let arity = v.fields.len() - 1;
+        if arity == 0 {
+            sb.push("        case ." + cname + ": try c.encode(\"" + man_escape_str(v.name) + "\", forKey: .tag)\n");
+        } else if arity == 1 {
+            sb.push("        case ." + cname + "(let v0): try c.encode(\"" + man_escape_str(v.name) + "\", forKey: .tag); try c.encode(v0, forKey: .value)\n");
+        } else {
+            sb.push("        case ." + cname + "(");
+            var fi = 1;
+            while fi < v.fields.len() {
+                if fi > 1 { sb.push(", "); }
+                sb.push("let v" + Str.from_int(fi - 1));
+                fi = fi + 1;
+            }
+            sb.push("): try c.encode(\"" + man_escape_str(v.name) + "\", forKey: .tag)");
+            fi = 1;
+            while fi < v.fields.len() {
+                let ix = Str.from_int(fi - 1);
+                sb.push("; try c.encode(v" + ix + ", forKey: .f" + ix + ")");
+                fi = fi + 1;
+            }
+            sb.push("\n");
+        }
+        vi = vi + 1;
+    }
+    sb.push("        }\n    }\n");
+}
+
+@intent("Emit a Swift Codable, Sendable, Equatable enum matching a Bitmunk enum")
+fn sw_emit_enum(sb: StrBuf, st: SymTab, en: BmEnumDecl) {
+    let ind = if sw_enum_is_recursive(st, en) { "indirect " } else { "" };
+    sb.push("public " + ind + "enum " + en.name + ": Codable, Sendable, Equatable {\n");
+    var vi = 1;
+    while vi < en.variants.len() {
+        let v = en.variants[vi];
+        sb.push("    case " + sw_ident(sw_camel(v.name)));
+        if v.fields.len() > 1 {
+            sb.push("(");
+            var fi = 1;
+            while fi < v.fields.len() {
+                if fi > 1 { sb.push(", "); }
+                sb.push(sw_type_name(st, v.fields[fi]));
+                fi = fi + 1;
+            }
+            sb.push(")");
+        }
+        sb.push("\n");
+        vi = vi + 1;
+    }
+    sw_emit_enum_codable(sb, st, en);
+    sb.push("}\n\n");
+}
+
+@intent("Check whether a module declares I/O, network, process, or AI capabilities warranting an async wrapper")
+fn sw_mod_is_io_heavy(mods: List<BmModule>, mod_name: Str) -> Bool {
+    var mi = 1;
+    while mi < mods.len() {
+        if mods[mi].name == mod_name {
+            let cs = mods[mi].uses_caps;
+            if man_str_list_has(cs, "net") || man_str_list_has(cs, "fs") || man_str_list_has(cs, "proc") || man_str_list_has(cs, "ai.decide") || man_str_list_has(cs, "ai.answer") {
+                return true;
+            }
+        }
+        mi = mi + 1;
+    }
+    return false;
+}
+
+@intent("Emit one Swift static bridge method and optional async wrapper for an @export function")
+fn sw_emit_fn(sb: StrBuf, st: SymTab, mods: List<BmModule>, pkg_id: Str, err_type: Str, fd: BmFnDecl) {
+    let sym = se_export_c_name(pkg_id, fd);
+    let mname = sw_ident(sw_camel(fd.name));
+    let ok_t = ex_ok_ty(st, fd.ret_ty);
+    let ok_k = ex_val_kind(st, ok_t);
+    let sw_ret = sw_type_name(st, ok_t);
+    let fall = ex_fn_fallible(st, fd);
+    let does_throw = fall || ok_k == "json";
+    let psb = StrBuf.new();
+    let csb = StrBuf.new();
+    var pi = 1;
+    while pi < fd.params.len() {
+        let pr = fd.params[pi];
+        let pnm = sw_ident(sw_camel(pr.name));
+        if pi > 1 { psb.push(", "); csb.push(", "); }
+        psb.push(pnm + ": " + sw_type_name(st, pr.ty));
+        if ex_val_kind(st, pr.ty) == "json" { csb.push("_j_" + Str.from_int(pi)); } else { csb.push(pnm); }
+        pi = pi + 1;
+    }
+    if fall {
+        if fd.params.len() > 1 { csb.push(", "); }
+        csb.push("&errPtr");
+    }
+    let param_sig = psb.finish();
+    let ret_part = if ok_k == "unit" { "" } else { " -> " + sw_ret };
+    let thr_part = if does_throw { " throws" } else { "" };
+    sb.push("    public static func " + mname + "(" + param_sig + ")" + thr_part + ret_part + " {\n");
+    if fall {
+        sb.push("        var errPtr: UnsafeMutablePointer<CChar>? = nil\n");
+        sb.push("        defer { if let e = errPtr { " + pkg_id + "_free_str(e) } }\n");
+    }
+    pi = 1;
+    while pi < fd.params.len() {
+        let pr = fd.params[pi];
+        if ex_val_kind(st, pr.ty) == "json" {
+            sb.push("        let _j_" + Str.from_int(pi) + " = try encodeJSON(" + sw_ident(sw_camel(pr.name)) + ")\n");
+        }
+        pi = pi + 1;
+    }
+    let call_s = sym + "(" + csb.finish() + ")";
+    if ok_k == "unit" && !fall {
+        sb.push("        " + call_s + "\n    }\n\n");
+    } else {
+        sb.push("        let _raw = " + call_s + "\n");
+        if fall {
+            sb.push("        if let e = errPtr { throw " + err_type + ".bitmunk(String(cString: e)) }\n");
+        }
+        if ok_k == "unit" {
+            sb.push("        _ = _raw\n    }\n\n");
+        } else if ok_k == "str" {
+            sb.push("        guard let ptr = _raw else { return \"\" }\n");
+            sb.push("        defer { " + pkg_id + "_free_str(ptr) }\n");
+            sb.push("        return String(cString: ptr)\n    }\n\n");
+        } else if ok_k == "json" {
+            sb.push("        guard let ptr = _raw else { throw " + err_type + ".decoding(\"null JSON from " + sym + "\") }\n");
+            sb.push("        defer { " + pkg_id + "_free_str(ptr) }\n");
+            sb.push("        return try decodeJSON(" + sw_ret + ".self, from: String(cString: ptr))\n    }\n\n");
+        } else {
+            sb.push("        return _raw\n    }\n\n");
+        }
+    }
+    if sw_mod_is_io_heavy(mods, fd.module_name) {
+        let fargs = StrBuf.new();
+        pi = 1;
+        while pi < fd.params.len() {
+            let pnm = sw_ident(sw_camel(fd.params[pi].name));
+            if pi > 1 { fargs.push(", "); }
+            fargs.push(pnm + ": " + pnm);
+            pi = pi + 1;
+        }
+        let aw_thr = if does_throw { " async throws" } else { " async" };
+        let try_kw = if does_throw { "try " } else { "" };
+        sb.push("    public static func " + sw_ident(sw_camel(fd.name) + "Async") + "(" + param_sig + ")" + aw_thr + ret_part + " {\n");
+        sb.push("        " + try_kw + "await Task.detached(priority: .userInitiated) {\n");
+        sb.push("            " + try_kw + mname + "(" + fargs.finish() + ")\n");
+        sb.push("        }.value\n    }\n\n");
+    }
+}
+
+@intent("Emit a complete Swift 5.9+/6 Sendable Codable bridge file for all @export functions")
+pub fn emit_swift_bridge(mods: List<BmModule>, pkg_name: Str, c_mod_name: Str) -> Str {
+    let tab = ec_build_symtab(mods);
+    let pkg_id = if pkg_name == "" { "bitmunk_lib" } else { se_c_ident_part(pkg_name) };
+    let pascal = sw_pascal(pkg_id);
+    let c_mod = if c_mod_name == "" { pascal + "C" } else { se_c_ident_part(c_mod_name) };
+    let err_type = pascal + "Error";
+    let sb = StrBuf.new();
+    sb.push("// Generated by bitmunk --emit-swift (do not edit by hand)\n");
+    sb.push("import Foundation\nimport " + c_mod + "\n\n");
+    sb.push("public enum " + err_type + ": Error, LocalizedError, Sendable {\n");
+    sb.push("    case bitmunk(String)\n    case encoding(String)\n    case decoding(String)\n\n");
+    sb.push("    public var errorDescription: String? {\n        switch self {\n");
+    sb.push("        case .bitmunk(let msg): return msg\n");
+    sb.push("        case .encoding(let msg): return \"Encoding error: \\(msg)\"\n");
+    sb.push("        case .decoding(let msg): return \"Decoding error: \\(msg)\"\n");
+    sb.push("        }\n    }\n}\n\n");
+    var refs: List<Str> = [""];
+    var fi = 1;
+    while fi < tab.fns.len() {
+        let fd = tab.fns[fi];
+        if fd.is_export {
+            var pi = 1;
+            while pi < fd.params.len() {
+                refs = sw_collect_type_refs(tab, fd.params[pi].ty, refs, 0);
+                pi = pi + 1;
+            }
+            refs = sw_collect_type_refs(tab, fd.ret_ty, refs, 0);
+        }
+        fi = fi + 1;
+    }
+    var si = 1;
+    while si < tab.structs.len() {
+        if ec_str_list_has(refs, tab.structs[si].name) { sw_emit_struct(sb, tab, tab.structs[si]); }
+        si = si + 1;
+    }
+    var ei = 1;
+    while ei < tab.enums.len() {
+        if ec_str_list_has(refs, tab.enums[ei].name) { sw_emit_enum(sb, tab, tab.enums[ei]); }
+        ei = ei + 1;
+    }
+    sb.push("public enum " + pascal + "Core {\n");
+    sb.push("    private static func encodeJSON<T: Encodable>(_ value: T) throws -> String {\n");
+    sb.push("        do {\n            let data = try JSONEncoder().encode(value)\n");
+    sb.push("            guard let str = String(data: data, encoding: .utf8) else { throw " + err_type + ".encoding(\"invalid UTF-8\") }\n");
+    sb.push("            return str\n        } catch let err as " + err_type + " {\n            throw err\n");
+    sb.push("        } catch {\n            throw " + err_type + ".encoding(error.localizedDescription)\n        }\n    }\n\n");
+    sb.push("    private static func decodeJSON<T: Decodable>(_ type: T.Type, from raw: String) throws -> T {\n");
+    sb.push("        guard let data = raw.data(using: .utf8) else { throw " + err_type + ".decoding(\"invalid UTF-8\") }\n");
+    sb.push("        do {\n            return try JSONDecoder().decode(type, from: data)\n");
+    sb.push("        } catch {\n            throw " + err_type + ".decoding(error.localizedDescription)\n        }\n    }\n\n");
+    fi = 1;
+    while fi < tab.fns.len() {
+        if tab.fns[fi].is_export { sw_emit_fn(sb, tab, mods, pkg_id, err_type, tab.fns[fi]); }
+        fi = fi + 1;
+    }
+    sb.push("}\n");
+    return sb.finish();
+}
+
+test "emit_swift generates Sendable Codable structs, tagged enums, sync and async bridge methods" {
+    assert_eq(sw_pascal("my_mac-app"), "MyMacApp");
+    assert_eq(sw_camel("sidebar_open"), "sidebarOpen");
+    let src = "module lib uses { net }\npub struct WinState { pub title: Str, pub sidebar_open: Bool, pub count: Int }\npub enum UiAction { Increment, SetTitle(Str), Resize(Int, Int) }\n@export pub fn add(a: Int, b: Int) -> Int { return a + b; }\n@export pub fn reduce_window(state: WinState, action: UiAction) -> Result<WinState, Str> { return .Ok(state); }";
+    let pr = parse_source(src, "lib.bm");
+    assert(pr.ok, "swift sample parses");
+    var mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(pr.mod_val);
+    let sw = emit_swift_bridge(mods, "demo_app", "DemoAppC");
+    assert(sw.contains("import DemoAppC"), "imports C module");
+    assert(sw.contains("public struct WinState: Codable, Sendable, Equatable"), "struct emitted");
+    assert(sw.contains("case sidebarOpen = \"sidebar_open\""), "CodingKeys maps snake_case");
+    assert(sw.contains("public enum UiAction: Codable, Sendable, Equatable"), "enum emitted");
+    assert(sw.contains("case setTitle(String)"), "1-field enum case emitted");
+    assert(sw.contains("case resize(Int64, Int64)"), "multi-field enum case emitted");
+    assert(sw.contains("public static func add(a: Int64, b: Int64) -> Int64"), "scalar method emitted");
+    assert(sw.contains("public static func reduceWindow(state: WinState, action: UiAction) throws -> WinState"), "composite throwing method emitted");
+    assert(sw.contains("public static func reduceWindowAsync("), "async wrapper emitted for net module");
+}

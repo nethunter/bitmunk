@@ -41,6 +41,8 @@ pub struct PAttrInfo {
     pub allow_untested: Bool,
     pub is_verified: Bool,
     pub is_spec: Bool,
+    pub is_export: Bool,
+    pub export_name: Str,
 }
 
 @desc("Parser paired with a parsed expression")
@@ -145,6 +147,8 @@ pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
     var allow_untested = false;
     var is_verified = false;
     var is_spec = false;
+    var is_export = false;
+    var export_name = "";
     while p.ok && p_at(p, .At) {
         p = p_bump(p);
         let nr = p_expect_name(p, "attribute name");
@@ -153,6 +157,7 @@ pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
         if nr.val == "allow_untested" { allow_untested = true; }
         if nr.val == "verified" { is_verified = true; }
         if nr.val == "spec" { is_spec = true; }
+        if nr.val == "export" { is_export = true; }
         if p_at(p, .LParen) {
             p = p_bump(p);
             var depth = 1;
@@ -162,13 +167,16 @@ pub fn p_parse_attrs(p_in: Parser) -> PAttrInfo {
                 if first_arg && nr.val == "desc" && t.kind == .StrLit {
                     desc = t.lexeme;
                 }
+                if first_arg && nr.val == "export" && t.kind == .StrLit {
+                    export_name = t.lexeme;
+                }
                 first_arg = false;
                 if t.kind == .LParen { depth = depth + 1; } else if t.kind == .RParen { depth = depth - 1; }
                 p = p_bump(p);
             }
         }
     }
-    return PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested, is_verified: is_verified, is_spec: is_spec };
+    return PAttrInfo { p: p, desc: desc, is_live_ai: is_live_ai, allow_untested: allow_untested, is_verified: is_verified, is_spec: is_spec, is_export: is_export, export_name: export_name };
 }
 
 @intent("Skip zero or more @attr or @attr(...) annotations and return last @desc string")

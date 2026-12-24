@@ -1,0 +1,178 @@
+module bitmunk.driver_lib uses { env, fs, proc, io }
+
+import ast
+import manifest_scan
+import manifest
+import sema
+import sema_export
+import emit_c
+import emit_c_export
+import emit_swift
+import driver_opts
+import report
+
+@intent("Return the basename component of a file path after the last slash")
+pub fn dl_basename(path: Str) -> Str {
+    var i = path.len() - 1;
+    while i >= 0 {
+        if path.slice(i, i + 1) == "/" { return path.slice(i + 1, path.len()); }
+        i = i - 1;
+    }
+    return path;
+}
+
+@intent("Detect whether the host operating system is macOS Darwin")
+fn dl_is_darwin() -> Bool {
+    var out = "";
+    match proc.run("uname", ["-s"]) { .Ok(s) => { out = s.trim(); }, .Err(e) => { let _d = e.len(); }, }
+    return out == "Darwin";
+}
+
+@intent("Compile emitted C11 library source into a relocatable object file via clang -c -fPIC")
+fn dl_compile_obj(c_path: Str, obj_path: Str, release: Bool, target_arch: Str, home: Str) -> Str {
+    let parent = drv_dirname(obj_path);
+    if parent != "" && parent != "." {
+        match fs.mkdir_all(parent) { .Ok(_) => {}, .Err(e) => { return "failed to create dir: " + e; }, }
+    }
+    let inc = drv_find_include_dir(home);
+    var cargs: List<Str> = ["-c", "-fPIC", "-std=c11"];
+    cargs.push(match release { true => "-O3", false => "-O2" });
+    if target_arch != "" {
+        cargs.push("-arch"); cargs.push(target_arch);
+        if dl_is_darwin() { cargs.push("-mmacosx-version-min=11.0"); }
+    }
+    cargs.push("-Wno-unused-function"); cargs.push("-Wno-unused-parameter");
+    cargs.push("-Wno-unused-variable"); cargs.push("-Wno-unused-label");
+    cargs.push("-Wno-unused-but-set-variable"); cargs.push("-Wno-parentheses-equality");
+    cargs.push("-I" + inc);
+    cargs.push(c_path);
+    cargs.push("-o"); cargs.push(obj_path);
+    var err = "";
+    match proc.run("clang", cargs) {
+        .Ok(_) => { if !fs.exists(obj_path) { err = "clang did not produce " + obj_path; } },
+        .Err(e) => { err = "clang -c failed: " + e; },
+    }
+    return err;
+}
+
+@intent("Archive object file and optional Bitmunk runtime archives into a static .a library")
+fn dl_archive_static(out_a: Str, obj_path: Str, rt_lib: Str, ai_lib: Str, bundle_rt: Bool, mri_path: Str) -> Str {
+    let parent = drv_dirname(out_a);
+    if parent != "" && parent != "." {
+        match fs.mkdir_all(parent) { .Ok(_) => {}, .Err(e) => { return "failed to create dir: " + e; }, }
+    }
+    let _rm = fs.remove_file(out_a);
+    if !bundle_rt {
+        var aargs: List<Str> = ["rcs", out_a, obj_path];
+        var err = "";
+        match proc.run("ar", aargs) {
+            .Ok(_) => { if !fs.exists(out_a) { err = "ar did not produce " + out_a; } },
+            .Err(e) => { err = "ar rcs failed: " + e; },
+        }
+        return err;
+    }
+    if dl_is_darwin() {
+        var largs: List<Str> = ["-static", "-o", out_a, obj_path, rt_lib];
+        if ai_lib != "" { largs.push(ai_lib); }
+        var err = "";
+        match proc.run("/usr/bin/libtool", largs) {
+            .Ok(_) => { if !fs.exists(out_a) { err = "libtool did not produce " + out_a; } },
+            .Err(e) => { err = "libtool -static failed: " + e; },
+        }
+        return err;
+    }
+    let msb = StrBuf.new();
+    msb.push("CREATE " + out_a + "\n");
+    msb.push("ADDMOD " + obj_path + "\n");
+    msb.push("ADDLIB " + rt_lib + "\n");
+    if ai_lib != "" { msb.push("ADDLIB " + ai_lib + "\n"); }
+    msb.push("SAVE\nEND\n");
+    match fs.write_str(mri_path, msb.finish()) { .Ok(_) => {}, .Err(e) => { return "failed to write MRI script: " + e; }, }
+    var shargs: List<Str> = ["-c", "ar -M < \"$1\"", "_", mri_path];
+    var err = "";
+    match proc.run("sh", shargs) {
+        .Ok(_) => { if !fs.exists(out_a) { err = "ar -M did not produce " + out_a; } },
+        .Err(e) => { err = "ar -M failed: " + e; },
+    }
+    return err;
+}
+
+@intent("Write a text file ensuring parent directories exist, returning empty string on success")
+fn dl_write_artifact(path: Str, content: Str) -> Str {
+    let parent = drv_dirname(path);
+    if parent != "" && parent != "." {
+        match fs.mkdir_all(parent) { .Ok(_) => {}, .Err(e) => { return "failed to create dir `" + parent + "`: " + e; }, }
+    }
+    return match fs.write_str(path, content) { .Ok(_) => "", .Err(e) => e };
+}
+
+@intent("Emit a single structured error diagnostic for library build failures")
+fn dl_err(code: Str, msg: Str, file: Str, json: Bool) -> Int {
+    var ds: List<Diag> = [sema_seed_diag()];
+    ds.push(sema_err(code, msg, file, 1, 1));
+    if json { println(sema_diags_to_json(ds)); }
+    else { eprintln("error[" + code + "]: " + msg + " (" + file + ":1:1)"); }
+    return 1;
+}
+
+@intent("Build a self-contained static C ABI library, public .h header, module.modulemap, and optional Swift bridge")
+pub fn dl_build_lib(opts: BuildOpts, loaded: LoadRes, sr: SemaProjRes, vr: VerifyRunRes, needs_full_rt: Bool, prof: Str, home: Str, quiet: Bool) -> Int {
+    let raw_pkg = if loaded.manifest.name != "" { loaded.manifest.name } else { man_infer_pkg_name(loaded.proj_dir) };
+    let pkg_id = se_c_ident_part(raw_pkg);
+    let c_mod = if opts.c_module_name != "" { se_c_ident_part(opts.c_module_name) } else { sw_pascal(pkg_id) + "C" };
+    let c_src = emit_program_c_lib_proved(loaded.all_mods, pkg_id, sr.uses_ai, prof, vr.proved_checks);
+    let build_dir = loaded.proj_dir + "/target/.bitmunk_build";
+    let work_c = build_dir + "/" + pkg_id + "_lib.c";
+    let work_o = build_dir + "/" + pkg_id + "_lib.o";
+    let mri_path = build_dir + "/" + pkg_id + "_lib.mri";
+    let we = dl_write_artifact(work_c, c_src);
+    if we != "" { return dl_err("E_IO_ERROR", "failed to write library C: " + we, work_c, opts.json); }
+    if opts.emit_c_path != "" {
+        let ce = dl_write_artifact(opts.emit_c_path, c_src);
+        if ce != "" { return dl_err("E_IO_ERROR", ce, opts.emit_c_path, opts.json); }
+    }
+    let oerr = dl_compile_obj(work_c, work_o, opts.release, opts.target_arch, home);
+    if oerr != "" { return dl_err("E_COMPILE_ERROR", oerr, work_o, opts.json); }
+    let rt_name = if !sr.uses_ai && !needs_full_rt { "libbitmunk_core.a" } else { "libbitmunk_rt.a" };
+    let rt_lib = drv_find_lib(home, rt_name, opts.static_musl);
+    if !opts.no_bundle_rt && !fs.exists(rt_lib) {
+        return dl_err("E_LINK_ERROR", "cannot find " + rt_lib + " under `" + home + "`", rt_lib, opts.json);
+    }
+    var ai_lib = "";
+    if sr.uses_ai && !opts.no_bundle_rt {
+        ai_lib = drv_find_lib(home, "libbitmunk_ai.a", opts.static_musl);
+        if !fs.exists(ai_lib) { return dl_err("E_LINK_ERROR", "program uses AI but " + ai_lib + " was not found", ai_lib, opts.json); }
+    }
+    let out_a = if opts.out_path != "" { opts.out_path } else { loaded.proj_dir + "/target/lib" + pkg_id + ".a" };
+    let aerr = dl_archive_static(out_a, work_o, rt_lib, ai_lib, !opts.no_bundle_rt, mri_path);
+    if aerr != "" { return dl_err("E_LINK_ERROR", aerr, out_a, opts.json); }
+    let hdr_path = if opts.emit_header_path != "" { opts.emit_header_path } else { drv_dirname(out_a) + "/" + pkg_id + ".h" };
+    let he = dl_write_artifact(hdr_path, emit_c_header(loaded.all_mods, pkg_id));
+    if he != "" { return dl_err("E_IO_ERROR", he, hdr_path, opts.json); }
+    let mm_path = drv_dirname(hdr_path) + "/module.modulemap";
+    let me = dl_write_artifact(mm_path, emit_c_modulemap(c_mod, dl_basename(hdr_path)));
+    if me != "" { return dl_err("E_IO_ERROR", me, mm_path, opts.json); }
+    var sw_out = "";
+    if opts.emit_swift_path != "" {
+        let se = dl_write_artifact(opts.emit_swift_path, emit_swift_bridge(loaded.all_mods, pkg_id, c_mod));
+        if se != "" { return dl_err("E_IO_ERROR", se, opts.emit_swift_path, opts.json); }
+        sw_out = opts.emit_swift_path;
+    }
+    if opts.json {
+        println("{\"ok\":true,\"kind\":\"lib\",\"output\":\"" + man_escape_str(out_a) + "\",\"header\":\"" + man_escape_str(hdr_path) + "\",\"modulemap\":\"" + man_escape_str(mm_path) + "\",\"swift\":\"" + man_escape_str(sw_out) + "\",\"c_module\":\"" + man_escape_str(c_mod) + "\",\"bundled_rt\":" + Str.from_bool(!opts.no_bundle_rt) + ",\"uses_ai\":" + Str.from_bool(sr.uses_ai) + ",\"release\":" + Str.from_bool(opts.release) + ",\"proved\":" + Str.from_int(vr.proved_count) + ",\"total_checks\":" + Str.from_int(vr.total_checks) + "}");
+    } else if !quiet {
+        let sw_note = if sw_out != "" { ", swift=" + sw_out } else { "" };
+        println("built lib: " + out_a + " (header=" + hdr_path + ", modulemap=" + mm_path + sw_note + ", bundled_rt=" + Str.from_bool(!opts.no_bundle_rt) + ")");
+    }
+    return 0;
+}
+
+test "driver_lib resolves basenames writes artifacts and reports errors" {
+    assert_eq(dl_basename("/tmp/a/b/demo.h"), "demo.h");
+    assert_eq(dl_basename("demo.h"), "demo.h");
+    assert_eq(dl_write_artifact("/tmp/bm_dl_test/hello.txt", "ok"), "");
+    assert(fs.exists("/tmp/bm_dl_test/hello.txt"), "artifact written");
+    let _ = fs.remove_file("/tmp/bm_dl_test/hello.txt");
+    assert_eq(dl_err("E_TEST", "msg", "f.bm", true), 1);
+    let _d = dl_is_darwin();
+}

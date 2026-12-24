@@ -40,6 +40,12 @@ pub struct BuildOpts {
     pub allow_holes: Bool,
     pub no_cache: Bool,
     pub step_limit: Int,
+    pub build_lib: Bool,
+    pub emit_header_path: Str,
+    pub emit_swift_path: Str,
+    pub c_module_name: Str,
+    pub target_arch: Str,
+    pub no_bundle_rt: Bool,
     pub cli_err: Str,
     pub run_args: List<Str>,
 }
@@ -88,6 +94,7 @@ fn drv_default_opts(exe_path: Str) -> BuildOpts {
         port: "", user: "", allow_proc: false, ai_profile: "", no_liveness: false,
         allow_untested: false, skip_tests: false, live_ai: false, unlocked: false,
         reset: false, only_prefix: "", allow_holes: false, no_cache: false, step_limit: 0,
+        build_lib: false, emit_header_path: "", emit_swift_path: "", c_module_name: "", target_arch: "", no_bundle_rt: false,
         cli_err: "", run_args: [""],
     };
 }
@@ -115,6 +122,10 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
         else if a == "--emit-asm" && i + 1 < n { o.emit_asm_path = args[i + 1]; i = i + 2; }
         else if a == "--emit-cert" && i + 1 < n { o.emit_cert_path = args[i + 1]; i = i + 2; }
         else if a.starts_with("--emit-cert=") { o.emit_cert_path = a.slice(12, a.len()); i = i + 1; }
+        else if a == "--emit-header" && i + 1 < n { o.emit_header_path = args[i + 1]; i = i + 2; }
+        else if a == "--emit-swift" && i + 1 < n { o.emit_swift_path = args[i + 1]; i = i + 2; }
+        else if a == "--c-module" && i + 1 < n { o.c_module_name = args[i + 1]; i = i + 2; }
+        else if a == "--arch" && i + 1 < n { o.target_arch = args[i + 1]; i = i + 2; }
         else if (a == "-t" || a == "--tag") && i + 1 < n { o.tag = args[i + 1]; i = i + 2; }
         else if a == "--oci-layout" && i + 1 < n { o.oci_layout = args[i + 1]; i = i + 2; }
         else if a == "--port" && i + 1 < n { o.port = args[i + 1]; i = i + 2; }
@@ -129,6 +140,8 @@ pub fn drv_parse_args(args: List<Str>) -> BuildOpts {
         } else if a.starts_with("--step-limit=") { let vs = a.slice(13, a.len()); let sv = drv_parse_pos_int(vs); if sv <= 0 { o.cli_err = "invalid --step-limit value: " + vs; } else { o.step_limit = sv; } i = i + 1; }
         else if a == "--release" { o.release = true; i = i + 1; }
         else if a == "--static" { o.static_musl = true; i = i + 1; }
+        else if a == "--lib" { o.build_lib = true; i = i + 1; }
+        else if a == "--no-bundle-rt" { o.no_bundle_rt = true; i = i + 1; }
         else if a == "--docker" { o.docker = true; i = i + 1; }
         else if a == "--load" { o.load = true; i = i + 1; }
         else if a == "--push" { o.push = true; i = i + 1; }
@@ -475,6 +488,8 @@ test "driver_opts parses bitmunk flags resolves toolchain paths and store deps" 
     assert(drv_find_lib(home, "libbitmunk_rt.a", false).contains("libbitmunk_rt.a"), "rt lib resolved");
     assert(drv_find_lib(home, "libbitmunk_rt.a", true).contains("musl"), "musl lib resolved");
     assert_eq(drv_parse_args(["bin/bitmunk", "report", ".", "--emit-cert=/tmp/a.bmcert"]).emit_cert_path, "/tmp/a.bmcert");
+    let ol = drv_parse_args(["bin/bitmunk", "build", ".", "--lib", "--no-bundle-rt", "--arch", "arm64", "--c-module", "DemoC", "--emit-header", "/tmp/d.h", "--emit-swift", "/tmp/d.swift"]);
+    assert(ol.build_lib && ol.no_bundle_rt && ol.target_arch == "arm64" && ol.c_module_name == "DemoC" && ol.emit_header_path == "/tmp/d.h" && ol.emit_swift_path == "/tmp/d.swift", "lib/swift flags parsed");
     assert_eq(drv_parse_args(["bin/bitmunk", "build", "--help"]).cmd, "help");
     assert(drv_parse_args(["bin/bitmunk", "build", "--bogus"]).cli_err.contains("unknown option"), "unknown flag rejected");
     assert(drv_parse_args(["bin/bitmunk", "nosuchcmd"]).cli_err.contains("unknown command"), "unknown cmd rejected");

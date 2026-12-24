@@ -1,0 +1,235 @@
+module bitmunk.sema_export uses {}
+
+import ast
+import parser_items
+import manifest_scan
+import sema_types
+
+@intent("Check whether a string is a valid non-empty ASCII C identifier")
+pub fn se_is_valid_c_ident(s: Str) -> Bool {
+    let n = s.len();
+    if n == 0 { return false; }
+    let first_ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    let rest_ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    if !first_ok.contains(s.slice(0, 1)) { return false; }
+    var i = 1;
+    while i < n {
+        if !rest_ok.contains(s.slice(i, i + 1)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Mangle a package or function identifier to a C-safe symbol fragment")
+pub fn se_c_ident_part(s: Str) -> Str {
+    let ok = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    let sb = StrBuf.new();
+    var i = 0;
+    let n = s.len();
+    while i < n {
+        let ch = s.slice(i, i + 1);
+        if ok.contains(ch) { sb.push(ch); } else { sb.push("_"); }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Resolve the exported C symbol name for an @export function")
+pub fn se_export_c_name(pkg_name: Str, fd: BmFnDecl) -> Str {
+    if fd.export_name != "" { return fd.export_name; }
+    let fn_part = se_c_ident_part(fd.name);
+    if pkg_name == "" { return "bm_" + fn_part; }
+    return se_c_ident_part(pkg_name) + "_" + fn_part;
+}
+
+@intent("Look up a type alias target across modules or return TyNamed(name)")
+fn se_peel_alias(mods: List<BmModule>, ty: BmType, depth: Int) -> BmType {
+    if depth >= 16 { return ty; }
+    return match ty {
+        .TyNamed(n) => {
+            var mi = 1;
+            while mi < mods.len() {
+                var ai = 1;
+                while ai < mods[mi].aliases.len() {
+                    if mods[mi].aliases[ai].name == n {
+                        return se_peel_alias(mods, mods[mi].aliases[ai].target, depth + 1);
+                    }
+                    ai = ai + 1;
+                }
+                mi = mi + 1;
+            }
+            yield .TyNamed(n);
+        },
+        _ => ty,
+    };
+}
+
+@intent("Check whether a named type is a declared struct or enum in any loaded module")
+fn se_is_user_type(mods: List<BmModule>, name: Str) -> Bool {
+    var mi = 1;
+    while mi < mods.len() {
+        var si = 1;
+        while si < mods[mi].structs.len() {
+            if mods[mi].structs[si].name == name { return true; }
+            si = si + 1;
+        }
+        var ei = 1;
+        while ei < mods[mi].enums.len() {
+            if mods[mi].enums[ei].name == name { return true; }
+            ei = ei + 1;
+        }
+        mi = mi + 1;
+    }
+    return false;
+}
+
+@intent("Check whether a type recursively contains Secret<T> including inside struct or enum fields")
+pub fn se_has_secret(mods: List<BmModule>, ty: BmType, depth: Int) -> Bool {
+    if depth >= 10 { return false; }
+    let p = se_peel_alias(mods, ty, 0);
+    return match p {
+        .TySecret(_) => true,
+        .TyOption(a) => se_has_secret(mods, a, depth + 1),
+        .TyList(a) => se_has_secret(mods, a, depth + 1),
+        .TyUntrusted(a) => se_has_secret(mods, a, depth + 1),
+        .TyResult(o, e) => se_has_secret(mods, o, depth + 1) || se_has_secret(mods, e, depth + 1),
+        .TyNamed(n) => {
+            var mi = 1;
+            while mi < mods.len() {
+                var si = 1;
+                while si < mods[mi].structs.len() {
+                    if mods[mi].structs[si].name == n {
+                        var fi = 1;
+                        while fi < mods[mi].structs[si].fields.len() {
+                            if se_has_secret(mods, mods[mi].structs[si].fields[fi].ty, depth + 1) { return true; }
+                            fi = fi + 1;
+                        }
+                    }
+                    si = si + 1;
+                }
+                var ei = 1;
+                while ei < mods[mi].enums.len() {
+                    if mods[mi].enums[ei].name == n {
+                        var vi = 1;
+                        while vi < mods[mi].enums[ei].variants.len() {
+                            var fi = 1;
+                            while fi < mods[mi].enums[ei].variants[vi].fields.len() {
+                                if se_has_secret(mods, mods[mi].enums[ei].variants[vi].fields[fi], depth + 1) { return true; }
+                                fi = fi + 1;
+                            }
+                            vi = vi + 1;
+                        }
+                    }
+                    ei = ei + 1;
+                }
+                mi = mi + 1;
+            }
+            yield false;
+        },
+        _ => false,
+    };
+}
+
+@intent("Check whether a value type is supported across the @export C and Swift ABI boundary")
+pub fn se_is_exportable_val(mods: List<BmModule>, ty: BmType, depth: Int) -> Bool {
+    if depth >= 10 { return true; }
+    let p = se_peel_alias(mods, ty, 0);
+    return match p {
+        .TyNamed(n) => {
+            if n == "Int" || n == "Float" || n == "Bool" || n == "Byte" || n == "Str" { return true; }
+            if n == "Decimal" || n == "Uuid" || n == "Duration" || n == "Instant" { return true; }
+            yield se_is_user_type(mods, n);
+        },
+        .TyScore(_, _) => true,
+        .TyOption(a) => se_is_exportable_val(mods, a, depth + 1),
+        .TyList(a) => se_is_exportable_val(mods, a, depth + 1),
+        .TyUntrusted(a) => se_is_exportable_val(mods, a, depth + 1),
+        _ => false,
+    };
+}
+
+@intent("Check whether a return type is supported by @export (value, Unit, or Result<Val|Unit, Val>)")
+pub fn se_is_exportable_ret(mods: List<BmModule>, ty: BmType) -> Bool {
+    let p = se_peel_alias(mods, ty, 0);
+    return match p {
+        .TyUnit => true,
+        .TyNamed(n) => if n == "Unit" { true } else { se_is_exportable_val(mods, p, 0) },
+        .TyResult(o, e) => {
+            let po = se_peel_alias(mods, o, 0);
+            let ok_valid = match po {
+                .TyUnit => true,
+                .TyNamed(n) => if n == "Unit" { true } else { se_is_exportable_val(mods, po, 0) },
+                _ => se_is_exportable_val(mods, po, 0),
+            };
+            yield ok_valid && se_is_exportable_val(mods, e, 0);
+        },
+        _ => se_is_exportable_val(mods, p, 0),
+    };
+}
+
+@intent("Validate all @export functions in target modules against full loaded type definitions")
+pub fn sema_check_exports(target_mods: List<BmModule>, all_mods: List<BmModule>, pkg_name: Str) -> List<SemaIssue> {
+    var issues: List<SemaIssue> = [st_seed_issue()];
+    var seen_syms: List<Str> = [""];
+    var mi = 1;
+    while mi < target_mods.len() {
+        let m = target_mods[mi];
+        var fi = 1;
+        while fi < m.fns.len() {
+            let f = m.fns[fi];
+            if f.is_export {
+                if !f.is_pub {
+                    issues.push(SemaIssue { code: "E_EXPORT_NOT_PUB", msg: "@export function `" + f.name + "` must be declared `pub fn`", file: m.file, line: f.start_line });
+                }
+                let sym = se_export_c_name(pkg_name, f);
+                if !se_is_valid_c_ident(sym) {
+                    issues.push(SemaIssue { code: "E_INVALID_EXPORT_NAME", msg: "@export symbol `" + sym + "` is not a valid C identifier", file: m.file, line: f.start_line });
+                } else if man_str_list_has(seen_syms, sym) {
+                    issues.push(SemaIssue { code: "E_DUPLICATE_EXPORT", msg: "duplicate @export C symbol `" + sym + "`", file: m.file, line: f.start_line });
+                } else {
+                    seen_syms.push(sym);
+                }
+                var pi = 1;
+                while pi < f.params.len() {
+                    let pt = f.params[pi].ty;
+                    if se_has_secret(all_mods, pt, 0) {
+                        issues.push(SemaIssue { code: "E_SECRET_LEAK", msg: "@export function `" + f.name + "` cannot expose Secret<T> parameter `" + f.params[pi].name + "`", file: m.file, line: f.start_line });
+                    } else if !se_is_exportable_val(all_mods, pt, 0) {
+                        issues.push(SemaIssue { code: "E_UNSUPPORTED_EXPORT_TYPE", msg: "@export function `" + f.name + "` has unsupported parameter type `" + ast_type_key(pt) + "`", file: m.file, line: f.start_line });
+                    }
+                    pi = pi + 1;
+                }
+                if se_has_secret(all_mods, f.ret_ty, 0) {
+                    issues.push(SemaIssue { code: "E_SECRET_LEAK", msg: "@export function `" + f.name + "` cannot return Secret<T>", file: m.file, line: f.start_line });
+                } else if !se_is_exportable_ret(all_mods, f.ret_ty) {
+                    issues.push(SemaIssue { code: "E_UNSUPPORTED_EXPORT_TYPE", msg: "@export function `" + f.name + "` has unsupported return type `" + ast_type_key(f.ret_ty) + "`", file: m.file, line: f.start_line });
+                }
+            }
+            fi = fi + 1;
+        }
+        mi = mi + 1;
+    }
+    return issues;
+}
+
+test "sema_export validates visibility, C identifiers, duplicates, Secret leaks, and ABI types" {
+    assert(se_is_valid_c_ident("my_app_ping"), "valid C ident");
+    assert(!se_is_valid_c_ident("123bad"), "leading digit invalid");
+    assert(!se_is_valid_c_ident("bad-name"), "hyphen invalid");
+    let ok_src = "module lib uses {}\npub struct St { pub n: Int }\n@export pub fn step(s: St) -> Result<St, Str> { return .Ok(s); }\n@export(\"custom_hi\") pub fn hi(x: Str) -> Str { return x; }";
+    let ok_pr = parse_source(ok_src, "ok.bm");
+    var ok_mods: List<BmModule> = [ast_empty_module("", "")]; ok_mods.push(ok_pr.mod_val);
+    assert_eq(sema_check_exports(ok_mods, ok_mods, "demo-app").len(), 1);
+    assert_eq(se_export_c_name("demo-app", ok_pr.mod_val.fns[1]), "demo_app_step");
+    assert_eq(se_export_c_name("demo-app", ok_pr.mod_val.fns[2]), "custom_hi");
+    let bad_src = "module bad uses {}\n@export fn priv_fn(x: Int) -> Int { return x; }\n@export(\"1bad\") pub fn b1(x: Int) -> Int { return x; }\n@export(\"dup\") pub fn d1(x: Int) -> Int { return x; }\n@export(\"dup\") pub fn d2(x: Int) -> Int { return x; }\n@export pub fn leak(s: Secret<Str>) -> Int { return 0; }\n@export pub fn bad_ty(m: Map<Str, Int>) -> Int { return 0; }";
+    let bad_pr = parse_source(bad_src, "bad.bm");
+    var bad_mods: List<BmModule> = [ast_empty_module("", "")]; bad_mods.push(bad_pr.mod_val);
+    let errs = sema_check_exports(bad_mods, bad_mods, "bad");
+    assert(errs.len() == 6, "all five export errors reported");
+    assert_eq(errs[1].code, "E_EXPORT_NOT_PUB");
+    assert_eq(errs[2].code, "E_INVALID_EXPORT_NAME");
+    assert_eq(errs[3].code, "E_DUPLICATE_EXPORT");
+    assert_eq(errs[4].code, "E_SECRET_LEAK");
+    assert_eq(errs[5].code, "E_UNSUPPORTED_EXPORT_TYPE");
+}

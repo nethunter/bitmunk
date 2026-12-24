@@ -186,6 +186,8 @@ pub struct BmFnDecl {
     pub ensures_clauses: List<BmContractClause>,
     pub is_verified: Bool,
     pub is_spec: Bool,
+    pub is_export: Bool,
+    pub export_name: Str,
     pub params: List<BmParam>,
     pub ret_ty: BmType,
     pub body: List<BmStmt>,
@@ -291,6 +293,7 @@ pub fn ast_seed_fn() -> BmFnDecl {
     return BmFnDecl {
         name: "", module_name: "", is_pub: false, allow_untested: false,
         requires_clauses: reqs, ensures_clauses: enss, is_verified: false, is_spec: false,
+        is_export: false, export_name: "",
         params: ps, ret_ty: .TyUnit, body: ss, start_line: 0, end_line: 0,
     };
 }

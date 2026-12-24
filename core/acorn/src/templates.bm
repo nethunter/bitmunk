@@ -4,6 +4,7 @@ import scan
 import manifest
 import store
 import templates_vibe
+import templates_macos
 
 @desc("Quick-start project or platform binding template metadata")
 pub struct TemplateInfo {
@@ -22,7 +23,7 @@ pub fn list_templates() -> List<TemplateInfo> {
     out.push(TemplateInfo { id: "lib", platform: "cross-platform", is_lib: true, ai_profile: "none", summary: "Pure Bitmunk library package with zero capabilities.", recommended_bindings: "" });
     out.push(TemplateInfo { id: "web", platform: "server", is_lib: false, ai_profile: "none", summary: "HTTP service starter with testable route handler.", recommended_bindings: "bm_web_kit" });
     out.push(TemplateInfo { id: "ai-agent", platform: "ai", is_lib: false, ai_profile: "cascade", summary: "Typed decide<T> triage agent with deterministic mock tests.", recommended_bindings: "" });
-    out.push(TemplateInfo { id: "macos-ui", platform: "macos", is_lib: false, ai_profile: "none", summary: "macOS AppKit/SwiftUI declarative window and action starter.", recommended_bindings: "macos_ui" });
+    out.push(TemplateInfo { id: "macos-ui", platform: "macos", is_lib: true, ai_profile: "none", summary: "macOS SwiftUI shell backed by an @export Bitmunk static library and generated Swift bridge.", recommended_bindings: "" });
     out.push(TemplateInfo { id: "android-app", platform: "android", is_lib: false, ai_profile: "none", summary: "Android NDK/Jetpack lifecycle and intent router starter.", recommended_bindings: "android_sdk" });
     out.push(TemplateInfo { id: "ffi-binding", platform: "native", is_lib: true, ai_profile: "none", summary: "C/Objective-C/JNI native platform binding library starter.", recommended_bindings: "" });
     out.push(TemplateInfo { id: "tracker", platform: "web-app", is_lib: false, ai_profile: "none", summary: "Habit & focus tracker with Typed RPC, WAL store, and @verified streak math.", recommended_bindings: "bm_web_kit,bm_json" });
@@ -101,16 +102,6 @@ fn tpl_core_entry(tpl_id: Str, pkg_name: Str) -> Str {
     return sb.finish();
 }
 
-@intent("Return portable macOS UI bridge contract and main entrypoint")
-fn tpl_macos_files(pkg_name: Str) -> List<Str> {
-    let bridge = "module ui_bridge uses {}\n\n@desc(\"Declarative macOS window state ready for the macos_ui binding package\")\npub struct WindowState {\n    pub title: Str,\n    pub counter: Int,\n    pub sidebar_open: Bool,\n}\n\n@desc(\"UI actions dispatched from AppKit or SwiftUI controls\")\npub enum UiAction { Increment, ToggleSidebar, Reset }\n\n@intent(\"Build initial macOS window state\")\npub fn initial_window(title: Str) -> WindowState {\n    return WindowState { title: title, counter: 0, sidebar_open: true };\n}\n\n@intent(\"Reduce a UiAction into the next immutable WindowState\")\npub fn reduce_window(state: WindowState, action: UiAction) -> WindowState {\n    return match action {\n        .Increment => WindowState { title: state.title, counter: state.counter + 1, sidebar_open: state.sidebar_open },\n        .ToggleSidebar => WindowState { title: state.title, counter: state.counter, sidebar_open: !state.sidebar_open },\n        .Reset => WindowState { title: state.title, counter: 0, sidebar_open: state.sidebar_open },\n    };\n}\n\n@intent(\"Render a portable scene description for native macOS host inspection\")\npub fn render_scene(state: WindowState) -> Str {\n    return f\"window({state.title}):count={state.counter}\";\n}\n\ntest \"macos ui reducer updates counter and sidebar\" {\n    let s0 = initial_window(\"Demo\");\n    let s1 = reduce_window(s0, .Increment);\n    assert_eq(s1.counter, 1);\n    assert_eq(reduce_window(s1, .ToggleSidebar).sidebar_open, false);\n    assert_eq(reduce_window(s1, .Reset).counter, 0);\n    assert_eq(render_scene(s1), \"window(Demo):count=1\");\n}\n";
-    let main_src = "module main uses { io }\n\nimport ui_bridge\n\n@intent(\"Entrypoint for macOS UI app " + man_escape_str(pkg_name) + "\")\npub fn main() -> Int {\n    let s = reduce_window(initial_window(\"" + man_escape_str(pkg_name) + "\"), .Increment);\n    println(render_scene(s));\n    return 0;\n}\n\ntest \"macos main renders incremented scene\" {\n    let s = reduce_window(initial_window(\"App\"), .Increment);\n    assert(render_scene(s).contains(\"count=1\"), \"scene contains count=1\");\n}\n";
-    var out: List<Str> = [""];
-    out.push("src/ui_bridge.bm"); out.push(bridge);
-    out.push("src/main.bm"); out.push(main_src);
-    return out;
-}
-
 @intent("Return portable Android lifecycle bridge contract and main entrypoint")
 fn tpl_android_files(pkg_name: Str) -> List<Str> {
     let bridge = "module android_bridge uses {}\n\n@desc(\"Android activity lifecycle states mapped from NDK or Jetpack callbacks\")\npub enum Lifecycle { Created, Resumed, Paused, Destroyed }\n\n@desc(\"Immutable Android app screen state\")\npub struct AppState {\n    pub route: Str,\n    pub status: Lifecycle,\n    pub visits: Int,\n}\n\n@intent(\"Create initial Android activity state\")\npub fn initial_state() -> AppState {\n    return AppState { route: \"/home\", status: .Created, visits: 1 };\n}\n\n@intent(\"Route an Android deep-link intent path\")\npub fn handle_intent(state: AppState, route: Str) -> AppState {\n    let target = if route == \"\" { \"/home\" } else { route };\n    return AppState { route: target, status: .Resumed, visits: state.visits + 1 };\n}\n\n@intent(\"Apply a lifecycle transition from the Android host\")\npub fn on_lifecycle(state: AppState, next: Lifecycle) -> AppState {\n    return AppState { route: state.route, status: next, visits: state.visits };\n}\n\ntest \"android bridge handles intents and lifecycle transitions\" {\n    let s0 = initial_state();\n    let s1 = handle_intent(s0, \"/settings\");\n    assert_eq(s1.route, \"/settings\");\n    assert_eq(s1.visits, 2);\n    assert_eq(on_lifecycle(s1, .Paused).status, .Paused);\n    assert_eq(handle_intent(s0, \"\").route, \"/home\");\n}\n";
@@ -134,7 +125,7 @@ fn tpl_ffi_files(pkg_name: Str) -> List<Str> {
 @intent("Write all template files for a selected TemplateInfo into dir")
 fn tpl_write_files(dir: Str, tpl: TemplateInfo, pkg_name: Str, is_init: Bool, json: Bool) -> Int {
     var pairs: List<Str> = [""];
-    if tpl.id == "macos-ui" { pairs = tpl_macos_files(pkg_name); }
+    if tpl.id == "macos-ui" { pairs = tpl_macos_swiftui_files(pkg_name); }
     else if tpl.id == "android-app" { pairs = tpl_android_files(pkg_name); }
     else if tpl.id == "ffi-binding" { pairs = tpl_ffi_files(pkg_name); }
     else if vibe_is_template(tpl.id) { pairs = vibe_template_files(tpl.id, pkg_name); }

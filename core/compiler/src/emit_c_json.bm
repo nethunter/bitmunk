@@ -29,7 +29,7 @@ fn ec_sort_fields(fields: List<BmField>) -> List<BmField> {
 }
 
 @intent("Emit C11 statements writing a typed Bitmunk value directly into BmStrBuf* _sb as JSON")
-fn ec_json_write_val(sb: StrBuf, st: SymTab, val_c: Str, ty: BmType, depth: Int) {
+pub fn ec_json_write_val(sb: StrBuf, st: SymTab, val_c: Str, ty: BmType, depth: Int) {
     let pty = ec_peel_alias(st, ty);
     let ds = Str.from_int(depth);
     match pty {
@@ -68,7 +68,7 @@ fn ec_json_write_val(sb: StrBuf, st: SymTab, val_c: Str, ty: BmType, depth: Int)
 }
 
 @intent("Emit C11 statements decoding a BmJson* value into a typed Bitmunk lvalue")
-fn ec_json_decode_val(sb: StrBuf, st: SymTab, jvar: Str, dst: Str, ty: BmType, lbl: Str, depth: Int) {
+pub fn ec_json_decode_val(sb: StrBuf, st: SymTab, jvar: Str, dst: Str, ty: BmType, lbl: Str, depth: Int) {
     let alias_n = match ty {
         .TyNamed(n) => match ec_has_alias(st, n) { true => n, false => "" },
         _ => "",
@@ -464,7 +464,7 @@ test "emit_c_json emits codecs decode_validated and alias validation" {
     var body: List<BmStmt> = [.SBreak];
     body.push(.SExpr(.EMethodGen(.EIdent("Json"), "decode_validated", targs, cargs), false));
     body.push(.SExpr(.EMethodGen(.EIdent("Json"), "decode_validated", targs2, cargs), false));
-    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, requires_clauses: [ast_seed_contract_clause()], ensures_clauses: [ast_seed_contract_clause()], is_verified: false, is_spec: false, params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
+    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, requires_clauses: [ast_seed_contract_clause()], ensures_clauses: [ast_seed_contract_clause()], is_verified: false, is_spec: false, is_export: false, export_name: "", params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
     var mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(m);
     let st = ec_build_symtab(mods);
     let c = ec_emit_validators_and_json_codecs(mods, st);

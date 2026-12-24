@@ -12,6 +12,7 @@ import manifest
 import sema_types
 import sema_flow
 import sema_arch
+import sema_export
 import sema
 import emit_c_types
 import emit_c_wrappers
@@ -23,8 +24,11 @@ import emit_c_ops
 import emit_c_stdlib_ext
 import emit_c_stdlib
 import emit_c_expr
+import emit_c_export
+import emit_swift
 import emit_c
 import driver_opts
+import driver_lib
 import driver_build
 import driver
 

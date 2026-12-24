@@ -224,12 +224,12 @@ Commands (standalone `acorn` binary built from `core/acorn/`):
 - `acorn store [status|path] [--json]` — inspect the local content-addressable store
 - `acorn check [dir] [--json] [--only <pfx>] [--allow-holes] [--no-cache] [--step-limit <N>] [--unlocked]` — delegate to `bitmunk check`
 - `acorn test [dir] [--live-ai] [--json] [--unlocked]` — delegate to `bitmunk test`
-- `acorn build [dir] [--release] [--static] [--docker] [-t <ref>] [--allow-proc] [--unlocked] [--ai-profile=<p>] ...` — delegate to `bitmunk build`
+- `acorn build [dir] [--release] [--static] [--lib] [--no-bundle-rt] [--arch <arch>] [--c-module <name>] [--emit-header <h>] [--emit-swift <swift>] [--docker] [-t <ref>] [--allow-proc] [--unlocked] [--ai-profile=<p>] ...` — delegate to `bitmunk build`
 - `acorn run [dir] [--release] [--ai-profile <p>] [--unlocked] [-- <args>...]` — delegate to `bitmunk run`
 - `acorn deadcode [dir] [--json] [--reset]` — delegate to `bitmunk deadcode`
 - `acorn map [dir] [--json]` — delegate to `bitmunk map`
 
-Direct `bitmunk` commands: `build`, `check`, `test`, `run`, `verify`, `report`, `deadcode`, `map`, `version`, `help` (unknown commands/flags exit `2`). Key flags: `--emit-cert <file.bmcert>`, `--allow-proc`, `--unlocked`, `--no-cache`, `--only <prefix>`, `--step-limit <N>`, `--allow-holes`.
+Direct `bitmunk` commands: `build`, `check`, `test`, `run`, `verify`, `report`, `deadcode`, `map`, `version`, `help` (unknown commands/flags exit `2`). Key flags: `--lib`, `--emit-header <file.h>`, `--emit-swift <Bridge.swift>`, `--c-module <name>`, `--arch <arm64|x86_64>`, `--no-bundle-rt`, `--emit-cert <file.bmcert>`, `--allow-proc`, `--unlocked`, `--no-cache`, `--only <prefix>`, `--step-limit <N>`, `--allow-holes`. Annotate `pub fn` items with `@export` (or `@export("c_sym")`) to expose C ABI wrappers (with automatic request-arena cleanup and `where`-validated JSON marshaling for structs/enums/Result) and auto-generated Swift `Codable`/`Sendable` bridges (`acorn new <dir> --template macos-ui` scaffolds a complete SwiftUI shell).
 
 ## 6. LLM Maintenance Workflow
 

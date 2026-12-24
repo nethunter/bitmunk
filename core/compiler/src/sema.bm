@@ -8,6 +8,7 @@ import sema_types
 import sema_flow
 import sema_arch
 import sema_contracts
+import sema_export
 import typecheck
 import mir_lower
 
@@ -104,6 +105,7 @@ pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_line
         let _mir = mir_lower_module(m, mods);
         mi = mi + 1;
     }
+    diags = sema_append_issues(diags, sema_check_exports(mods, mods, ""));
     return SemaResult { ok: diags.len() == 1, uses_ai: uses_ai, diags: diags };
 }
 
@@ -138,6 +140,7 @@ pub fn sema_check_project_opts(
     }
     let arch_issues = sema_check_arch(proj_dir, root_mods, dep_mods, dep_names, m, allow_untested, is_lib);
     diags = sema_append_issues(diags, arch_issues);
+    diags = sema_append_issues(diags, sema_check_exports(root_mods, all_mods, m.name));
     let errs = sema_diags_to_errs(diags);
     let cov_sites = sema_collect_cov_sites(all_mods);
     let smap_json = sema_build_symbol_map_json(proj_dir, all_mods, m);
@@ -231,6 +234,10 @@ pub fn sema_fix_hint(code: Str, msg: Str) -> Str {
         "E_DEP_CAPABILITY_VIOLATION" => "Grant the capability in the dependency's allow_uses list in acorn.bm or remove the capability use from the dependency.",
         "E_LOCKFILE_MISMATCH" => "Run 'acorn lock' (or 'acorn install') to refresh acorn.lock.json after reviewing dependency changes.",
         "E_SCRATCH_PROC_FORBIDDEN" => "Remove the 'proc' capability for FROM scratch images, or pass '--allow-proc' if the binary exists in the target environment.",
+        "E_EXPORT_NOT_PUB" => "Declare @export functions as `pub fn`.",
+        "E_INVALID_EXPORT_NAME" => "Use a valid ASCII C identifier in @export(\"symbol_name\").",
+        "E_DUPLICATE_EXPORT" => "Choose a distinct @export(\"symbol_name\") so every exported C symbol is unique.",
+        "E_UNSUPPORTED_EXPORT_TYPE" => "Use C-ABI scalars, Str, struct, enum, Option, List, Decimal, Uuid, Duration, Instant, Score, Untrusted, or Result in @export signatures.",
         _ => "Run 'bitmunk check --json' after addressing the diagnostic.",
     };
 }

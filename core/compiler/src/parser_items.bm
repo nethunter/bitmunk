@@ -228,6 +228,7 @@ fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, attrs: PAttrInfo, start
     let decl = BmFnDecl {
         name: nr.val, module_name: mod_name, is_pub: is_pub, allow_untested: attrs.allow_untested,
         requires_clauses: reqs, ensures_clauses: enss, is_verified: attrs.is_verified, is_spec: attrs.is_spec,
+        is_export: attrs.is_export, export_name: attrs.export_name,
         params: params, ret_ty: ret_ty, body: br.stmts,
         start_line: start_line, end_line: end_line,
     };
@@ -373,5 +374,9 @@ test "parse_source parses dot headers dot variants mocks and rejects Rust top it
     assert_eq(parse_source("module a uses {}\nimpl Pt { }", "bad4.bm").err_code, "E_RUST_SYNTAX");
     assert_eq(parse_source("module a uses {}\nuse std.fs;", "bad5.bm").err_code, "E_RUST_SYNTAX");
     assert_eq(parse_source("module a uses {}\nfn f(mut x: Int) -> Int { return x; }", "bad6.bm").err_code, "E_RUST_SYNTAX");
+    let esrc = "module ex uses {}\n@export pub fn ping(x: Int) -> Int { return x; }\n@export(\"custom_pong\") pub fn pong(x: Int) -> Int { return x; }";
+    let eres = parse_source(esrc, "ex.bm");
+    assert(eres.ok && eres.mod_val.fns[1].is_export && eres.mod_val.fns[1].export_name == "", "bare @export parsed");
+    assert(eres.mod_val.fns[2].is_export && eres.mod_val.fns[2].export_name == "custom_pong", "named @export parsed");
     assert_eq(parse_count_lines("a\nb\nc"), 3);
 }
