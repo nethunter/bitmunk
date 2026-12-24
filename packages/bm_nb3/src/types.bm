@@ -1,0 +1,142 @@
+module types uses {}
+
+@intent("Runtime configuration for first-party Gemini API Nano Banana 3 calls")
+pub struct Nb3Config {
+    @desc("Gemini API origin URL without trailing slash")
+    pub base_url: Str,
+    @desc("Gemini NB3 model identifier")
+    pub model: Str,
+    @desc("Requested output image size: 1K, 2K, or 4K")
+    pub image_size: Str,
+} where self.base_url != "" && self.model != "" && self.image_size != ""
+
+@intent("Inline base64 media blob sent to or returned by Gemini generateContent")
+pub struct Nb3Blob {
+    @desc("IANA MIME type such as image/png, image/webp, or image/svg+xml")
+    pub mime_type: Str,
+    @desc("Raw base64 payload without data URI prefix")
+    pub base64_data: Str,
+} where self.mime_type != "" && self.base64_data != ""
+
+@intent("Generated or upscaled raster image returned by bm_nb3")
+pub struct Nb3ImageResult {
+    @desc("Model identifier that executed the request")
+    pub model_used: Str,
+    @desc("Returned raster MIME type")
+    pub mime_type: Str,
+    @desc("Raw base64 bytes of the returned image")
+    pub base64_data: Str,
+    @desc("Ready-to-display RFC 2397 data URI")
+    pub data_uri: Str,
+    @desc("Nominal width in pixels for the requested aspect ratio and size")
+    pub width: Int,
+    @desc("Nominal height in pixels for the requested aspect ratio and size")
+    pub height: Int,
+}
+
+@intent("Layered editable SVG markup returned by Gemini NB3 SVG_LAYERING")
+pub struct Nb3SvgResult {
+    @desc("Model identifier that executed the request")
+    pub model_used: Str,
+    @desc("Sanitized SVG XML string")
+    pub svg_markup: Str,
+    @desc("Count of <g layer group elements detected in the SVG")
+    pub group_count: Int,
+    @desc("Optional companion raster preview data URI returned alongside SVG")
+    pub preview_data_uri: Str,
+}
+
+@intent("Return default configuration targeting Gemini API gemini-nano-banana-3 at 1K")
+pub fn nb3_default_config() -> Nb3Config {
+    return Nb3Config {
+        base_url: "https://generativelanguage.googleapis.com",
+        model: "gemini-nano-banana-3",
+        image_size: "1K",
+    };
+}
+
+@intent("Normalize requested aspect ratio across all 14 supported Gemini ImageConfig ratios")
+pub fn nb3_normalize_aspect(raw: Str) -> Str {
+    let t = raw.trim();
+    if t == "1:1" || t == "1:4" || t == "4:1" || t == "1:8" || t == "8:1" { return t; }
+    if t == "2:3" || t == "3:2" || t == "3:4" || t == "4:3" || t == "4:5" { return t; }
+    if t == "5:4" || t == "9:16" || t == "16:9" || t == "21:9" { return t; }
+    return "1:1";
+}
+
+@intent("Normalize requested output image size to 1K, 2K, or 4K")
+pub fn nb3_normalize_size(raw: Str) -> Str {
+    let t = raw.trim().to_upper();
+    if t == "2K" || t == "4K" { return t; }
+    return "1K";
+}
+
+@intent("Return nominal pixel [width, height] for a supported aspect ratio and size tier")
+pub fn nb3_nominal_dimensions(aspect: Str, size: Str) -> List<Int> {
+    let a = nb3_normalize_aspect(aspect);
+    let s = nb3_normalize_size(size);
+    let mult = if s == "4K" { 4 } else if s == "2K" { 2 } else { 1 };
+    var w = 1024;
+    var h = 1024;
+    if a == "4:3" { w = 1152; h = 896; }
+    else if a == "3:4" { w = 896; h = 1152; }
+    else if a == "16:9" { w = 1344; h = 768; }
+    else if a == "9:16" { w = 768; h = 1344; }
+    else if a == "3:2" { w = 1216; h = 832; }
+    else if a == "2:3" { w = 832; h = 1216; }
+    else if a == "5:4" { w = 1088; h = 896; }
+    else if a == "4:5" { w = 896; h = 1088; }
+    else if a == "21:9" { w = 1536; h = 640; }
+    else if a == "4:1" { w = 2048; h = 512; }
+    else if a == "1:4" { w = 512; h = 2048; }
+    else if a == "8:1" { w = 2048; h = 256; }
+    else if a == "1:8" { w = 256; h = 2048; }
+    return [w * mult, h * mult];
+}
+
+@intent("Format an inline Nb3Blob as an RFC 2397 base64 data URI")
+pub fn nb3_blob_to_data_uri(b: Nb3Blob) -> Str {
+    return "data:" + b.mime_type + ";base64," + b.base64_data;
+}
+
+@intent("Parse an RFC 2397 base64 data URI into an Nb3Blob")
+pub fn nb3_blob_from_data_uri(uri: Str) -> Option<Nb3Blob> {
+    let t = uri.trim();
+    if !t.starts_with("data:") { return .None; }
+    let sep = ";base64,";
+    match t.find(sep) {
+        .Some(idx) => {
+            let mime = t.slice(5, idx).trim();
+            let data = t.slice(idx + sep.len(), t.len()).trim();
+            if mime != "" && data != "" {
+                return .Some(Nb3Blob { mime_type: mime, base64_data: data });
+            }
+            return .None;
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+test "bm_nb3 types normalize aspects sizes dimensions and convert data URIs" {
+    let cfg = nb3_default_config();
+    assert_eq(cfg.model, "gemini-nano-banana-3");
+    assert_eq(cfg.image_size, "1K");
+    assert_eq(nb3_normalize_aspect("21:9"), "21:9");
+    assert_eq(nb3_normalize_aspect("1:8"), "1:8");
+    assert_eq(nb3_normalize_aspect("invalid"), "1:1");
+    assert_eq(nb3_normalize_size("2k"), "2K");
+    assert_eq(nb3_normalize_size("4K"), "4K");
+    assert_eq(nb3_normalize_size("512"), "1K");
+    assert_eq(nb3_nominal_dimensions("1:1", "1K")[0], 1024);
+    assert_eq(nb3_nominal_dimensions("16:9", "2K")[0], 2688);
+    assert_eq(nb3_nominal_dimensions("4:3", "4K")[1], 3584);
+    let blob = Nb3Blob { mime_type: "image/png", base64_data: "TWFu" };
+    let uri = nb3_blob_to_data_uri(blob);
+    assert_eq(uri, "data:image/png;base64,TWFu");
+    let parsed = nb3_blob_from_data_uri(uri);
+    assert(parsed.is_some());
+    assert_eq(parsed.unwrap_or(Nb3Blob { mime_type: "x", base64_data: "y" }).mime_type, "image/png");
+    assert(nb3_blob_from_data_uri("https://example.invalid/a.png").is_none());
+}

@@ -1,0 +1,70 @@
+module data_uri uses {}
+import codec;
+
+@intent("Validated RFC 2397 base64 data URI components")
+pub struct DataUri {
+    @desc("IANA MIME type such as image/png or image/svg+xml")
+    pub mime_type: Str,
+    @desc("Base64-encoded payload bytes without header prefix")
+    pub base64_data: Str,
+} where self.mime_type != "" && self.base64_data != ""
+
+@intent("Format an already-encoded base64 payload as an RFC 2397 data URI")
+pub fn format_data_uri_b64(mime_type: Str, b64: Str) -> Str {
+    return "data:" + mime_type.trim() + ";base64," + b64;
+}
+
+@intent("Encode raw Bytes and MIME type as an RFC 2397 base64 data URI")
+pub fn format_data_uri(mime_type: Str, bs: Bytes) -> Str {
+    return format_data_uri_b64(mime_type, base64_encode(bs));
+}
+
+@intent("Parse a data:<mime>;base64,<payload> URI into a validated DataUri struct")
+pub fn parse_data_uri(uri: Str) -> Option<DataUri> {
+    let t = uri.trim();
+    if !t.starts_with("data:") {
+        return .None;
+    }
+    let sep = ";base64,";
+    match t.find(sep) {
+        .Some(idx) => {
+            let mime = t.slice(5, idx).trim();
+            let payload = t.slice(idx + sep.len(), t.len()).trim();
+            if mime != "" && payload != "" {
+                return .Some(DataUri {
+                    mime_type: mime,
+                    base64_data: payload,
+                });
+            }
+            return .None;
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+@intent("Parse and strictly decode an RFC 2397 base64 data URI into raw Bytes")
+pub fn decode_data_uri(uri: Str) -> Result<Bytes, Str> {
+    return match parse_data_uri(uri) {
+        .Some(parsed) => base64_decode_checked(parsed.base64_data),
+        .None => .Err("invalid base64 data URI"),
+    };
+}
+
+test "bm_base64 data_uri formats parses decodes and rejects malformed URIs" {
+    let uri = format_data_uri("image/png", Bytes.from_str("Man"));
+    assert_eq(uri, "data:image/png;base64,TWFu");
+    let parsed = parse_data_uri(" " + uri + " ");
+    assert(parsed.is_some());
+    let d = parsed.unwrap_or(DataUri { mime_type: "x", base64_data: "y" });
+    assert_eq(d.mime_type, "image/png");
+    assert_eq(d.base64_data, "TWFu");
+    assert_eq(format_data_uri_b64("text/plain", "TQ=="), "data:text/plain;base64,TQ==");
+    assert_eq(decode_data_uri(uri).unwrap_or(Bytes.from_str("")).to_str(), "Man");
+    assert(parse_data_uri("https://example.invalid/img.png").is_none());
+    assert(parse_data_uri("data:;base64,TWFu").is_none());
+    assert(parse_data_uri("data:image/png;base64,").is_none());
+    assert(decode_data_uri("not-a-uri").is_err());
+    assert(decode_data_uri("data:image/png;base64,abc$").is_err());
+}

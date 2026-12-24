@@ -163,7 +163,30 @@ pub fn seed_packages() -> List<RegPkg> {
         "let out = json_object([json_kv_str(\"name\", \"bm_json\"), json_kv_bool(\"pure\", true)]);",
         26, 6, 554, "verified",
     );
-    return [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12];
+    var list = [p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12];
+    list.extend(seed_media_packages());
+    return list;
+}
+
+@intent("Return bundled base64 and Gemini Nano Banana 3 package seed records")
+fn seed_media_packages() -> List<RegPkg> {
+    let p13 = mk_seed_pkg(
+        "bm_base64", "0.1.0",
+        "Zero-capability pure-Bitmunk RFC 4648 standard/URL-safe Base64 and RFC 2397 data-URI codec with @verified sextet bounds.",
+        "core", "", "", "none",
+        "50109ff194cbedfe7065b0e7dcd393354bd105f4dac0a1b4a2a3638e810eb1b2",
+        "let uri = format_data_uri(\"image/png\", raw_bytes);",
+        17, 3, 267, "verified",
+    );
+    let p14 = mk_seed_pkg(
+        "bm_nb3", "0.1.0",
+        "First-party Gemini API Nano Banana 3 client: cutouts, renders, SVG_LAYERING with XSS sanitizer, multi-layer RGBA decomposition, and UPSCALE.",
+        "ai", "net,env,secret.expose", "", "none",
+        "2a9386805b49a112359ea2153b38025adf67d9c9e4f99d8b34ef80f14adf907d",
+        "let img = nb3_generate_image(\"cobalt enamel dial\", \"1:1\", true)?;",
+        35, 4, 555, "verified",
+    );
+    return [p13, p14];
 }
 
 @intent("Look up a package by exact name in a list")
@@ -178,13 +201,31 @@ pub fn find_pkg_by_name(pkgs: List<RegPkg>, target: Str) -> Option<RegPkg> {
 
 test "seed catalog provides verified hashes manifests and lookups" {
     let all = seed_packages();
-    assert_eq(all.len(), 12);
+    assert_eq(all.len(), 14);
     var i = 0;
     while i < all.len() {
         assert(is_valid_pkg_name(all[i].name));
         assert(is_sha256_hex(all[i].merkle_sha256));
         assert(all[i].manifest_text.contains(all[i].name));
         i = i + 1;
+    }
+    match find_pkg_by_name(all, "bm_base64") {
+        .Some(p) => {
+            assert_eq(p.version, "0.1.0");
+            assert_eq(p.category, "core");
+            assert_eq(p.capabilities, "");
+            assert_eq(p.merkle_sha256, "50109ff194cbedfe7065b0e7dcd393354bd105f4dac0a1b4a2a3638e810eb1b2");
+        },
+        .None => assert(false),
+    }
+    match find_pkg_by_name(all, "bm_nb3") {
+        .Some(p) => {
+            assert_eq(p.version, "0.1.0");
+            assert_eq(p.category, "ai");
+            assert_eq(p.capabilities, "net,env,secret.expose");
+            assert_eq(p.merkle_sha256, "2a9386805b49a112359ea2153b38025adf67d9c9e4f99d8b34ef80f14adf907d");
+        },
+        .None => assert(false),
     }
     match find_pkg_by_name(all, "bm_web_kit") {
         .Some(p) => {

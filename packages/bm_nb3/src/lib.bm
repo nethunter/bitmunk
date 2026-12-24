@@ -1,0 +1,15 @@
+module lib uses { net, env, secret.expose }
+import types;
+import svg;
+import client;
+
+@intent("Return package version label for bm_nb3")
+pub fn bm_nb3_version() -> Str {
+    return "bm_nb3/0.1.0";
+}
+
+test "bm_nb3_version returns expected version string and re-exports helpers" {
+    assert_eq(bm_nb3_version(), "bm_nb3/0.1.0");
+    assert_eq(nb3_default_config().model, "gemini-nano-banana-3");
+    assert_eq(nb3_count_svg_groups("<svg><g/></svg>"), 1);
+}

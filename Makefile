@@ -80,6 +80,8 @@ test-verifier:
 test-packages:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_json --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_web_kit --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_base64 --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_nb3 --json
 
 test-tools:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test tools/bmdock --json

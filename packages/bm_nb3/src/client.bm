@@ -1,0 +1,316 @@
+module client uses { net, env, secret.expose }
+import types;
+import svg;
+
+@intent("Map an ASCII base64 byte to its 6-bit RFC 4648 value or -1")
+fn nb3_b64_sextet(b: Int) -> Int {
+    if b >= 65 && b <= 90 { return b - 65; }
+    if b >= 97 && b <= 122 { return b - 71; }
+    if b >= 48 && b <= 57 { return b + 4; }
+    if b == 43 || b == 45 { return 62; }
+    if b == 47 || b == 95 { return 63; }
+    return -1;
+}
+
+@intent("Decode base64-encoded inline SVG payloads into a UTF-8 Str")
+fn nb3_b64_decode_str(b64: Str) -> Str {
+    let bb = ByteBuf.new();
+    var acc = 0;
+    var bits = 0;
+    var i = 0;
+    while i < b64.len() {
+        let b = b64.byte_at(i);
+        if b == 61 { break; }
+        let v = nb3_b64_sextet(b);
+        if v >= 0 {
+            acc = acc * 64 + v;
+            bits = bits + 6;
+            if bits >= 8 {
+                bits = bits - 8;
+                let div = if bits == 0 { 1 } else if bits == 2 { 4 } else { 16 };
+                bb.push_byte((acc / div) % 256);
+                acc = acc % div;
+            }
+        }
+        i = i + 1;
+    }
+    return bb.finish().to_str();
+}
+
+@intent("Extract inlineData object supporting camelCase and snake_case JSON keys")
+fn nb3_inline_obj(part: Json) -> Json {
+    let camel = part.get_field("inlineData");
+    if camel.kind() == 6 {
+        return camel;
+    }
+    return part.get_field("inline_data");
+}
+
+@intent("Extract MIME type from a Gemini inlineData JSON object")
+fn nb3_inline_mime(inl: Json) -> Str {
+    return match inl.get_field("mimeType").as_str() {
+        .Some(m) => m,
+        .None => inl.get_field("mime_type").as_str().unwrap_or(""),
+    };
+}
+
+@intent("Unwrap an http.request JSON envelope returning body on HTTP 2xx")
+fn nb3_unwrap_http(env_json: Str) -> Result<Str, Str> {
+    let doc = Json.parse(env_json)?;
+    let status = doc.get_field("status").as_int().unwrap_or(0);
+    let body = doc.get_field("body").as_str().unwrap_or("");
+    if status >= 200 && status < 300 {
+        return .Ok(body);
+    }
+    return .Err("Gemini NB3 HTTP status " + Str.from_int(status));
+}
+
+@intent("Load GEMINI_API_KEY or BITMUNK_GEMINI_API_KEY wrapped as Secret<Str>")
+pub fn nb3_load_api_key() -> Option<Secret<Str>> {
+    let raw = env.get("GEMINI_API_KEY").unwrap_or("").trim();
+    if raw != "" {
+        return .Some(Secret.new(raw));
+    }
+    let alt = env.get("BITMUNK_GEMINI_API_KEY").unwrap_or("").trim();
+    if alt != "" {
+        return .Some(Secret.new(alt));
+    }
+    return .None;
+}
+
+@intent("Build an Nb3Config from environment overrides falling back to default production values")
+pub fn nb3_env_config() -> Nb3Config {
+    let def = nb3_default_config();
+    let base = env.get("BITMUNK_GEMINI_BASE_URL").unwrap_or("").trim();
+    let mdl = env.get("BITMUNK_NB3_MODEL").unwrap_or("").trim();
+    let sz = env.get("BITMUNK_NB3_IMAGE_SIZE").unwrap_or("").trim();
+    return Nb3Config {
+        base_url: if base != "" { base } else { def.base_url },
+        model: if mdl != "" { mdl } else { def.model },
+        image_size: if sz != "" { nb3_normalize_size(sz) } else { def.image_size },
+    };
+}
+
+@intent("Extract all inline raster image blobs (excluding SVG) from generateContent JSON")
+pub fn nb3_extract_blobs(resp_json: Str) -> Result<List<Nb3Blob>, Str> {
+    let doc = Json.parse(resp_json)?;
+    let parts = doc.get_field("candidates").at(0).get_field("content").get_field("parts");
+    var out: List<Nb3Blob> = [];
+    var i = 0;
+    while i < parts.len() {
+        let inl = nb3_inline_obj(parts.at(i));
+        let mime = nb3_inline_mime(inl);
+        let data = inl.get_field("data").as_str().unwrap_or("");
+        if mime.starts_with("image/") && !mime.contains("svg") && data != "" {
+            out.push(Nb3Blob { mime_type: mime, base64_data: data });
+        }
+        i = i + 1;
+    }
+    if out.len() == 0 {
+        return .Err("Gemini NB3 response contained no raster image parts.");
+    }
+    return .Ok(out);
+}
+
+@intent("Extract sanitized SVG markup and optional raster preview from SVG_LAYERING JSON")
+pub fn nb3_extract_svg(resp_json: Str, root_id: Str) -> Result<Nb3SvgResult, Str> {
+    let doc = Json.parse(resp_json)?;
+    let parts = doc.get_field("candidates").at(0).get_field("content").get_field("parts");
+    var svg_xml = "";
+    var preview_uri = "";
+    var i = 0;
+    while i < parts.len() {
+        let part = parts.at(i);
+        let inl = nb3_inline_obj(part);
+        let mime = nb3_inline_mime(inl);
+        let data = inl.get_field("data").as_str().unwrap_or("");
+        if mime.contains("svg") && data != "" && svg_xml == "" {
+            svg_xml = nb3_sanitize_svg(nb3_b64_decode_str(data), root_id);
+        } else if mime.starts_with("image/") && !mime.contains("svg") && data != "" && preview_uri == "" {
+            preview_uri = "data:" + mime + ";base64," + data;
+        } else if svg_xml == "" && !part.get_field("thought").as_bool().unwrap_or(false) {
+            let txt = part.get_field("text").as_str().unwrap_or("");
+            if txt.contains("<svg") {
+                svg_xml = nb3_sanitize_svg(txt, root_id);
+            }
+        }
+        i = i + 1;
+    }
+    if svg_xml == "" {
+        return .Err("Gemini NB3 SVG_LAYERING response contained no SVG part.");
+    }
+    return .Ok(Nb3SvgResult {
+        model_used: "gemini-nano-banana-3/svg-layering",
+        svg_markup: svg_xml,
+        group_count: nb3_count_svg_groups(svg_xml),
+        preview_data_uri: preview_uri,
+    });
+}
+
+@intent("Serialize an ImageConfig JSON object with optional background or task fields")
+fn nb3_image_cfg_json(aspect: Str, size: Str, bg: Str, task: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("{\"aspectRatio\":");
+    sb.push_str(nb3_normalize_aspect(aspect).json_quote());
+    sb.push_str(",\"imageSize\":");
+    sb.push_str(nb3_normalize_size(size).json_quote());
+    if bg != "" {
+        sb.push_str(",\"background\":");
+        sb.push_str(bg.json_quote());
+    }
+    if task != "" {
+        sb.push_str(",\"task\":");
+        sb.push_str(task.json_quote());
+    }
+    sb.push_str("}");
+    return sb.finish();
+}
+
+@intent("Convert a list of inline raster blobs into Nb3ImageResult records")
+fn nb3_blobs_to_results(cfg: Nb3Config, blobs: List<Nb3Blob>, aspect: Str, size: Str) -> List<Nb3ImageResult> {
+    let dims = nb3_nominal_dimensions(aspect, size);
+    var out: List<Nb3ImageResult> = [];
+    var i = 0;
+    while i < blobs.len() {
+        let b = blobs[i];
+        out.push(Nb3ImageResult {
+            model_used: cfg.model,
+            mime_type: b.mime_type,
+            base64_data: b.base64_data,
+            data_uri: nb3_blob_to_data_uri(b),
+            width: dims[0],
+            height: dims[1],
+        });
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("POST a generateContent payload to the configured Gemini NB3 model via Secret.expose")
+pub fn nb3_post_generate_with_key(cfg: Nb3Config, api_key: Secret<Str>, parts_json: Str, image_cfg_json: Str) -> Result<Str, Str> {
+    let payload = "{\"contents\":[{\"parts\":" + parts_json + "}],\"generationConfig\":{\"responseModalities\":[\"IMAGE\"],\"imageConfig\":" + image_cfg_json + "}}";
+    let url = cfg.base_url + "/v1beta/models/" + cfg.model + ":generateContent";
+    let env_resp = Secret.expose(api_key, fn(raw_key: Str) -> Result<Str, Str> {
+        let hdrs: List<Str> = [
+            "x-goog-api-key: " + raw_key,
+            "Content-Type: application/json",
+        ];
+        return http.request("POST", url, hdrs, Bytes.from_str(payload));
+    })?;
+    return nb3_unwrap_http(env_resp);
+}
+
+@intent("POST a generateContent payload using GEMINI_API_KEY or BITMUNK_GEMINI_API_KEY from env")
+pub fn nb3_post_generate(cfg: Nb3Config, parts_json: Str, image_cfg_json: Str) -> Result<Str, Str> {
+    return match nb3_load_api_key() {
+        .Some(k) => nb3_post_generate_with_key(cfg, k, parts_json, image_cfg_json),
+        .None => .Err("GEMINI_API_KEY is not configured."),
+    };
+}
+
+@intent("Generate a single raster image or transparent RGBA cutout with explicit Nb3Config")
+pub fn nb3_generate_image_with(cfg: Nb3Config, prompt: Str, aspect_ratio: Str, transparent: Bool) -> Result<Nb3ImageResult, Str> {
+    let bg = if transparent { "TRANSPARENT" } else { "OPAQUE" };
+    let parts_json = "[{\"text\":" + prompt.json_quote() + "}]";
+    let cfg_json = nb3_image_cfg_json(aspect_ratio, cfg.image_size, bg, "");
+    let body = nb3_post_generate(cfg, parts_json, cfg_json)?;
+    let results = nb3_blobs_to_results(cfg, nb3_extract_blobs(body)?, aspect_ratio, cfg.image_size);
+    return .Ok(results[0]);
+}
+
+@intent("Generate a single raster image or transparent RGBA cutout using env configuration")
+pub fn nb3_generate_image(prompt: Str, aspect_ratio: Str, transparent: Bool) -> Result<Nb3ImageResult, Str> {
+    return nb3_generate_image_with(nb3_env_config(), prompt, aspect_ratio, transparent);
+}
+
+@intent("Edit or decompose one or more input images into aligned output images with explicit Nb3Config")
+pub fn nb3_edit_or_decompose_with(cfg: Nb3Config, inputs: List<Nb3Blob>, prompt: Str, aspect_ratio: Str, transparent: Bool) -> Result<List<Nb3ImageResult>, Str> {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    var i = 0;
+    while i < inputs.len() {
+        if i > 0 { sb.push_str(","); }
+        sb.push_str("{\"inlineData\":{\"mimeType\":");
+        sb.push_str(inputs[i].mime_type.json_quote());
+        sb.push_str(",\"data\":");
+        sb.push_str(inputs[i].base64_data.json_quote());
+        sb.push_str("}}");
+        i = i + 1;
+    }
+    if inputs.len() > 0 { sb.push_str(","); }
+    sb.push_str("{\"text\":");
+    sb.push_str(prompt.json_quote());
+    sb.push_str("}]");
+    let bg = if transparent { "TRANSPARENT" } else { "OPAQUE" };
+    let cfg_json = nb3_image_cfg_json(aspect_ratio, cfg.image_size, bg, "");
+    let body = nb3_post_generate(cfg, sb.finish(), cfg_json)?;
+    return .Ok(nb3_blobs_to_results(cfg, nb3_extract_blobs(body)?, aspect_ratio, cfg.image_size));
+}
+
+@intent("Edit or decompose input images using env configuration")
+pub fn nb3_edit_or_decompose(inputs: List<Nb3Blob>, prompt: Str, aspect_ratio: Str, transparent: Bool) -> Result<List<Nb3ImageResult>, Str> {
+    return nb3_edit_or_decompose_with(nb3_env_config(), inputs, prompt, aspect_ratio, transparent);
+}
+
+@intent("Generate sanitized editable layered SVG markup via SVG_LAYERING with explicit Nb3Config")
+pub fn nb3_generate_svg_layers_with(cfg: Nb3Config, prompt: Str, aspect_ratio: Str, root_id: Str) -> Result<Nb3SvgResult, Str> {
+    let parts_json = "[{\"text\":" + prompt.json_quote() + "}]";
+    let cfg_json = nb3_image_cfg_json(aspect_ratio, cfg.image_size, "", "SVG_LAYERING");
+    let body = nb3_post_generate(cfg, parts_json, cfg_json)?;
+    return nb3_extract_svg(body, root_id);
+}
+
+@intent("Generate sanitized editable layered SVG markup using env configuration")
+pub fn nb3_generate_svg_layers(prompt: Str, aspect_ratio: Str, root_id: Str) -> Result<Nb3SvgResult, Str> {
+    return nb3_generate_svg_layers_with(nb3_env_config(), prompt, aspect_ratio, root_id);
+}
+
+@intent("Upscale an input image to 2K or 4K via Gemini NB3 UPSCALE task with explicit Nb3Config")
+pub fn nb3_upscale_image_with(cfg: Nb3Config, input: Nb3Blob, target_size: Str) -> Result<Nb3ImageResult, Str> {
+    let sz = nb3_normalize_size(target_size);
+    let parts_json = "[{\"inlineData\":{\"mimeType\":" + input.mime_type.json_quote() + ",\"data\":" + input.base64_data.json_quote() + "}}]";
+    let cfg_json = nb3_image_cfg_json("1:1", sz, "", "UPSCALE");
+    let body = nb3_post_generate(cfg, parts_json, cfg_json)?;
+    let results = nb3_blobs_to_results(cfg, nb3_extract_blobs(body)?, "1:1", sz);
+    return .Ok(results[0]);
+}
+
+@intent("Upscale an input image to 2K or 4K using env configuration")
+pub fn nb3_upscale_image(input: Nb3Blob, target_size: Str) -> Result<Nb3ImageResult, Str> {
+    return nb3_upscale_image_with(nb3_env_config(), input, target_size);
+}
+
+test "bm_nb3 client extracts blobs, SVG previews, builds configs, and handles missing keys" {
+    assert_eq(nb3_b64_sextet(65), 0);
+    assert_eq(nb3_b64_decode_str("TWFu"), "Man");
+    assert(nb3_unwrap_http("{\"status\":200,\"body\":\"ok\"}").is_ok());
+    assert(nb3_unwrap_http("{\"status\":400,\"body\":\"bad\"}").is_err());
+    let _k = nb3_load_api_key();
+    let cfg = nb3_env_config();
+    assert(cfg.base_url.starts_with("http"));
+    let img_cfg = nb3_image_cfg_json("4:3", "2K", "TRANSPARENT", "");
+    assert(img_cfg.contains("\"aspectRatio\":\"4:3\"") && img_cfg.contains("\"background\":\"TRANSPARENT\""));
+    let svg_cfg = nb3_image_cfg_json("1:1", "1K", "", "SVG_LAYERING");
+    assert(svg_cfg.contains("\"task\":\"SVG_LAYERING\""));
+    let raster_json = "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"TWFu\"}},{\"inline_data\":{\"mime_type\":\"image/webp\",\"data\":\"TWE=\"}}]}}]}";
+    let blobs = nb3_extract_blobs(raster_json).unwrap_or([]);
+    assert_eq(blobs.len(), 2);
+    assert_eq(blobs[1].mime_type, "image/webp");
+    let res_list = nb3_blobs_to_results(cfg, blobs, "16:9", "1K");
+    assert_eq(res_list[0].width, 1344);
+    assert(nb3_extract_blobs("{\"candidates\":[]}").is_err());
+    let svg_json = "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/svg+xml\",\"data\":\"PHN2Zz48Zy8+PC9zdmc+\"}},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"TWFu\"}}]}}]}";
+    let svg_res = nb3_extract_svg(svg_json, "demo-svg").unwrap_or(Nb3SvgResult { model_used: "", svg_markup: "", group_count: 0, preview_data_uri: "" });
+    assert(svg_res.svg_markup.contains("id=\"demo-svg\"") && svg_res.preview_data_uri.starts_with("data:image/png;base64,"));
+    let txt_svg = "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":false,\"text\":\"<svg><g/></svg>\"}]}}]}";
+    assert(nb3_extract_svg(txt_svg, "").unwrap_or(Nb3SvgResult { model_used: "", svg_markup: "", group_count: 0, preview_data_uri: "" }).svg_markup.contains("<svg>"));
+    assert(nb3_extract_svg("{\"candidates\":[]}", "").is_err());
+    if nb3_load_api_key().is_none() {
+        assert(nb3_generate_image("dot", "1:1", true).is_err());
+        assert(nb3_edit_or_decompose(blobs, "split", "1:1", true).is_err());
+        assert(nb3_generate_svg_layers("crest", "1:1", "r").is_err());
+        assert(nb3_upscale_image(blobs[0], "2K").is_err());
+        assert(nb3_post_generate(cfg, "[]", "{}").is_err());
+        assert(nb3_post_generate_with_key(Nb3Config { base_url: "http://127.0.0.1:1", model: "gemini-nano-banana-3", image_size: "1K" }, Secret.new("k"), "[]", "{}").is_err());
+    }
+}

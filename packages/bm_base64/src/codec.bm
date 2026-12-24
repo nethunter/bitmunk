@@ -1,0 +1,183 @@
+module codec uses {}
+
+@intent("Map an ASCII base64 or base64url byte to its RFC 4648 sextet value 0..63 or -1")
+@verified
+pub fn b64_sextet(b: Int) -> Int
+    ensures(range) result >= -1 && result <= 63
+{
+    if b >= 65 && b <= 90 { return b - 65; }
+    if b >= 97 && b <= 122 { return b - 71; }
+    if b >= 48 && b <= 57 { return b + 4; }
+    if b == 43 || b == 45 { return 62; }
+    if b == 47 || b == 95 { return 63; }
+    return -1;
+}
+
+@intent("Return true for ASCII whitespace bytes skipped during base64 decoding")
+fn b64_is_space(b: Int) -> Bool {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+@intent("Encode raw Bytes using the provided 64-character base64 alphabet and padding flag")
+fn b64_encode_alpha(bs: Bytes, alpha: Str, pad: Bool) -> Str {
+    let sb = StrBuf.new();
+    let n = bs.len();
+    var i = 0;
+    while i + 2 < n {
+        let n24 = bs.byte_at(i) * 65536 + bs.byte_at(i + 1) * 256 + bs.byte_at(i + 2);
+        let c0 = (n24 / 262144) % 64;
+        let c1 = (n24 / 4096) % 64;
+        let c2 = (n24 / 64) % 64;
+        let c3 = n24 % 64;
+        sb.push_str(alpha.slice(c0, c0 + 1));
+        sb.push_str(alpha.slice(c1, c1 + 1));
+        sb.push_str(alpha.slice(c2, c2 + 1));
+        sb.push_str(alpha.slice(c3, c3 + 1));
+        i = i + 3;
+    }
+    let rem = n - i;
+    if rem == 1 {
+        let n24 = bs.byte_at(i) * 65536;
+        let c0 = (n24 / 262144) % 64;
+        let c1 = (n24 / 4096) % 64;
+        sb.push_str(alpha.slice(c0, c0 + 1));
+        sb.push_str(alpha.slice(c1, c1 + 1));
+        if pad { sb.push_str("=="); }
+    } else if rem == 2 {
+        let n24 = bs.byte_at(i) * 65536 + bs.byte_at(i + 1) * 256;
+        let c0 = (n24 / 262144) % 64;
+        let c1 = (n24 / 4096) % 64;
+        let c2 = (n24 / 64) % 64;
+        sb.push_str(alpha.slice(c0, c0 + 1));
+        sb.push_str(alpha.slice(c1, c1 + 1));
+        sb.push_str(alpha.slice(c2, c2 + 1));
+        if pad { sb.push_str("="); }
+    }
+    return sb.finish();
+}
+
+@intent("Encode raw Bytes into padded RFC 4648 standard base64")
+pub fn base64_encode(bs: Bytes) -> Str {
+    return b64_encode_alpha(bs, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", true);
+}
+
+@intent("Encode a UTF-8 string into padded RFC 4648 standard base64")
+pub fn base64_encode_str(s: Str) -> Str {
+    return base64_encode(Bytes.from_str(s));
+}
+
+@intent("Encode raw Bytes into unpadded RFC 4648 URL-safe base64url")
+pub fn base64_encode_url(bs: Bytes) -> Str {
+    return b64_encode_alpha(bs, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false);
+}
+
+@intent("Encode a UTF-8 string into unpadded RFC 4648 URL-safe base64url")
+pub fn base64_encode_url_str(s: Str) -> Str {
+    return base64_encode_url(Bytes.from_str(s));
+}
+
+@intent("Return divisor for shifting accumulated base64 bits down to the next output byte")
+fn b64_bit_div(bits: Int) -> Int {
+    if bits == 0 { return 1; }
+    if bits == 2 { return 4; }
+    return 16;
+}
+
+@intent("Decode standard or URL-safe base64 (padded or unpadded) tolerating whitespace")
+pub fn base64_decode(b64: Str) -> Bytes {
+    let bb = ByteBuf.new();
+    var acc = 0;
+    var bits = 0;
+    var i = 0;
+    while i < b64.len() {
+        let b = b64.byte_at(i);
+        if b == 61 { break; }
+        let v = b64_sextet(b);
+        if v >= 0 {
+            acc = acc * 64 + v;
+            bits = bits + 6;
+            if bits >= 8 {
+                bits = bits - 8;
+                let div = b64_bit_div(bits);
+                bb.push_byte((acc / div) % 256);
+                acc = acc % div;
+            }
+        }
+        i = i + 1;
+    }
+    return bb.finish();
+}
+
+@intent("Strictly decode standard or URL-safe base64 rejecting invalid characters or truncated length")
+pub fn base64_decode_checked(b64: Str) -> Result<Bytes, Str> {
+    let bb = ByteBuf.new();
+    var acc = 0;
+    var bits = 0;
+    var i = 0;
+    while i < b64.len() {
+        let b = b64.byte_at(i);
+        if b == 61 { break; }
+        if !b64_is_space(b) {
+            let v = b64_sextet(b);
+            if v < 0 {
+                return .Err("invalid base64 byte at offset " + Str.from_int(i));
+            }
+            acc = acc * 64 + v;
+            bits = bits + 6;
+            if bits >= 8 {
+                bits = bits - 8;
+                let div = b64_bit_div(bits);
+                bb.push_byte((acc / div) % 256);
+                acc = acc % div;
+            }
+        }
+        i = i + 1;
+    }
+    if bits == 6 {
+        return .Err("invalid truncated base64 length");
+    }
+    return .Ok(bb.finish());
+}
+
+@intent("Decode standard or URL-safe base64 directly into a UTF-8 Str")
+pub fn base64_decode_str(b64: Str) -> Str {
+    return base64_decode(b64).to_str();
+}
+
+test "bm_base64 satisfies RFC 4648 vectors, URL-safe high bytes, whitespace, and strict errors" {
+    assert_eq(b64_sextet(65), 0);
+    assert_eq(b64_sextet(97), 26);
+    assert_eq(b64_sextet(48), 52);
+    assert_eq(b64_sextet(43), 62);
+    assert_eq(b64_sextet(45), 62);
+    assert_eq(b64_sextet(47), 63);
+    assert_eq(b64_sextet(95), 63);
+    assert_eq(b64_sextet(36), -1);
+    assert(b64_is_space(32) && b64_is_space(10) && !b64_is_space(65));
+    assert_eq(b64_bit_div(0), 1);
+    assert_eq(b64_bit_div(2), 4);
+    assert_eq(b64_bit_div(4), 16);
+    assert_eq(base64_encode_str(""), "");
+    assert_eq(base64_encode_str("f"), "Zg==");
+    assert_eq(base64_encode_str("fo"), "Zm8=");
+    assert_eq(base64_encode_str("foo"), "Zm9v");
+    assert_eq(base64_encode_str("foob"), "Zm9vYg==");
+    assert_eq(base64_encode_str("fooba"), "Zm9vYmE=");
+    assert_eq(base64_encode_str("foobar"), "Zm9vYmFy");
+    assert_eq(base64_decode_str("Zm9vYmFy"), "foobar");
+    assert_eq(base64_decode_str("Zm9v YmE=\n"), "fooba");
+    assert_eq(base64_decode_str("Zg"), "f");
+    assert_eq(base64_encode_url_str("f"), "Zg");
+    assert_eq(base64_encode_url_str("fo"), "Zm8");
+    let hi = ByteBuf.new();
+    hi.push_byte(251);
+    hi.push_byte(255);
+    hi.push_byte(254);
+    let hi_bytes = hi.finish();
+    assert_eq(base64_encode(hi_bytes), "+//+");
+    assert_eq(base64_encode_url(hi_bytes), "-__-");
+    assert_eq(base64_decode("-__-").byte_at(0), 251);
+    assert_eq(base64_decode_checked("TWFu").unwrap_or(Bytes.from_str("")).to_str(), "Man");
+    assert(base64_decode_checked("abc$").is_err());
+    assert(base64_decode_checked("A").is_err());
+}

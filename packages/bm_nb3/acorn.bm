@@ -1,0 +1,12 @@
+Package {
+    name: "bm_nb3",
+    version: "0.1.0",
+    ai_profile: "none",
+    arch: Arch {
+        max_file_lines: 500,
+        max_file_ast_nodes: 3500,
+        max_fn_lines: 100,
+        max_clone_stmts: 8,
+    },
+    deps: [],
+}

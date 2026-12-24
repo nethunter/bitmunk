@@ -229,6 +229,8 @@ BMDOCK_TOKEN=... acorn build ./my_app --docker -t ghcr.io/myorg/my_app:v1 --push
 |---|---|---|
 | [`examples/ai_triage_engine`](examples/ai_triage_engine) | Multi-module support triage using `Untrusted<Str>`, `where`-validated `Decimal`/`Uuid` structs, parallel `par` `decide<Queue>` + `decide<Score<1, 5>>` + `decide<Bool>`, `answer<DraftReply>`, mocked TDD, live AI test, and runtime dead-code demo. | `acorn test examples/ai_triage_engine --json`<br>`acorn test examples/ai_triage_engine --live-ai --json` *(requires `GEMINI_API_KEY`)* |
 | [`packages/bm_web_kit`](packages/bm_web_kit) | Reusable Acorn library v0.3.0 (`allow_uses: ["crypto", "fs", "secret.expose"]`) providing Bitmunk Typed RPC (`rpc`, paired with compile-time `Json.schema<T>()`), `Secret<Str>` credential auth (`auth`), durable WAL storage (`store`), dual-mode UI components (`components`), arcade game helpers (`game`), `sql"..."`/`html"..."` escaping, and SHA-256/HMAC helpers. | `acorn test packages/bm_web_kit --json` |
+| [`packages/bm_base64`](packages/bm_base64) | Zero-capability pure-Bitmunk RFC 4648 standard/URL-safe Base64 and RFC 2397 data-URI codec (`codec`, `data_uri`) with `@verified` sextet range bounds. | `acorn test packages/bm_base64 --json` |
+| [`packages/bm_nb3`](packages/bm_nb3) | Domain-agnostic first-party Gemini API Nano Banana 3 client (`types`, `svg`, `client`; `allow_uses: ["net", "env", "secret.expose"]`) supporting cutouts/renders, `SVG_LAYERING` + XSS sanitizer, multi-layer RGBA decomposition, and `UPSCALE`. | `acorn test packages/bm_nb3 --json` |
 | [`examples/web_primitives_poc`](examples/web_primitives_poc) | Multi-package Acorn app consuming `packages/bm_web_kit` via hash-locked `acorn.lock.json`, demonstrating all 8 generic Laravel-enabling primitives (`TypeInfo`, `sql"..."`, `html"..."`, `Secret<T>`, `uses` DI, `defer`, `Decimal`, `par_map`). | `acorn verify examples/web_primitives_poc --json`<br>`acorn run examples/web_primitives_poc` |
 | [`examples/verified_triage_core`](examples/verified_triage_core) | Formally `@verified` pure decision core with `@spec` helpers, `requires`/`ensures`, loop invariants, `.bmcert` v1 certificate generation, and `bitmunk-core` independent verification. | `bitmunk report examples/verified_triage_core --no-cache --json`<br>`bitmunk test examples/verified_triage_core --json` |
 
@@ -254,7 +256,9 @@ bitmunk/
 │   └── stage0/                 # Frozen minimal Stage-0 bootstrap-only seed compiler (Rust)
 ├── packages/                   # Reusable ecosystem .bm libraries
 │   ├── bm_json/                # Pure Bitmunk JSON encoding, escaping, and decoding helpers
-│   └── bm_web_kit/             # v0.3.0: Typed RPC, Secret<Str> auth, WAL store, UI components, game, SQL/HTML escaping
+│   ├── bm_web_kit/             # v0.3.0: Typed RPC, Secret<Str> auth, WAL store, UI components, game, SQL/HTML escaping
+│   ├── bm_base64/              # Pure Bitmunk RFC 4648 Base64 & RFC 2397 data-URI codec (@verified sextet bounds)
+│   └── bm_nb3/                 # First-party Gemini API Nano Banana 3 client (cutouts, SVG_LAYERING, decomp, UPSCALE)
 ├── tools/                      # Standalone Bitmunk tools
 │   └── bmdock/                 # Standalone FROM scratch Docker/OCI container builder (bin/bmdock)
 ├── apps/                       # First-party applications built with Bitmunk

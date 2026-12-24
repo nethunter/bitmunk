@@ -1,0 +1,82 @@
+module svg uses {}
+
+@intent("Remove inline script blocks from untrusted SVG markup")
+fn nb3_strip_scripts(raw: Str) -> Str {
+    var cur = raw;
+    var guard = 0;
+    while guard < 12 {
+        let low = cur.to_lower();
+        match low.find("<script") {
+            .Some(start_idx) => {
+                match low.find("</script>") {
+                    .Some(end_idx) => {
+                        if end_idx >= start_idx {
+                            cur = cur.slice(0, start_idx) + cur.slice(end_idx + 9, cur.len());
+                        } else {
+                            return cur.slice(0, start_idx);
+                        }
+                    },
+                    .None => {
+                        return cur.slice(0, start_idx);
+                    },
+                }
+            },
+            .None => {
+                return cur;
+            },
+        }
+        guard = guard + 1;
+    }
+    return cur;
+}
+
+@intent("Sanitize SVG markup by stripping scripts, event handlers, and javascript URIs and optionally setting root id")
+pub fn nb3_sanitize_svg(raw_svg: Str, root_id: Str) -> Str {
+    let cleaned = nb3_strip_scripts(raw_svg)
+        .replace("javascript:", "")
+        .replace("JAVASCRIPT:", "")
+        .replace("onload=", "data-stripped-load=")
+        .replace("onclick=", "data-stripped-click=")
+        .replace("onerror=", "data-stripped-err=")
+        .replace("onmouseover=", "data-stripped-hover=")
+        .replace("onfocus=", "data-stripped-focus=")
+        .trim();
+    match cleaned.find("<svg") {
+        .Some(idx) => {
+            let trimmed_svg = cleaned.slice(idx, cleaned.len());
+            let rid = root_id.trim();
+            if rid == "" {
+                return trimmed_svg;
+            }
+            let id_attr = "id=\"" + rid + "\"";
+            if trimmed_svg.contains(id_attr) {
+                return trimmed_svg;
+            }
+            return trimmed_svg.replace("<svg", "<svg " + id_attr);
+        },
+        .None => {
+            return cleaned;
+        },
+    }
+}
+
+@intent("Count <g group elements inside an SVG XML document")
+pub fn nb3_count_svg_groups(svg_xml: Str) -> Int {
+    let parts = svg_xml.split("<g");
+    if parts.len() <= 1 {
+        return 1;
+    }
+    return parts.len() - 1;
+}
+
+test "bm_nb3 svg sanitizes XSS vectors, applies optional root id, and counts groups" {
+    let dirty = "prefix<svg viewBox=\"0 0 10 10\" onclick=\"bad()\" onmouseover=\"x()\"><script>alert(1)</script><g></g><g><text>ok</text></g></svg>";
+    let clean = nb3_sanitize_svg(dirty, "app-live-svg");
+    assert(!clean.contains("<script") && !clean.contains("onclick=") && !clean.contains("onmouseover="));
+    assert(clean.starts_with("<svg id=\"app-live-svg\""));
+    assert_eq(nb3_count_svg_groups(clean), 2);
+    let no_id = nb3_sanitize_svg("<svg><g/></svg>", "");
+    assert_eq(no_id, "<svg><g/></svg>");
+    assert_eq(nb3_strip_scripts("a<script>1</script>b<script>2</script>c"), "abc");
+    assert_eq(nb3_count_svg_groups("<svg/>"), 1);
+}

@@ -1,0 +1,14 @@
+module lib uses {}
+import codec;
+import data_uri;
+
+@intent("Return package version label for bm_base64")
+pub fn bm_base64_version() -> Str {
+    return "bm_base64/0.1.0";
+}
+
+test "bm_base64_version returns expected version string and re-exports codec" {
+    assert_eq(bm_base64_version(), "bm_base64/0.1.0");
+    assert_eq(base64_encode_str("ok"), "b2s=");
+    assert(parse_data_uri("data:text/plain;base64,b2s=").is_some());
+}
