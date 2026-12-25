@@ -428,7 +428,7 @@ pub fn ec_emit_tagged_str(ce_in: CEmit, tag: Str, lit_parts: List<Str>, arg_vals
 
 test "emit_c_stdlib_ext emits instance methods, AI decide/answer, and BmInterp C11" {
     var m = ast_empty_module("ex", "ex.bm");
-    m.structs.push(BmStructDecl { name: "Rec", fields: [ast_seed_field()], has_where: false, where_expr: .ENone, desc: "", line: 1 });
+    m.structs.push(BmStructDecl { name: "Rec", type_params: [""], fields: [ast_seed_field()], has_where: false, where_expr: .ENone, desc: "", line: 1 });
     let tab = ec_build_symtab([ast_empty_module("", ""), m]);
     let ce = CEmit {
         sb: StrBuf.new(), hoist_sb: StrBuf.new(), tab: tab, tmp_id: 0, fn_id: 1,

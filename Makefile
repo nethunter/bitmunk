@@ -82,6 +82,7 @@ test-packages:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_web_kit --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_base64 --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_nb3 --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test packages/bm_odm --json
 
 test-tools:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/bitmunk test tools/bmdock --json
@@ -105,6 +106,8 @@ test-examples:
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_saas --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/vibe_game --json
 	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/vibe_game --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn verify examples/firestore_odm_service --json
+	BITMUNK_HOME="$(ROOT)" $(ROOT)/bin/acorn test examples/firestore_odm_service --json
 
 test-runtime:
 	cargo test --manifest-path $(RUNTIME_DIR)/Cargo.toml
@@ -113,4 +116,4 @@ test-stage0:
 	cargo test --manifest-path $(STAGE0_DIR)/Cargo.toml
 
 clean:
-	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(VERIFIER_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target $(ROOT)/examples/vibe_tracker/target $(ROOT)/examples/vibe_crm/target $(ROOT)/examples/vibe_saas/target $(ROOT)/examples/vibe_game/target
+	rm -rf $(ROOT)/bin $(ROOT)/lib $(ROOT)/target $(COMPILER_DIR)/target $(ACORN_DIR)/target $(VERIFIER_DIR)/target $(RUNTIME_DIR)/target $(STAGE0_DIR)/target $(ROOT)/tools/bmdock/target $(ROOT)/apps/website/target $(ROOT)/apps/registry/target $(ROOT)/examples/vibe_tracker/target $(ROOT)/examples/vibe_crm/target $(ROOT)/examples/vibe_saas/target $(ROOT)/examples/vibe_game/target $(ROOT)/examples/firestore_odm_service/target

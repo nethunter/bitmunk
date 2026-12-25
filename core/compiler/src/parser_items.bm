@@ -95,8 +95,8 @@ fn p_parse_header(p_in: Parser, mod_in: BmModule) -> PModRes {
 fn p_parse_struct(p_in: Parser, desc: Str, line: Int) -> PStructRes {
     var p = p_bump(p_in);
     let nr = p_expect_name(p, "struct name");
-    p = p_skip_type_params(nr.p);
-    p = p_expect(p, .LBrace, "`{`");
+    let tpr = p_parse_type_params(nr.p);
+    p = p_expect(tpr.p, .LBrace, "`{`");
     var fields: List<BmField> = [ast_seed_field()];
     while p.ok && !p_at(p, .RBrace) && !p_at(p, .Eof) {
         let ar = p_skip_attrs(p);
@@ -117,15 +117,15 @@ fn p_parse_struct(p_in: Parser, desc: Str, line: Int) -> PStructRes {
         where_expr = wr.expr;
     }
     p = p_eat(p, .Semi);
-    return PStructRes { p: p, st: BmStructDecl { name: nr.val, fields: fields, has_where: has_where, where_expr: where_expr, desc: desc, line: line } };
+    return PStructRes { p: p, st: BmStructDecl { name: nr.val, type_params: tpr.items, fields: fields, has_where: has_where, where_expr: where_expr, desc: desc, line: line } };
 }
 
 @intent("Parse an enum declaration with unit and tuple variants and @desc")
 fn p_parse_enum(p_in: Parser, desc: Str, line: Int) -> PEnumRes {
     var p = p_bump(p_in);
     let nr = p_expect_name(p, "enum name");
-    p = p_skip_type_params(nr.p);
-    p = p_expect(p, .LBrace, "`{`");
+    let tpr = p_parse_type_params(nr.p);
+    p = p_expect(tpr.p, .LBrace, "`{`");
     var vars: List<BmVariant> = [ast_seed_variant()];
     while p.ok && !p_at(p, .RBrace) && !p_at(p, .Eof) {
         let ar = p_skip_attrs(p);
@@ -146,7 +146,7 @@ fn p_parse_enum(p_in: Parser, desc: Str, line: Int) -> PEnumRes {
     }
     p = p_expect(p, .RBrace, "`}`");
     p = p_eat(p, .Semi);
-    return PEnumRes { p: p, en: BmEnumDecl { name: nr.val, variants: vars, desc: desc, line: line } };
+    return PEnumRes { p: p, en: BmEnumDecl { name: nr.val, type_params: tpr.items, variants: vars, desc: desc, line: line } };
 }
 
 @intent("Parse a type alias declaration with optional where clause")
@@ -185,8 +185,8 @@ fn p_is_contract_label(p: Parser) -> Bool {
 fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, attrs: PAttrInfo, start_line: Int) -> PFnRes {
     var p = p_bump(p_in);
     let nr = p_expect_name(p, "function name");
-    p = p_skip_type_params(nr.p);
-    p = p_expect(p, .LParen, "`(`");
+    let tpr = p_parse_type_params(nr.p);
+    p = p_expect(tpr.p, .LParen, "`(`");
     var params: List<BmParam> = [ast_seed_param()];
     while p.ok && !p_at(p, .RParen) && !p_at(p, .Eof) {
         if p_at(p, .KwMut) {
@@ -226,7 +226,7 @@ fn p_parse_fn(p_in: Parser, mod_name: Str, is_pub: Bool, attrs: PAttrInfo, start
     let br = p_parse_block(p);
     let end_line = p_peek_at(br.p, 0 - 1).line;
     let decl = BmFnDecl {
-        name: nr.val, module_name: mod_name, is_pub: is_pub, allow_untested: attrs.allow_untested,
+        name: nr.val, type_params: tpr.items, module_name: mod_name, is_pub: is_pub, allow_untested: attrs.allow_untested,
         requires_clauses: reqs, ensures_clauses: enss, is_verified: attrs.is_verified, is_spec: attrs.is_spec,
         params: params, ret_ty: ret_ty, body: br.stmts,
         start_line: start_line, end_line: end_line,

@@ -97,9 +97,10 @@ fn tcc_check_static_sys(ctx: TcCtx, ns: Str, meth: Str, args: List<BmExpr>, act_
             return ctx;
         }
         if meth == "get" || meth == "req_header" || meth == "set_test_headers" { return tcc_check_arity(ctx, label, act_n, 1, 1); }
-        if meth == "req_headers" || meth == "clear_test_headers" { return tcc_check_arity(ctx, label, act_n, 0, 0); }
+        if meth == "req_headers" || meth == "clear_test_headers" || meth == "gcp_project_id" { return tcc_check_arity(ctx, label, act_n, 0, 0); }
         if meth == "post_json" { return tcc_check_arity(ctx, label, act_n, 2, 3); }
-        if meth == "request" { return tcc_check_arity(ctx, label, act_n, 4, 4); }
+        if meth == "request" || meth == "call_raw" { return tcc_check_arity(ctx, label, act_n, 4, 4); }
+        if meth == "gcp_firestore" { return tcc_check_arity(ctx, label, act_n, 7, 7); }
         return tc_err(ctx, "E_UNKNOWN_METHOD", "unknown method `" + label + "`");
     }
     return ctx;
@@ -116,7 +117,9 @@ fn tcc_check_static_data(ctx: TcCtx, ns: Str, meth: Str, act_n: Int) -> TcCtx {
     if ns == "Json" {
         if meth == "encode" { return tc_err(ctx, "E_UNKNOWN_METHOD", "`Json.encode` is not supported; use `Json.stringify(val)`"); }
         if meth == "schema" { return tcc_check_arity(ctx, label, act_n, 0, 0); }
-        if meth == "decode_validated" || meth == "parse" || meth == "stringify" || meth == "obj_keys" { return tcc_check_arity(ctx, label, act_n, 1, 1); }
+        if meth == "decode_validated" || meth == "parse" || meth == "stringify" || meth == "obj_keys" || meth == "fs_decimal_sort_key" || meth == "fs_format_rfc3339_ms" || meth == "fs_parse_rfc3339_ms" { return tcc_check_arity(ctx, label, act_n, 1, 1); }
+        if meth == "fs_decode_doc" || meth == "fs_decode_batch" || meth == "fs_decode_query" { return tcc_check_arity(ctx, label, act_n, 2, 2); }
+        if meth == "fs_encode_fields" { return tcc_check_arity(ctx, label, act_n, 3, 3); }
         return tc_err(ctx, "E_UNKNOWN_METHOD", "unknown method `" + label + "`");
     }
     if ns == "Uuid" {
@@ -262,7 +265,7 @@ pub fn tcc_check_field(ctx: TcCtx, obj: BmExpr, fname: Str) -> TcCtx {
 
 test "typecheck_calls rejects unknown calls, namespaces, methods, arity, and raw Interp fields" {
     var m = ast_empty_module("t", "t.bm");
-    m.enums.push(BmEnumDecl { name: "Mode", variants: [ast_seed_variant(), BmVariant { name: "Fast", fields: [.TyUnit], desc: "" }, BmVariant { name: "Cap", fields: [.TyUnit, .TyNamed("Int")], desc: "" }], desc: "", line: 1 });
+    m.enums.push(BmEnumDecl { name: "Mode", type_params: [""], variants: [ast_seed_variant(), BmVariant { name: "Fast", fields: [.TyUnit], desc: "" }, BmVariant { name: "Cap", fields: [.TyUnit, .TyNamed("Int")], desc: "" }], desc: "", line: 1 });
     let idx = tc_build_index([ast_empty_module("", ""), m]);
     var ctx = TcCtx { mod_name: "t", file: "t.bm", line: 1, idx: idx, binds: [tc_seed_bind(), TcBind { name: "s", ty: .TyNamed("Str") }, TcBind { name: "ip", ty: .TyNamed("Interp") }, TcBind { name: "mp", ty: .TyMap(.TyNamed("Str"), .TyNamed("Str")) }], ret_ty: .TyUnit, issues: [st_seed_issue()] };
     ctx = tcc_check_direct_call(ctx, "print", [.ENone, .ELitStr("hi")]);
@@ -286,7 +289,13 @@ test "typecheck_calls rejects unknown calls, namespaces, methods, arity, and raw
     ok = tcc_check_method_call(ok, .EIdent("http"), "req_headers", [.ENone]);
     ok = tcc_check_method_call(ok, .EIdent("http"), "set_test_headers", [.ENone, .EIdent("mp")]);
     ok = tcc_check_method_call(ok, .EIdent("http"), "clear_test_headers", [.ENone]);
+    ok = tcc_check_method_call(ok, .EIdent("http"), "gcp_project_id", [.ENone]);
+    ok = tcc_check_method_call(ok, .EIdent("http"), "call_raw", [.ENone, .ELitStr("GET"), .ELitStr("u"), .EList([.ENone]), .ELitStr("")]);
+    ok = tcc_check_method_call(ok, .EIdent("http"), "gcp_firestore", [.ENone, .ELitStr("GET"), .ELitStr("u"), .ELitStr("p"), .ELitStr("d"), .ELitStr("emulator"), .ELitStr(""), .ELitStr("")]);
     ok = tcc_check_method_call(ok, .EIdent("Json"), "schema", [.ENone]);
+    ok = tcc_check_method_call(ok, .EIdent("Json"), "fs_decimal_sort_key", [.ENone, .ELitStr("1.0")]);
+    ok = tcc_check_method_call(ok, .EIdent("Json"), "fs_encode_fields", [.ENone, .ELitStr("{}"), .ELitStr(""), .ELitStr("")]);
+    ok = tcc_check_method_call(ok, .EIdent("Json"), "fs_decode_doc", [.ENone, .ELitStr("{}"), .ELitStr("")]);
     ok = tcc_check_method_call(ok, .EIdent("Instant"), "unix_ms", [.ENone]);
     ok = tcc_check_method_call(ok, .EIdent("Instant"), "unix_sec", [.ENone]);
     ok = tcc_check_method_call(ok, .EIdent("s"), "split", [.ENone, .ELitStr(",")]);

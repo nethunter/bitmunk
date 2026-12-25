@@ -1,0 +1,458 @@
+module bitmunk.sema_mono uses {}
+
+import token
+import lexer
+import ast
+import parser_core
+import parser_items
+import manifest_scan
+import sema_mono_sub
+
+@desc("Monomorphized module list and uninstantiated root generic function metadata")
+pub struct MonoModsRes {
+    pub mods: List<BmModule>,
+    pub uninst_files: List<Str>,
+    pub uninst_fns: List<Str>,
+    pub uninst_lines: List<Int>,
+}
+
+@desc("Mutable fixed-point monomorphization state with staging queues for new specializations")
+struct MonoState {
+    gstructs: List<BmStructDecl>,
+    gstruct_mods: List<Int>,
+    genums: List<BmEnumDecl>,
+    genum_mods: List<Int>,
+    gfns: List<BmFnDecl>,
+    gfn_mods: List<Int>,
+    gfn_counts: List<Int>,
+    emitted_types: List<Str>,
+    emitted_fns: List<Str>,
+    add_s_mods: List<Int>,
+    add_structs: List<BmStructDecl>,
+    add_e_mods: List<Int>,
+    add_enums: List<BmEnumDecl>,
+    add_f_mods: List<Int>,
+    add_fns: List<BmFnDecl>,
+    changed: Bool,
+}
+
+@desc("MonoState paired with a rewritten BmType")
+struct MonoTyRes { st: MonoState, ty: BmType }
+
+@desc("MonoState paired with a 1-indexed BmType list")
+struct MonoTysRes { st: MonoState, tys: List<BmType> }
+
+@desc("MonoState paired with a rewritten BmExpr")
+struct MonoExprRes { st: MonoState, expr: BmExpr }
+
+@desc("MonoState paired with a 1-indexed BmExpr list")
+struct MonoExprsRes { st: MonoState, exprs: List<BmExpr> }
+
+@desc("MonoState paired with a 1-indexed BmStmt list")
+struct MonoStmtsRes { st: MonoState, stmts: List<BmStmt> }
+
+@desc("MonoState paired with a rewritten BmModule")
+struct MonoModRes { st: MonoState, mod_val: BmModule }
+
+@intent("Increment instantiation count at index idx in a 1-indexed Int list")
+fn mono_inc_count(xs: List<Int>, idx: Int) -> List<Int> {
+    var out: List<Int> = [0];
+    var i = 1;
+    while i < xs.len() {
+        out.push(if i == idx { xs[i] + 1 } else { xs[i] });
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Collect all generic struct, enum, and function templates across modules")
+fn mono_init_state(mods: List<BmModule>) -> MonoState {
+    var gs: List<BmStructDecl> = [ast_seed_struct()]; var gsm: List<Int> = [0];
+    var ge: List<BmEnumDecl> = [ast_seed_enum()]; var gem: List<Int> = [0];
+    var gf: List<BmFnDecl> = [ast_seed_fn()]; var gfm: List<Int> = [0]; var gfc: List<Int> = [0];
+    var mi = 1;
+    while mi < mods.len() {
+        let m = mods[mi];
+        var si = 1;
+        while si < m.structs.len() { if m.structs[si].type_params.len() > 1 { gs.push(m.structs[si]); gsm.push(mi); } si = si + 1; }
+        var ei = 1;
+        while ei < m.enums.len() { if m.enums[ei].type_params.len() > 1 { ge.push(m.enums[ei]); gem.push(mi); } ei = ei + 1; }
+        var fi = 1;
+        while fi < m.fns.len() { if m.fns[fi].type_params.len() > 1 { gf.push(m.fns[fi]); gfm.push(mi); gfc.push(0); } fi = fi + 1; }
+        mi = mi + 1;
+    }
+    return MonoState {
+        gstructs: gs, gstruct_mods: gsm, genums: ge, genum_mods: gem,
+        gfns: gf, gfn_mods: gfm, gfn_counts: gfc,
+        emitted_types: [""], emitted_fns: [""],
+        add_s_mods: [0], add_structs: [ast_seed_struct()],
+        add_e_mods: [0], add_enums: [ast_seed_enum()],
+        add_f_mods: [0], add_fns: [ast_seed_fn()],
+        changed: false,
+    };
+}
+
+@intent("Resolve a 1-indexed list of concrete BmTypes bottom-up")
+fn mono_resolve_tys(st_in: MonoState, ts: List<BmType>) -> MonoTysRes {
+    var st = st_in; var out: List<BmType> = [.TyUnit]; var i = 1;
+    while i < ts.len() { let r = mono_resolve_ty(st, ts[i]); st = r.st; out.push(r.ty); i = i + 1; }
+    return MonoTysRes { st: st, tys: out };
+}
+
+@intent("Specialize a concrete user TyApp into a mangled struct or enum and return TyNamed")
+fn mono_ensure_type_app(st_in: MonoState, nm: Str, raw_args: List<BmType>) -> MonoTyRes {
+    let ar = mono_resolve_tys(st_in, raw_args);
+    var st = ar.st; let rargs = ar.tys; var si = 1;
+    while si < st.gstructs.len() {
+        let sd = st.gstructs[si];
+        if sd.name == nm && sd.type_params.len() == rargs.len() {
+            let mname = ast_type_key(.TyApp(nm, rargs));
+            if !man_str_list_has(st.emitted_types, mname) {
+                st.emitted_types.push(mname);
+                st.add_s_mods.push(st.gstruct_mods[si]);
+                st.add_structs.push(mono_clone_struct(sd, mname, st.gstructs, rargs));
+            }
+            st.changed = true;
+            return MonoTyRes { st: st, ty: .TyNamed(mname) };
+        }
+        si = si + 1;
+    }
+    var ei = 1;
+    while ei < st.genums.len() {
+        let en = st.genums[ei];
+        if en.name == nm && en.type_params.len() == rargs.len() {
+            let mname = ast_type_key(.TyApp(nm, rargs));
+            if !man_str_list_has(st.emitted_types, mname) {
+                st.emitted_types.push(mname);
+                st.add_e_mods.push(st.genum_mods[ei]);
+                st.add_enums.push(mono_clone_enum(en, mname, rargs));
+            }
+            st.changed = true;
+            return MonoTyRes { st: st, ty: .TyNamed(mname) };
+        }
+        ei = ei + 1;
+    }
+    return MonoTyRes { st: st, ty: .TyApp(nm, rargs) };
+}
+
+@intent("Resolve all user TyApp nodes inside a concrete BmType tree")
+fn mono_resolve_ty(st_in: MonoState, ty: BmType) -> MonoTyRes {
+    return match ty {
+        .TyApp(nm, args) => mono_ensure_type_app(st_in, nm, args),
+        .TyList(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TyList(r.ty) }; },
+        .TySet(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TySet(r.ty) }; },
+        .TyOption(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TyOption(r.ty) }; },
+        .TyUntrusted(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TyUntrusted(r.ty) }; },
+        .TySecret(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TySecret(r.ty) }; },
+        .TyDecision(a) => { let r = mono_resolve_ty(st_in, a); yield MonoTyRes { st: r.st, ty: .TyDecision(r.ty) }; },
+        .TyMap(k, v) => { let rk = mono_resolve_ty(st_in, k); let rv = mono_resolve_ty(rk.st, v); yield MonoTyRes { st: rv.st, ty: .TyMap(rk.ty, rv.ty) }; },
+        .TyResult(o, e) => { let ro = mono_resolve_ty(st_in, o); let re = mono_resolve_ty(ro.st, e); yield MonoTyRes { st: re.st, ty: .TyResult(ro.ty, re.ty) }; },
+        .TyFn(ps, r) => { let rp = mono_resolve_tys(st_in, ps); let rr = mono_resolve_ty(rp.st, r); yield MonoTyRes { st: rr.st, ty: .TyFn(rp.tys, rr.ty) }; },
+        _ => MonoTyRes { st: st_in, ty: ty },
+    };
+}
+
+@intent("Rewrite a 1-indexed BmExpr list specializing concrete generic calls and types")
+fn mono_rewrite_exprs(st_in: MonoState, xs: List<BmExpr>) -> MonoExprsRes {
+    var st = st_in; var out: List<BmExpr> = [.ENone]; var i = 1;
+    while i < xs.len() { let r = mono_rewrite_expr(st, xs[i]); st = r.st; out.push(r.expr); i = i + 1; }
+    return MonoExprsRes { st: st, exprs: out };
+}
+
+@intent("Specialize a concrete ECallGen if targeting a user generic function")
+fn mono_ensure_fn_call(st_in: MonoState, fn_name: Str, targs: List<BmType>, args: List<BmExpr>) -> MonoExprRes {
+    let tr = mono_resolve_tys(st_in, targs);
+    let ar = mono_rewrite_exprs(tr.st, args);
+    var st = ar.st; let rtargs = tr.tys; var gi = 1;
+    while gi < st.gfns.len() {
+        let fd = st.gfns[gi];
+        if fd.name == fn_name && fd.type_params.len() == rtargs.len() {
+            let mname = fn_name + "__" + ast_type_list_key(rtargs);
+            if !man_str_list_has(st.emitted_fns, mname) {
+                st.emitted_fns.push(mname);
+                let prev = st.gfn_counts[gi];
+                st.gfn_counts = mono_inc_count(st.gfn_counts, gi);
+                st.add_f_mods.push(st.gfn_mods[gi]);
+                st.add_fns.push(mono_clone_fn(fd, mname, st.gstructs, rtargs, prev == 0));
+            }
+            st.changed = true;
+            return MonoExprRes { st: st, expr: .ECall(mname, ar.exprs) };
+        }
+        gi = gi + 1;
+    }
+    return MonoExprRes { st: st, expr: .ECallGen(fn_name, rtargs, ar.exprs) };
+}
+
+@intent("Rewrite a concrete BmExpr specializing generic calls, method type args, and struct literals")
+fn mono_rewrite_expr(st_in: MonoState, e: BmExpr) -> MonoExprRes {
+    return match e {
+        .EUnary(op, x) => { let r = mono_rewrite_expr(st_in, x); yield MonoExprRes { st: r.st, expr: .EUnary(op, r.expr) }; },
+        .EBinary(op, l, r) => { let rl = mono_rewrite_expr(st_in, l); let rr = mono_rewrite_expr(rl.st, r); yield MonoExprRes { st: rr.st, expr: .EBinary(op, rl.expr, rr.expr) }; },
+        .ECall(nm, args) => { let ra = mono_rewrite_exprs(st_in, args); yield MonoExprRes { st: ra.st, expr: .ECall(nm, ra.exprs) }; },
+        .ECallGen(nm, targs, args) => mono_ensure_fn_call(st_in, nm, targs, args),
+        .EMethod(rv, m, args) => { let rr = mono_rewrite_expr(st_in, rv); let ra = mono_rewrite_exprs(rr.st, args); yield MonoExprRes { st: ra.st, expr: .EMethod(rr.expr, m, ra.exprs) }; },
+        .EMethodGen(rv, m, targs, args) => {
+            let rr = mono_rewrite_expr(st_in, rv); let rt = mono_resolve_tys(rr.st, targs); let ra = mono_rewrite_exprs(rt.st, args);
+            yield MonoExprRes { st: ra.st, expr: .EMethodGen(rr.expr, m, rt.tys, ra.exprs) };
+        },
+        .EField(o, f) => { let r = mono_rewrite_expr(st_in, o); yield MonoExprRes { st: r.st, expr: .EField(r.expr, f) }; },
+        .EIndex(o, ix) => { let ro = mono_rewrite_expr(st_in, o); let ri = mono_rewrite_expr(ro.st, ix); yield MonoExprRes { st: ri.st, expr: .EIndex(ro.expr, ri.expr) }; },
+        .ETry(x) => { let r = mono_rewrite_expr(st_in, x); yield MonoExprRes { st: r.st, expr: .ETry(r.expr) }; },
+        .EProbe(x) => { let r = mono_rewrite_expr(st_in, x); yield MonoExprRes { st: r.st, expr: .EProbe(r.expr) }; },
+        .EList(es) => { let r = mono_rewrite_exprs(st_in, es); yield MonoExprRes { st: r.st, expr: .EList(r.exprs) }; },
+        .EStructLit(sn, fs) => {
+            var st = st_in; var nfs: List<BmFieldInit> = [ast_seed_field_init()]; var i = 1;
+            while i < fs.len() { let rf = mono_rewrite_expr(st, fs[i].value); st = rf.st; nfs.push(BmFieldInit { name: fs[i].name, value: rf.expr }); i = i + 1; }
+            var nsn = sn;
+            if sn.contains("<") {
+                let pty = p_parse_type(p_new(lex_source(sn).tokens)).ty;
+                let tr = mono_resolve_ty(st, pty); st = tr.st;
+                nsn = match tr.ty { .TyNamed(mn) => mn, _ => sn };
+            }
+            yield MonoExprRes { st: st, expr: .EStructLit(nsn, nfs) };
+        },
+        .ETaggedStr(tag, ps) => {
+            var st = st_in; var nps: List<BmTaggedPart> = [ast_seed_tagged_part()]; var i = 1;
+            while i < ps.len() {
+                if ps[i].is_expr { let re = mono_rewrite_expr(st, ps[i].expr); st = re.st; nps.push(BmTaggedPart { is_expr: true, text: "", expr: re.expr }); }
+                else { nps.push(ps[i]); }
+                i = i + 1;
+            }
+            yield MonoExprRes { st: st, expr: .ETaggedStr(tag, nps) };
+        },
+        .EClosure(ps, hr, rt, b) => {
+            var st = st_in; var nps: List<BmParam> = [ast_seed_param()]; var i = 1;
+            while i < ps.len() { let rp = mono_resolve_ty(st, ps[i].ty); st = rp.st; nps.push(BmParam { name: ps[i].name, ty: rp.ty }); i = i + 1; }
+            var nrt = rt; if hr { let rr = mono_resolve_ty(st, rt); st = rr.st; nrt = rr.ty; }
+            let rb = mono_rewrite_expr(st, b);
+            yield MonoExprRes { st: rb.st, expr: .EClosure(nps, hr, nrt, rb.expr) };
+        },
+        .EPar(fs, ht, to) => {
+            var st = st_in; var nfs: List<BmParField> = [ast_seed_par_field()]; var i = 1;
+            while i < fs.len() { let re = mono_rewrite_expr(st, fs[i].expr); st = re.st; nfs.push(BmParField { name: fs[i].name, expr: re.expr }); i = i + 1; }
+            var nto = to; if ht { let rt = mono_rewrite_expr(st, to); st = rt.st; nto = rt.expr; }
+            yield MonoExprRes { st: st, expr: .EPar(nfs, ht, nto) };
+        },
+        .EParMap(ls, hl, lm, ht, to, mp) => {
+            let rl = mono_rewrite_expr(st_in, ls); var st = rl.st;
+            var nlm = lm; if hl { let r1 = mono_rewrite_expr(st, lm); st = r1.st; nlm = r1.expr; }
+            var nto = to; if ht { let r2 = mono_rewrite_expr(st, to); st = r2.st; nto = r2.expr; }
+            let rm = mono_rewrite_expr(st, mp);
+            yield MonoExprRes { st: rm.st, expr: .EParMap(rl.expr, hl, nlm, ht, nto, rm.expr) };
+        },
+        .ERace(bs, ht, to) => {
+            let rb = mono_rewrite_exprs(st_in, bs); var st = rb.st;
+            var nto = to; if ht { let rt = mono_rewrite_expr(st, to); st = rt.st; nto = rt.expr; }
+            yield MonoExprRes { st: st, expr: .ERace(rb.exprs, ht, nto) };
+        },
+        .EIf(c, th, he, el) => {
+            let rc = mono_rewrite_expr(st_in, c); let rt = mono_rewrite_stmts(rc.st, th); var st = rt.st; var nel = el;
+            if he { let re = mono_rewrite_stmts(st, el); st = re.st; nel = re.stmts; }
+            yield MonoExprRes { st: st, expr: .EIf(rc.expr, rt.stmts, he, nel) };
+        },
+        .EMatch(sc, arms) => {
+            let rs = mono_rewrite_expr(st_in, sc); var st = rs.st; var na: List<BmMatchArm> = [ast_seed_arm()]; var i = 1;
+            while i < arms.len() { let rb = mono_rewrite_expr(st, arms[i].body); st = rb.st; na.push(BmMatchArm { pat: arms[i].pat, body: rb.expr }); i = i + 1; }
+            yield MonoExprRes { st: st, expr: .EMatch(rs.expr, na) };
+        },
+        .EDecide(ty, c, q) => { let rt = mono_resolve_ty(st_in, ty); let rc = mono_rewrite_expr(rt.st, c); let rq = mono_rewrite_expr(rc.st, q); yield MonoExprRes { st: rq.st, expr: .EDecide(rt.ty, rc.expr, rq.expr) }; },
+        .EAnswer(ty, c, p) => { let rt = mono_resolve_ty(st_in, ty); let rc = mono_rewrite_expr(rt.st, c); let rp = mono_rewrite_expr(rc.st, p); yield MonoExprRes { st: rp.st, expr: .EAnswer(rt.ty, rc.expr, rp.expr) }; },
+        .EBlock(ss) => { let rs = mono_rewrite_stmts(st_in, ss); yield MonoExprRes { st: rs.st, expr: .EBlock(rs.stmts) }; },
+        _ => MonoExprRes { st: st_in, expr: e },
+    };
+}
+
+@intent("Rewrite a 1-indexed BmStmt list specializing concrete generic calls and types")
+fn mono_rewrite_stmts(st_in: MonoState, ss: List<BmStmt>) -> MonoStmtsRes {
+    var st = st_in; var out: List<BmStmt> = [.SBreak]; var i = 1;
+    while i < ss.len() {
+        let ns = match ss[i] {
+            .SLet(mu, nm, ht, ty, v) => {
+                var nty = ty; if ht { let rt = mono_resolve_ty(st, ty); st = rt.st; nty = rt.ty; }
+                let rv = mono_rewrite_expr(st, v); st = rv.st;
+                yield .SLet(mu, nm, ht, nty, rv.expr);
+            },
+            .SAssign(l, r) => { let rl = mono_rewrite_expr(st, l); let rr = mono_rewrite_expr(rl.st, r); st = rr.st; yield .SAssign(rl.expr, rr.expr); },
+            .SReturn(hv, v) => { var nv = v; if hv { let rv = mono_rewrite_expr(st, v); st = rv.st; nv = rv.expr; } yield .SReturn(hv, nv); },
+            .SYield(v) => { let rv = mono_rewrite_expr(st, v); st = rv.st; yield .SYield(rv.expr); },
+            .SWhile(c, invs, b) => { let rc = mono_rewrite_expr(st, c); let ri = mono_rewrite_exprs(rc.st, invs); let rb = mono_rewrite_stmts(ri.st, b); st = rb.st; yield .SWhile(rc.expr, ri.exprs, rb.stmts); },
+            .SFor(nm, it, b) => { let ri = mono_rewrite_expr(st, it); let rb = mono_rewrite_stmts(ri.st, b); st = rb.st; yield .SFor(nm, ri.expr, rb.stmts); },
+            .SDefer(b) => { let rb = mono_rewrite_stmts(st, b); st = rb.st; yield .SDefer(rb.stmts); },
+            .SExpr(ex, semi) => { let re = mono_rewrite_expr(st, ex); st = re.st; yield .SExpr(re.expr, semi); },
+            _ => ss[i],
+        };
+        out.push(ns); i = i + 1;
+    }
+    return MonoStmtsRes { st: st, stmts: out };
+}
+
+@intent("Rewrite non-generic declarations and tests in one BmModule during a fixed-point pass")
+fn mono_rewrite_mod(st_in: MonoState, m: BmModule) -> MonoModRes {
+    var st = st_in;
+    var nals: List<BmAliasDecl> = [ast_seed_alias()]; var ai = 1;
+    while ai < m.aliases.len() {
+        let al = m.aliases[ai]; let rt = mono_resolve_ty(st, al.target); st = rt.st;
+        var nw = al.where_expr; if al.has_where { let rw = mono_rewrite_expr(st, al.where_expr); st = rw.st; nw = rw.expr; }
+        nals.push(BmAliasDecl { name: al.name, target: rt.ty, has_where: al.has_where, where_expr: nw, line: al.line }); ai = ai + 1;
+    }
+    var nsts: List<BmStructDecl> = [ast_seed_struct()]; var si = 1;
+    while si < m.structs.len() {
+        let sd = m.structs[si];
+        if sd.type_params.len() > 1 { nsts.push(sd); }
+        else {
+            var nfs: List<BmField> = [ast_seed_field()]; var fi = 1;
+            while fi < sd.fields.len() { let rf = mono_resolve_ty(st, sd.fields[fi].ty); st = rf.st; nfs.push(BmField { name: sd.fields[fi].name, ty: rf.ty, desc: sd.fields[fi].desc }); fi = fi + 1; }
+            var nw = sd.where_expr; if sd.has_where { let rw = mono_rewrite_expr(st, sd.where_expr); st = rw.st; nw = rw.expr; }
+            nsts.push(BmStructDecl { name: sd.name, type_params: sd.type_params, fields: nfs, has_where: sd.has_where, where_expr: nw, desc: sd.desc, line: sd.line });
+        }
+        si = si + 1;
+    }
+    var nens: List<BmEnumDecl> = [ast_seed_enum()]; var ei = 1;
+    while ei < m.enums.len() {
+        let en = m.enums[ei];
+        if en.type_params.len() > 1 { nens.push(en); }
+        else {
+            var nvs: List<BmVariant> = [ast_seed_variant()]; var vi = 1;
+            while vi < en.variants.len() { let rv = mono_resolve_tys(st, en.variants[vi].fields); st = rv.st; nvs.push(BmVariant { name: en.variants[vi].name, fields: rv.tys, desc: en.variants[vi].desc }); vi = vi + 1; }
+            nens.push(BmEnumDecl { name: en.name, type_params: en.type_params, variants: nvs, desc: en.desc, line: en.line });
+        }
+        ei = ei + 1;
+    }
+    var nfns: List<BmFnDecl> = [ast_seed_fn()]; var fi = 1;
+    while fi < m.fns.len() {
+        let fd = m.fns[fi];
+        if fd.type_params.len() > 1 { nfns.push(fd); }
+        else {
+            var nps: List<BmParam> = [ast_seed_param()]; var pi = 1;
+            while pi < fd.params.len() { let rp = mono_resolve_ty(st, fd.params[pi].ty); st = rp.st; nps.push(BmParam { name: fd.params[pi].name, ty: rp.ty }); pi = pi + 1; }
+            let rr = mono_resolve_ty(st, fd.ret_ty); st = rr.st;
+            var nreqs: List<BmContractClause> = [ast_seed_contract_clause()]; var qi = 1;
+            while qi < fd.requires_clauses.len() { let c = fd.requires_clauses[qi]; let rc = mono_rewrite_expr(st, c.expr); st = rc.st; nreqs.push(BmContractClause { label: c.label, expr: rc.expr, line: c.line }); qi = qi + 1; }
+            var nenss: List<BmContractClause> = [ast_seed_contract_clause()]; var ni = 1;
+            while ni < fd.ensures_clauses.len() { let c = fd.ensures_clauses[ni]; let rc = mono_rewrite_expr(st, c.expr); st = rc.st; nenss.push(BmContractClause { label: c.label, expr: rc.expr, line: c.line }); ni = ni + 1; }
+            let rb = mono_rewrite_stmts(st, fd.body); st = rb.st;
+            nfns.push(BmFnDecl {
+                name: fd.name, type_params: fd.type_params, module_name: fd.module_name, is_pub: fd.is_pub, allow_untested: fd.allow_untested,
+                requires_clauses: nreqs, ensures_clauses: nenss, is_verified: fd.is_verified, is_spec: fd.is_spec,
+                params: nps, ret_ty: rr.ty, body: rb.stmts, start_line: fd.start_line, end_line: fd.end_line,
+            });
+        }
+        fi = fi + 1;
+    }
+    var ntst: List<BmTestDecl> = [ast_seed_test()]; var ti = 1;
+    while ti < m.tests.len() {
+        let td = m.tests[ti]; var nmks: List<BmMockArm> = [ast_seed_mock_arm()]; var ki = 1;
+        while ki < td.mocks.len() {
+            let mk = td.mocks[ki]; let rmt = mono_resolve_ty(st, mk.ty); let rme = mono_rewrite_expr(rmt.st, mk.expr); st = rme.st;
+            nmks.push(BmMockArm { is_answer: mk.is_answer, ty: rmt.ty, expr: rme.expr }); ki = ki + 1;
+        }
+        let rtb = mono_rewrite_stmts(st, td.body); st = rtb.st;
+        ntst.push(BmTestDecl { name: td.name, module_name: td.module_name, is_live_ai: td.is_live_ai, mocks: nmks, body: rtb.stmts, line: td.line }); ti = ti + 1;
+    }
+    let nm = BmModule { name: m.name, file: m.file, line_count: m.line_count, uses_caps: m.uses_caps, imports: m.imports, aliases: nals, structs: nsts, enums: nens, fns: nfns, tests: ntst };
+    return MonoModRes { st: st, mod_val: nm };
+}
+
+@intent("Flush newly specialized structs, enums, and functions into module mi and strip templates if strip=true")
+fn mono_finalize_mod(m: BmModule, mi: Int, st: MonoState, strip: Bool) -> BmModule {
+    var nsts: List<BmStructDecl> = [ast_seed_struct()]; var si = 1;
+    while si < m.structs.len() { if !strip || m.structs[si].type_params.len() <= 1 { nsts.push(m.structs[si]); } si = si + 1; }
+    var asi = 1;
+    while asi < st.add_structs.len() { if st.add_s_mods[asi] == mi { nsts.push(st.add_structs[asi]); } asi = asi + 1; }
+    var nens: List<BmEnumDecl> = [ast_seed_enum()]; var ei = 1;
+    while ei < m.enums.len() { if !strip || m.enums[ei].type_params.len() <= 1 { nens.push(m.enums[ei]); } ei = ei + 1; }
+    var aei = 1;
+    while aei < st.add_enums.len() { if st.add_e_mods[aei] == mi { nens.push(st.add_enums[aei]); } aei = aei + 1; }
+    var nfns: List<BmFnDecl> = [ast_seed_fn()]; var fi = 1;
+    while fi < m.fns.len() { if !strip || m.fns[fi].type_params.len() <= 1 { nfns.push(m.fns[fi]); } fi = fi + 1; }
+    var afi = 1;
+    while afi < st.add_fns.len() { if st.add_f_mods[afi] == mi { nfns.push(st.add_fns[afi]); } afi = afi + 1; }
+    return BmModule { name: m.name, file: m.file, line_count: m.line_count, uses_caps: m.uses_caps, imports: m.imports, aliases: m.aliases, structs: nsts, enums: nens, fns: nfns, tests: m.tests };
+}
+
+@intent("Monomorphize all user generic structs, enums, and functions across loaded modules to a fixed point")
+pub fn mono_specialize_mods(all_mods: List<BmModule>, root_files: List<Str>) -> MonoModsRes {
+    var ufiles: List<Str> = [""]; var ufns: List<Str> = [""]; var ulines: List<Int> = [0];
+    if !mono_has_generics(all_mods) {
+        return MonoModsRes { mods: all_mods, uninst_files: ufiles, uninst_fns: ufns, uninst_lines: ulines };
+    }
+    var mods = all_mods;
+    var st = mono_init_state(mods);
+    var pass = 0;
+    while pass < 32 {
+        st.changed = false;
+        st.add_s_mods = [0]; st.add_structs = [ast_seed_struct()];
+        st.add_e_mods = [0]; st.add_enums = [ast_seed_enum()];
+        st.add_f_mods = [0]; st.add_fns = [ast_seed_fn()];
+        var next_mods: List<BmModule> = [ast_empty_module("", "")];
+        var mi = 1;
+        while mi < mods.len() {
+            let mr = mono_rewrite_mod(st, mods[mi]);
+            st = mr.st;
+            next_mods.push(mr.mod_val);
+            mi = mi + 1;
+        }
+        var flushed: List<BmModule> = [ast_empty_module("", "")];
+        mi = 1;
+        while mi < next_mods.len() {
+            flushed.push(mono_finalize_mod(next_mods[mi], mi, st, false));
+            mi = mi + 1;
+        }
+        mods = flushed;
+        if !st.changed { break; }
+        pass = pass + 1;
+    }
+    var gi = 1;
+    while gi < st.gfns.len() {
+        let fd = st.gfns[gi];
+        let mfile = mods[st.gfn_mods[gi]].file;
+        if !fd.allow_untested && st.gfn_counts[gi] == 0 && man_str_list_has(root_files, mfile) {
+            ufiles.push(mfile); ufns.push(fd.name); ulines.push(fd.start_line);
+        }
+        gi = gi + 1;
+    }
+    var empty_st = st;
+    empty_st.add_s_mods = [0]; empty_st.add_structs = [ast_seed_struct()];
+    empty_st.add_e_mods = [0]; empty_st.add_enums = [ast_seed_enum()];
+    empty_st.add_f_mods = [0]; empty_st.add_fns = [ast_seed_fn()];
+    var stripped: List<BmModule> = [ast_empty_module("", "")];
+    var mi = 1;
+    while mi < mods.len() { stripped.push(mono_finalize_mod(mods[mi], mi, empty_st, true)); mi = mi + 1; }
+    return MonoModsRes { mods: stripped, uninst_files: ufiles, uninst_fns: ufns, uninst_lines: ulines };
+}
+
+@intent("Remap a subset module list (root_mods or dep_mods) to their monomorphized counterparts by file path")
+pub fn mono_remap_subset(orig: List<BmModule>, specialized_all: List<BmModule>) -> List<BmModule> {
+    var out: List<BmModule> = [ast_empty_module("", "")];
+    var i = 1;
+    while i < orig.len() {
+        var found = orig[i];
+        var j = 1;
+        while j < specialized_all.len() {
+            if specialized_all[j].file == orig[i].file { found = specialized_all[j]; break; }
+            j = j + 1;
+        }
+        out.push(found);
+        i = i + 1;
+    }
+    return out;
+}
+
+test "sema_mono specializes chained generic structs, multi-param fns, schema, decode_validated, and f-strings" {
+    let src = "module gm uses {}\npub struct OdmCol<T> { pub path: Str, pub schema_json: Str }\npub struct OdmDoc<T> { pub id: Str, pub data: T }\npub struct OdmPage<T> { pub items: List<OdmDoc<T>>, pub has_more: Bool }\npub struct Wallet { pub amount: Decimal } where self.amount >= 0.00d\npub fn odm_col<T>(name: Str) -> OdmCol<T> { return OdmCol<T> { path: name, schema_json: Json.schema<T>() }; }\npub fn odm_subcol<P, C>(p: OdmCol<P>, pid: Str, cname: Str) -> OdmCol<C> { return OdmCol { path: p.path + \"/\" + pid + \"/\" + cname, schema_json: Json.schema<C>() }; }\npub fn encode_doc<T>(d: T) -> Str { return f\"{d}\"; }\npub fn decode_page<T>(id: Str, raw: Str) -> Result<OdmPage<T>, Str> {\n    let v = Json.decode_validated<T>(Untrusted.new(raw))?;\n    let d = OdmDoc<T> { id: id, data: v };\n    return .Ok(OdmPage<T> { items: [d], has_more: false });\n}\npub fn unused_gen<T>(x: T) -> T { return x; }\ntest \"generic odm flow\" {\n    let c1 = odm_col<Wallet>(\"wallets\");\n    let _c2 = odm_subcol<Wallet, Wallet>(c1, \"w1\", \"txs\");\n    let _s = encode_doc<Wallet>(Wallet { amount: 5.00d });\n    let _p = decode_page<Wallet>(\"w1\", \"{\\\"amount\\\":\\\"5.00\\\"}\");\n    assert(c1.schema_json != \"\");\n}";
+    let pr = parse_source(src, "gm.bm");
+    assert(pr.ok, "generic sample parses");
+    var mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(pr.mod_val);
+    let mr = mono_specialize_mods(mods, ["", "gm.bm"]);
+    let rem = mono_remap_subset(mods, mr.mods);
+    assert_eq(rem.len(), 2);
+    assert_eq(mr.uninst_fns.len(), 2);
+    assert_eq(mr.uninst_fns[1], "unused_gen");
+    assert(!mono_has_generics(mr.mods), "all generic templates stripped after monomorphization");
+    var s_names: List<Str> = [""];
+    var si = 1; while si < mr.mods[1].structs.len() { s_names.push(mr.mods[1].structs[si].name); si = si + 1; }
+    assert(man_str_list_has(s_names, "OdmCol__Wallet") && man_str_list_has(s_names, "OdmDoc__Wallet") && man_str_list_has(s_names, "OdmPage__Wallet"), "specialized structs emitted");
+    var f_names: List<Str> = [""];
+    var fi = 1; while fi < mr.mods[1].fns.len() { f_names.push(mr.mods[1].fns[fi].name); fi = fi + 1; }
+    assert(man_str_list_has(f_names, "odm_col__Wallet") && man_str_list_has(f_names, "odm_subcol__Wallet_Wallet") && man_str_list_has(f_names, "encode_doc__Wallet") && man_str_list_has(f_names, "decode_page__Wallet"), "specialized fns emitted");
+}

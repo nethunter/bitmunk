@@ -1,0 +1,271 @@
+module bm_odm.firestore_json_scan uses {}
+import types;
+
+@intent("Join a list of pre-formatted JSON fragments with commas")
+pub fn fs_join_comma(parts: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < parts.len() {
+        if i > 0 {
+            sb.push_str(",");
+        }
+        sb.push_str(parts[i]);
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Advance index past ASCII whitespace inside a JSON string")
+fn fs_j_skip_ws(s: Str, pos_in: Int) -> Int {
+    var p = pos_in;
+    let n = s.len();
+    while p < n {
+        let b = s.byte_at(p);
+        if b == 32 || b == 9 || b == 10 || b == 13 {
+            p = p + 1;
+        } else {
+            return p;
+        }
+    }
+    return p;
+}
+
+@intent("Find the closing quote index of a JSON string starting at open_quote_idx")
+fn fs_j_scan_str_end(s: Str, open_quote_idx: Int) -> Int {
+    let n = s.len();
+    var p = open_quote_idx + 1;
+    while p < n {
+        let b = s.byte_at(p);
+        if b == 92 {
+            p = p + 2;
+        } else if b == 34 {
+            return p;
+        } else {
+            p = p + 1;
+        }
+    }
+    return n;
+}
+
+@intent("Scan a single JSON value token starting at start_idx returning its exclusive end index")
+fn fs_j_scan_val_end(s: Str, start_idx: Int) -> Int {
+    let n = s.len();
+    var p = fs_j_skip_ws(s, start_idx);
+    if p >= n {
+        return n;
+    }
+    if s.byte_at(p) == 34 {
+        let end_q = fs_j_scan_str_end(s, p);
+        return if end_q < n { end_q + 1 } else { n };
+    }
+    var depth = 0;
+    while p < n {
+        let b = s.byte_at(p);
+        if b == 34 {
+            p = fs_j_scan_str_end(s, p) + 1;
+        } else if b == 123 || b == 91 {
+            depth = depth + 1;
+            p = p + 1;
+        } else if b == 125 || b == 93 {
+            if depth == 0 {
+                return p;
+            }
+            depth = depth - 1;
+            p = p + 1;
+            if depth == 0 {
+                return p;
+            }
+        } else if b == 44 && depth == 0 {
+            return p;
+        } else {
+            p = p + 1;
+        }
+    }
+    return n;
+}
+
+@intent("Unquote a JSON string literal or return trimmed text if not double-quoted")
+pub fn fs_json_unquote_str(raw_val: Str) -> Str {
+    let t = raw_val.trim();
+    if t.len() < 2 || t.byte_at(0) != 34 || t.byte_at(t.len() - 1) != 34 {
+        return t;
+    }
+    let inner = t.slice(1, t.len() - 1);
+    if !inner.contains("\\") {
+        return inner;
+    }
+    let sb = StrBuf.new();
+    var i = 0;
+    let n = inner.len();
+    while i < n {
+        if inner.byte_at(i) == 92 && i + 1 < n {
+            let nx = inner.byte_at(i + 1);
+            if nx == 34 { sb.push_str("\""); }
+            else if nx == 92 { sb.push_str("\\"); }
+            else if nx == 47 { sb.push_str("/"); }
+            else if nx == 110 { sb.push_str("\n"); }
+            else if nx == 114 { sb.push_str("\r"); }
+            else if nx == 116 { sb.push_str("\t"); }
+            else { sb.push_str(inner.slice(i + 1, i + 2)); }
+            i = i + 2;
+        } else {
+            sb.push_str(inner.slice(i, i + 1));
+            i = i + 1;
+        }
+    }
+    return sb.finish();
+}
+
+@intent("Parse top-level key to raw JSON value slices from a JSON object without DOM allocation")
+pub fn fs_json_obj_entries(obj_json: Str) -> Map<Str, Str> {
+    var out = Map.new<Str, Str>();
+    let t = obj_json.trim();
+    if t.len() < 2 || t.byte_at(0) != 123 {
+        return out;
+    }
+    let n = t.len();
+    var p = 1;
+    while p < n {
+        p = fs_j_skip_ws(t, p);
+        if p >= n || t.byte_at(p) == 125 {
+            return out;
+        }
+        if t.byte_at(p) == 44 {
+            p = fs_j_skip_ws(t, p + 1);
+        }
+        if p >= n || t.byte_at(p) != 34 {
+            return out;
+        }
+        let k_end = fs_j_scan_str_end(t, p);
+        let key = fs_json_unquote_str(t.slice(p, if k_end < n { k_end + 1 } else { n }));
+        p = fs_j_skip_ws(t, k_end + 1);
+        if p >= n || t.byte_at(p) != 58 {
+            return out;
+        }
+        let v_start = fs_j_skip_ws(t, p + 1);
+        let v_end = fs_j_scan_val_end(t, v_start);
+        out.insert(key, t.slice(v_start, v_end).trim());
+        p = v_end;
+    }
+    return out;
+}
+
+@intent("Parse top-level element raw JSON slices from a JSON array string")
+pub fn fs_json_arr_items(arr_json: Str) -> List<Str> {
+    var out: List<Str> = [];
+    let t = arr_json.trim();
+    if t.len() < 2 || t.byte_at(0) != 91 {
+        return out;
+    }
+    let n = t.len();
+    var p = 1;
+    while p < n {
+        p = fs_j_skip_ws(t, p);
+        if p >= n || t.byte_at(p) == 93 {
+            return out;
+        }
+        if t.byte_at(p) == 44 {
+            p = fs_j_skip_ws(t, p + 1);
+        }
+        if p >= n || t.byte_at(p) == 93 {
+            return out;
+        }
+        let v_end = fs_j_scan_val_end(t, p);
+        out.push(t.slice(p, v_end).trim());
+        p = v_end;
+    }
+    return out;
+}
+
+@intent("Return true if ops list contains an exact Decimal IncDec operation")
+pub fn fs_has_inc_dec(ops: List<OdmTransform>) -> Bool {
+    var i = 0;
+    while i < ops.len() {
+        match ops[i] {
+            .IncDec(_, _) => { return true; },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Merge unique string additions onto an existing JSON string array slice")
+fn fs_arr_union_json(cur_arr_json: Str, add_xs: List<Str>) -> Str {
+    let cur_raw = fs_json_arr_items(cur_arr_json);
+    var merged: List<Str> = [];
+    var seen = Map.new<Str, Bool>();
+    var a = 0;
+    while a < cur_raw.len() {
+        let u = fs_json_unquote_str(cur_raw[a]);
+        if !seen.contains(u) { seen.insert(u, true); merged.push(u.json_quote()); }
+        a = a + 1;
+    }
+    var b = 0;
+    while b < add_xs.len() {
+        let u2 = add_xs[b];
+        if !seen.contains(u2) { seen.insert(u2, true); merged.push(u2.json_quote()); }
+        b = b + 1;
+    }
+    return "[" + fs_join_comma(merged) + "]";
+}
+
+@intent("Remove target strings from an existing JSON string array slice")
+fn fs_arr_remove_json(cur_arr_json: Str, rem_xs: List<Str>) -> Str {
+    let cur_raw = fs_json_arr_items(cur_arr_json);
+    var drop_set = Map.new<Str, Bool>();
+    var r = 0;
+    while r < rem_xs.len() { drop_set.insert(rem_xs[r], true); r = r + 1; }
+    var kept: List<Str> = [];
+    var c = 0;
+    while c < cur_raw.len() {
+        let u = fs_json_unquote_str(cur_raw[c]);
+        if !drop_set.contains(u) { kept.push(u.json_quote()); }
+        c = c + 1;
+    }
+    return "[" + fs_join_comma(kept) + "]";
+}
+
+@intent("Apply OdmTransform mutations locally onto a clean Bitmunk JSON object string")
+pub fn fs_apply_ops_local_json(clean_json: Str, ops: List<OdmTransform>, now_ms: TimestampMs) -> Result<Str, Str> {
+    var entries = fs_json_obj_entries(clean_json);
+    var i = 0;
+    while i < ops.len() {
+        match ops[i] {
+            .SetStr(f, s) => { entries.insert(f, s.json_quote()); },
+            .SetInt(f, n) => { entries.insert(f, Str.from_int(n)); },
+            .SetDec(f, d) => { entries.insert(f, d.to_str().json_quote()); },
+            .SetBool(f, b) => { entries.insert(f, Str.from_bool(b)); },
+            .Unset(f) => { entries.insert(f, "null"); },
+            .ServerTimeMs(f) => { entries.insert(f, Str.from_int(now_ms)); },
+            .IncInt(f, delta) => {
+                let prev = entries.get(f).unwrap_or("0").trim().parse_int().unwrap_or(0);
+                entries.insert(f, Str.from_int(prev + delta));
+            },
+            .IncDec(f, delta) => {
+                let raw_prev = fs_json_unquote_str(entries.get(f).unwrap_or("\"0\""));
+                let prev_dec = match Decimal.parse(raw_prev) {
+                    .Ok(d) => d,
+                    .Err(e) => { return .Err(odm_err_prefix(.Validation) + ": invalid Decimal on `" + f + "`: " + e); },
+                };
+                entries.insert(f, (prev_dec + delta).to_str().json_quote());
+            },
+            .ArrayUnionStr(f, add_xs) => {
+                entries.insert(f, fs_arr_union_json(entries.get(f).unwrap_or("[]"), add_xs));
+            },
+            .ArrayRemoveStr(f, rem_xs) => {
+                entries.insert(f, fs_arr_remove_json(entries.get(f).unwrap_or("[]"), rem_xs));
+            },
+        }
+        i = i + 1;
+    }
+    let ks = entries.keys();
+    var pairs: List<Str> = [];
+    var k = 0;
+    while k < ks.len() {
+        let key = ks[k];
+        pairs.push(key.json_quote() + ":" + entries.get(key).unwrap_or("null"));
+        k = k + 1;
+    }
+    return .Ok("{" + fs_join_comma(pairs) + "}");
+}

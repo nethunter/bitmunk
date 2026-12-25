@@ -61,6 +61,14 @@ fn ec_json_write_val(sb: StrBuf, st: SymTab, val_c: Str, ty: BmType, depth: Int)
             ec_json_write_val(sb, st, "_je_" + ds, inner, depth + 1);
             sb.push("      } bm_strbuf_push_cstr(_sb, \"]\"); }\n");
         },
+        .TyMap(_, vty) => {
+            let ect = ec_c_type_st(st, vty); let ez = ec_zero_val_st(st, vty);
+            sb.push("    { bm_strbuf_push_cstr(_sb, \"{\"); if (" + val_c + ") { BmList* _mk_" + ds + " = bm_map_keys(" + val_c + "); bm_list_sort_str(&_mk_" + ds + "); uint64_t _mn_" + ds + " = bm_list_len(_mk_" + ds + ");\n");
+            sb.push("      for (uint64_t _mi_" + ds + " = 0; _mi_" + ds + " < _mn_" + ds + "; _mi_" + ds + "++) { if (_mi_" + ds + " > 0) bm_strbuf_push_cstr(_sb, \",\");\n");
+            sb.push("          BmStr _mkk_" + ds + " = {0}; bm_list_get(_mk_" + ds + ", _mi_" + ds + ", &_mkk_" + ds + "); bm_strbuf_push_json_str(_sb, _mkk_" + ds + "); bm_strbuf_push_cstr(_sb, \":\"); " + ect + " _mv_" + ds + " = " + ez + "; bm_map_get(" + val_c + ", _mkk_" + ds + ", &_mv_" + ds + ");\n");
+            ec_json_write_val(sb, st, "_mv_" + ds, vty, depth + 1);
+            sb.push("      } bm_list_release(_mk_" + ds + "); } bm_strbuf_push_cstr(_sb, \"}\"); }\n");
+        },
         .TyUntrusted(inner) => ec_json_write_val(sb, st, "(" + val_c + ").value", inner, depth + 1),
         .TySecret(_) => sb.push("    bm_strbuf_push_cstr(_sb, \"\\\"[REDACTED]\\\"\");\n"),
         _ => sb.push("    bm_strbuf_push_cstr(_sb, \"null\");\n"),
@@ -119,6 +127,14 @@ fn ec_json_decode_val(sb: StrBuf, st: SymTab, jvar: Str, dst: Str, ty: BmType, l
             sb.push("          const BmJson* _ae_" + ds + " = bm_json_at(" + jvar + ", _ai_" + ds + "); " + ect + " _av_" + ds + " = " + ez + ";\n");
             ec_json_decode_val(sb, st, "_ae_" + ds, "_av_" + ds, inner, lbl + "[]", depth + 1);
             sb.push("          bm_list_push(&_al_" + ds + ", &_av_" + ds + ");\n      } (" + dst + ") = _al_" + ds + "; }\n");
+        },
+        .TyMap(_, vty) => {
+            let ect = ec_c_type_st(st, vty); let ez = ec_zero_val_st(st, vty);
+            sb.push("    if (!" + jvar + " || bm_json_kind(" + jvar + ") != BM_JSON_OBJECT) { if (_err) *_err = " + ec_bm_str("expected JSON object for " + lbl) + "; return false; }\n");
+            sb.push("    { BmList* _ok_" + ds + " = bm_json_obj_keys(" + jvar + "); uint64_t _on_" + ds + " = bm_list_len(_ok_" + ds + "); BmMap* _om_" + ds + " = bm_map_new(sizeof(" + ect + "));\n");
+            sb.push("      for (uint64_t _oi_" + ds + " = 0; _oi_" + ds + " < _on_" + ds + "; _oi_" + ds + "++) { BmStr _okk_" + ds + " = {0}; bm_list_get(_ok_" + ds + ", _oi_" + ds + ", &_okk_" + ds + "); const BmJson* _oe_" + ds + " = bm_json_get_field(" + jvar + ", _okk_" + ds + "); " + ect + " _ov_" + ds + " = " + ez + ";\n");
+            ec_json_decode_val(sb, st, "_oe_" + ds, "_ov_" + ds, vty, lbl + "{}", depth + 1);
+            sb.push("          bm_map_insert(&_om_" + ds + ", _okk_" + ds + ", &_ov_" + ds + "); } bm_list_release(_ok_" + ds + "); (" + dst + ") = _om_" + ds + "; }\n");
         },
         .TyUntrusted(inner) => {
             ec_json_decode_val(sb, st, jvar, "(" + dst + ").value", inner, lbl, depth + 1);
@@ -444,33 +460,35 @@ test "emit_c_json emits codecs decode_validated and alias validation" {
     var vs: List<BmVariant> = [ast_seed_variant()];
     vs.push(BmVariant { name: "Billing", fields: [.TyUnit], desc: "" });
     vs.push(BmVariant { name: "Support", fields: [.TyUnit], desc: "" });
-    m.enums.push(BmEnumDecl { name: "Queue", variants: vs, desc: "", line: 2 });
+    m.enums.push(BmEnumDecl { name: "Queue", type_params: [""], variants: vs, desc: "", line: 2 });
     var fs: List<BmField> = [ast_seed_field()];
     fs.push(BmField { name: "email", ty: .TyNamed("Email"), desc: "" });
+    fs.push(BmField { name: "meta", ty: .TyMap(.TyNamed("Str"), .TyNamed("Int")), desc: "" });
     fs.push(BmField { name: "queue", ty: .TyNamed("Queue"), desc: "" });
     fs.push(BmField { name: "tags", ty: .TyList(.TyNamed("Str")), desc: "" });
     fs.push(BmField { name: "note", ty: .TyOption(.TyNamed("Str")), desc: "" });
     fs.push(BmField { name: "urg", ty: .TyScore(1, 5), desc: "" });
-    m.structs.push(BmStructDecl { name: "Ticket", fields: fs, has_where: false, where_expr: .ENone, desc: "", line: 5 });
+    m.structs.push(BmStructDecl { name: "Ticket", type_params: [""], fields: fs, has_where: false, where_expr: .ENone, desc: "", line: 5 });
     var lfs: List<BmField> = [ast_seed_field()];
     lfs.push(BmField { name: "ts", ty: .TyNamed("Int"), desc: "" });
     lfs.push(BmField { name: "email", ty: .TyNamed("Email"), desc: "" });
     lfs.push(BmField { name: "note", ty: .TyOption(.TyNamed("Str")), desc: "" });
     lfs.push(BmField { name: "urg", ty: .TyScore(1, 5), desc: "" });
-    m.structs.push(BmStructDecl { name: "LogEvt", fields: lfs, has_where: false, where_expr: .ENone, desc: "", line: 8 });
+    m.structs.push(BmStructDecl { name: "LogEvt", type_params: [""], fields: lfs, has_where: false, where_expr: .ENone, desc: "", line: 8 });
     var targs: List<BmType> = [.TyUnit]; targs.push(.TyNamed("Ticket"));
     var targs2: List<BmType> = [.TyUnit]; targs2.push(.TyNamed("LogEvt"));
     var cargs: List<BmExpr> = [.ENone]; cargs.push(.ELitStr("{}"));
     var body: List<BmStmt> = [.SBreak];
     body.push(.SExpr(.EMethodGen(.EIdent("Json"), "decode_validated", targs, cargs), false));
     body.push(.SExpr(.EMethodGen(.EIdent("Json"), "decode_validated", targs2, cargs), false));
-    m.fns.push(BmFnDecl { name: "load", module_name: "json_demo", is_pub: true, allow_untested: false, requires_clauses: [ast_seed_contract_clause()], ensures_clauses: [ast_seed_contract_clause()], is_verified: false, is_spec: false, params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
+    m.fns.push(BmFnDecl { name: "load", type_params: [""], module_name: "json_demo", is_pub: true, allow_untested: false, requires_clauses: [ast_seed_contract_clause()], ensures_clauses: [ast_seed_contract_clause()], is_verified: false, is_spec: false, params: [ast_seed_param()], ret_ty: .TyResult(.TyNamed("Ticket"), .TyNamed("Str")), body: body, start_line: 10, end_line: 12 });
     var mods: List<BmModule> = [ast_empty_module("", "")]; mods.push(m);
     let st = ec_build_symtab(mods);
     let c = ec_emit_validators_and_json_codecs(mods, st);
     assert(c.contains("__bm_write_json_Ticket("), "direct write_json emitted");
     assert(c.contains("__bm_to_json_Ticket(Ticket _v)"), "by-value to_json emitted");
-    assert(c.contains("{\\\"email\\\":") && c.contains(",\\\"note\\\":") && c.contains(",\\\"queue\\\":") && c.contains(",\\\"tags\\\":") && c.contains(",\\\"urg\\\":"), "struct fields sorted lexicographically");
+    assert(c.contains("{\\\"email\\\":") && c.contains(",\\\"meta\\\":") && c.contains(",\\\"note\\\":") && c.contains(",\\\"queue\\\":") && c.contains(",\\\"tags\\\":") && c.contains(",\\\"urg\\\":"), "struct fields sorted lexicographically");
+    assert(c.contains("bm_map_keys(") && c.contains("bm_json_obj_keys(") && c.contains("bm_map_insert("), "Map<Str, V> encode and decode emitted");
     assert(c.contains("__bm_decode_validated_Ticket(BmStr _raw)"), "decode_validated emitted");
     assert(c.contains("__bm_decode_validated_LogEvt(BmStr _raw)") && c.contains("bm_jscan_init_obj(") && c.contains("bm_jscan_next_key(") && c.contains("bm_jscan_end("), "streaming decode_validated emitted for flat struct");
     assert(c.contains("__bm_validate_Email(&(_out->email), _err)"), "alias validator invoked in from_json");

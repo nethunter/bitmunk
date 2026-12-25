@@ -1,0 +1,408 @@
+module bm_odm.types uses {}
+
+@intent("Query validation dialect seam for multi-DB portability")
+pub enum OdmDialect {
+    @desc("Enforce Google Cloud Firestore StructuredQuery and composite index constraints") FirestoreStrict,
+    @desc("Relaxed document query mode for MongoDB-compatible or ad-hoc engines") MongoFlexible,
+}
+
+@intent("Execution backend transport for OdmDb")
+pub enum OdmBackend {
+    @desc("Zero-network deterministic in-memory engine backed by cache.*") Memory,
+    @desc("Local Firestore emulator over HTTP via FIRESTORE_EMULATOR_HOST") Emulator,
+    @desc("Live Google Cloud Firestore REST v1 over pooled HTTPS") GcpRest,
+}
+
+@intent("Machine-matchable ODM failure categories")
+pub enum OdmErrKind {
+    @desc("Requested document does not exist") NotFound,
+    @desc("Create operation rejected because document ID already exists") AlreadyExists,
+    @desc("Optimistic CAS update_token precondition or transaction read-set conflict") Conflict,
+    @desc("JSON structural decoding or model where-clause invariant failed") Validation,
+    @desc("Unknown field, invalid operator combination, or malformed cursor") InvalidQuery,
+    @desc("Composite query lacks a matching declared OdmIndex under strict_indexes") IndexRequired,
+    @desc("HTTP 401/403 IAM, security rules, or Metadata ADC credential error") PermissionDenied,
+    @desc("HTTP 429 rate limit, quota, or contention ceiling exceeded") QuotaExhausted,
+    @desc("Network timeout, DNS error, or HTTP 5xx transport failure") Transport,
+}
+
+@intent("Immutable database handle targeting a project, named database, dialect, and backend")
+pub struct OdmDb {
+    @desc("GCP project ID or local-test in Memory mode") pub project_id: Str,
+    @desc("Explicit Firestore database ID such as orders-enterprise or (default)") pub database_id: Str,
+    @desc("Selected execution backend") pub backend: OdmBackend,
+    @desc("Query constraint dialect") pub dialect: OdmDialect,
+    @desc("REST v1 base endpoint URL") pub base_url: Str,
+    @desc("Isolation prefix for Memory backend tables") pub namespace: Str,
+    @desc("Reject composite queries lacking a declared OdmIndex when true") pub strict_indexes: Bool,
+    @desc("Optional explicit bearer token wrapped in Secret<Str>") pub bearer_override: Option<Secret<Str>>,
+} where self.project_id != "" && self.database_id != "" && self.namespace != ""
+
+@intent("Verify that string s is a safe Firestore document or collection segment identifier")
+@spec
+pub fn is_valid_doc_id(s: Str) -> Bool {
+    return s != ""
+        && s.len() <= 1500
+        && !s.contains("/")
+        && s != "."
+        && s != ".."
+        && !(s.starts_with("__") && s.ends_with("__"));
+}
+
+@desc("Firestore-safe document or collection segment ID blocking slash path traversal")
+pub type DocId = Str where is_valid_doc_id(self);
+
+@intent("Generate a fresh collision-resistant UUIDv4 DocId")
+pub fn odm_new_id() -> DocId {
+    return Str.from_uuid(Uuid.v4());
+}
+
+@desc("Non-negative Unix epoch timestamp in milliseconds mapped to Firestore timestampValue")
+pub type TimestampMs = Int where self >= 0;
+
+@intent("Return current wall-clock Unix epoch timestamp in milliseconds")
+pub fn odm_now_ms() -> TimestampMs {
+    let ms = Instant.unix_ms();
+    if ms < 0 { return 0; }
+    return ms;
+}
+
+@intent("Sort and index field direction")
+pub enum OdmDir {
+    @desc("Ascending sort order") Asc,
+    @desc("Descending sort order") Desc,
+}
+
+@intent("Single field entry within a declared composite index")
+pub struct OdmIndexField {
+    @desc("Indexed field path") pub field: Str,
+    @desc("Indexed sort direction") pub dir: OdmDir,
+} where self.field != ""
+
+@intent("Declared composite index enforced in strict_indexes mode and exportable to firestore.indexes.json")
+pub struct OdmIndex {
+    @desc("Logical index name referenced by odm_on_index") pub name: Str,
+    @desc("Ordered index fields (equality prefix followed by range/sort column)") pub fields: List<OdmIndexField>,
+} where self.name != "" && !self.fields.is_empty()
+
+@intent("Construct a 2-field composite index descriptor")
+pub fn odm_index2(name: Str, f1: Str, d1: OdmDir, f2: Str, d2: OdmDir) -> OdmIndex {
+    return OdmIndex {
+        name: name,
+        fields: [OdmIndexField { field: f1, dir: d1 }, OdmIndexField { field: f2, dir: d2 }],
+    };
+}
+
+@intent("Construct a 3-field composite index descriptor")
+pub fn odm_index3(name: Str, f1: Str, d1: OdmDir, f2: Str, d2: OdmDir, f3: Str, d3: OdmDir) -> OdmIndex {
+    return OdmIndex {
+        name: name,
+        fields: [
+            OdmIndexField { field: f1, dir: d1 },
+            OdmIndexField { field: f2, dir: d2 },
+            OdmIndexField { field: f3, dir: d3 },
+        ],
+    };
+}
+
+@intent("Collection descriptor binding a relative collection path, JSON Schema, type hints, and indexes to model T")
+pub struct OdmCol<T> {
+    @desc("Relative collection path such as orders or users/u1/orders") pub path: Str,
+    @desc("Compile-time JSON Schema of T from Json.schema<T>()") pub schema_json: Str,
+    @desc("Comma-separated top-level TimestampMs field names") pub ts_fields_csv: Str,
+    @desc("Comma-separated top-level Decimal field names") pub dec_fields_csv: Str,
+    @desc("Declared composite indexes on this collection") pub indexes: List<OdmIndex>,
+} where self.path != "" && !self.path.starts_with("/") && !self.path.ends_with("/")
+
+@intent("Declare a root collection bound to model T capturing Json.schema<T>()")
+pub fn odm_col<T>(name: DocId) -> OdmCol<T> {
+    let empty_idx = List.new<OdmIndex>();
+    return OdmCol<T> { path: name, schema_json: Json.schema<T>(), ts_fields_csv: "", dec_fields_csv: "", indexes: empty_idx };
+}
+
+@intent("Declare a root collection bound to model T with explicit composite indexes")
+pub fn odm_col_indexed<T>(name: DocId, indexes: List<OdmIndex>) -> OdmCol<T> {
+    return OdmCol<T> { path: name, schema_json: Json.schema<T>(), ts_fields_csv: "", dec_fields_csv: "", indexes: indexes };
+}
+
+@intent("Declare a root collection bound to model T with timestamp/decimal wire hints and composite indexes")
+pub fn odm_col_typed<T>(name: DocId, ts_fields_csv: Str, dec_fields_csv: Str, indexes: List<OdmIndex>) -> OdmCol<T> {
+    return OdmCol<T> {
+        path: name, schema_json: Json.schema<T>(),
+        ts_fields_csv: ts_fields_csv, dec_fields_csv: dec_fields_csv, indexes: indexes,
+    };
+}
+
+@intent("Declare a typed subcollection under a parent collection and parent DocId")
+pub fn odm_subcol<P, C>(parent: OdmCol<P>, parent_id: DocId, child_name: DocId) -> OdmCol<C> {
+    let empty_idx = List.new<OdmIndex>();
+    return OdmCol<C> {
+        path: parent.path + "/" + parent_id + "/" + child_name,
+        schema_json: Json.schema<C>(), ts_fields_csv: "", dec_fields_csv: "", indexes: empty_idx,
+    };
+}
+
+@intent("Declare a typed subcollection with explicit timestamp/decimal wire hints and composite indexes")
+pub fn odm_subcol_typed<P, C>(
+    parent: OdmCol<P>, parent_id: DocId, child_name: DocId,
+    ts_fields_csv: Str, dec_fields_csv: Str, indexes: List<OdmIndex>,
+) -> OdmCol<C> {
+    return OdmCol<C> {
+        path: parent.path + "/" + parent_id + "/" + child_name,
+        schema_json: Json.schema<C>(), ts_fields_csv: ts_fields_csv, dec_fields_csv: dec_fields_csv, indexes: indexes,
+    };
+}
+
+@intent("Strip leading and trailing slashes from a collection or document path")
+fn odm_types_trim_slashes(raw: Str) -> Str {
+    var s = raw.trim();
+    while s.starts_with("/") { s = s.slice(1, s.len()); }
+    while s.ends_with("/") { s = s.slice(0, s.len() - 1); }
+    return s;
+}
+
+@intent("Map a hierarchical Firestore collection path such as users/u1/orders to flat collection name users__orders")
+pub fn odm_portable_flat_collection_name(path: Str) -> Str {
+    let clean = odm_types_trim_slashes(path);
+    if clean == "" { return ""; }
+    let parts = clean.split("/");
+    let sb = StrBuf.new();
+    var wrote = 0;
+    var i = 0;
+    while i < parts.len() {
+        if (i % 2) == 0 && parts[i] != "" {
+            if wrote > 0 { sb.push_str("__"); }
+            sb.push_str(parts[i]);
+            wrote = wrote + 1;
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Stored typed document envelope separating system metadata from pure domain struct T")
+pub struct OdmDoc<T> {
+    @desc("Document ID within its collection") pub id: DocId,
+    @desc("Full relative path col_path/id") pub path: Str,
+    @desc("Validated domain struct T satisfying T's where invariants") pub data: T,
+    @desc("Server creation timestamp in Unix milliseconds") pub create_time_ms: TimestampMs,
+    @desc("Server last-update timestamp in Unix milliseconds") pub update_time_ms: TimestampMs,
+    @desc("Opaque server updateTime token for CAS preconditions") pub update_token: Str,
+}
+
+@intent("Cursor-paginated query page of typed OdmDoc<T> records")
+pub struct OdmPage<T> {
+    @desc("Matched documents on this page") pub items: List<OdmDoc<T>>,
+    @desc("Opaque cursor token for fetching the next page") pub next_cursor: Option<Str>,
+    @desc("True when additional documents exist beyond page_size") pub has_more: Bool,
+}
+
+@intent("Type-erased raw JSON document record shared between Memory and Firestore wire backends")
+pub struct OdmRawDoc {
+    pub id: Str,
+    pub path: Str,
+    pub data_json: Str,
+    pub create_time_ms: TimestampMs,
+    pub update_time_ms: TimestampMs,
+    pub update_token: Str,
+}
+
+@intent("Cursor-paginated page of raw JSON documents prior to Json.decode_validated<T>")
+pub struct OdmRawPage {
+    pub items: List<OdmRawDoc>,
+    pub next_cursor: Option<Str>,
+    pub has_more: Bool,
+}
+
+@intent("Filter comparison operators supported by StructuredQuery and Memory engine")
+pub enum OdmFilterOp {
+    Eq, NotEq, Lt, Lte, Gt, Gte, InList, NotInList, ArrayContains, ArrayContainsAny, IsNull, IsNotNull,
+}
+
+@intent("Typed filter operand preserving exact Int, Float, Decimal, Str, and TimestampMs distinction")
+pub enum OdmVal {
+    NullVal, BoolVal(Bool), IntVal(Int), FloatVal(Float),
+    DecVal(Decimal), StrVal(Str), TimeMsVal(TimestampMs), ListVal(List<OdmVal>),
+}
+
+@intent("Single field filter predicate")
+pub struct OdmFilter {
+    pub field: Str,
+    pub op: OdmFilterOp,
+    pub val: OdmVal,
+} where self.field != ""
+
+@intent("Field ordering specification")
+pub struct OdmOrder {
+    pub field: Str,
+    pub dir: OdmDir,
+} where self.field != ""
+
+@intent("Bounded query specification using page_size instead of reserved keyword limit")
+pub struct OdmQuery {
+    pub index_name: Option<Str>,
+    pub filters: List<OdmFilter>,
+    pub orders: List<OdmOrder>,
+    pub page_size: Int,
+    pub after_cursor: Option<Str>,
+} where self.page_size >= 1 && self.page_size <= 500
+
+@intent("Atomic field mutation or server-side Firestore FieldTransform operation")
+pub enum OdmTransform {
+    SetStr(Str, Str), SetInt(Str, Int), SetDec(Str, Decimal), SetBool(Str, Bool), Unset(Str),
+    IncInt(Str, Int), IncDec(Str, Decimal), ServerTimeMs(Str),
+    ArrayUnionStr(Str, List<Str>), ArrayRemoveStr(Str, List<Str>),
+}
+
+@intent("Pre-validated heterogeneous write operation for multi-collection atomic batches and transactions")
+pub struct OdmWrite {
+    pub kind: Str,
+    pub col_path: Str,
+    pub doc_id: Str,
+    pub doc_path: Str,
+    pub payload_json: Str,
+    pub ts_fields_csv: Str,
+    pub dec_fields_csv: Str,
+    pub update_token: Option<Str>,
+    pub transforms: List<OdmTransform>,
+}
+
+@intent("Active transaction handle paired with defer { odm_tx_cleanup(tx); }")
+pub struct OdmTx {
+    pub db: OdmDb,
+    pub tx_id: Str,
+}
+
+@intent("Return canonical E_ODM_* error code prefix for an OdmErrKind")
+pub fn odm_err_prefix(kind: OdmErrKind) -> Str {
+    return match kind {
+        .NotFound => "E_ODM_NOT_FOUND",
+        .AlreadyExists => "E_ODM_ALREADY_EXISTS",
+        .Conflict => "E_ODM_CONFLICT",
+        .Validation => "E_ODM_VALIDATION",
+        .InvalidQuery => "E_ODM_INVALID_QUERY",
+        .IndexRequired => "E_ODM_INDEX_REQUIRED",
+        .PermissionDenied => "E_ODM_PERMISSION_DENIED",
+        .QuotaExhausted => "E_ODM_QUOTA_EXHAUSTED",
+        .Transport => "E_ODM_TRANSPORT",
+    };
+}
+
+@intent("Classify an error message string into an exhaustive OdmErrKind variant")
+pub fn odm_classify_err(err: Str) -> OdmErrKind {
+    let t = err.trim();
+    if t.starts_with("E_ODM_NOT_FOUND") { return .NotFound; }
+    if t.starts_with("E_ODM_ALREADY_EXISTS") { return .AlreadyExists; }
+    if t.starts_with("E_ODM_CONFLICT") { return .Conflict; }
+    if t.starts_with("E_ODM_VALIDATION") || t.contains("where clause failed") || t.starts_with("json ") {
+        return .Validation;
+    }
+    if t.starts_with("E_ODM_INDEX_REQUIRED") { return .IndexRequired; }
+    if t.starts_with("E_ODM_INVALID_QUERY") { return .InvalidQuery; }
+    if t.starts_with("E_ODM_PERMISSION_DENIED") { return .PermissionDenied; }
+    if t.starts_with("E_ODM_QUOTA_EXHAUSTED") { return .QuotaExhausted; }
+    return .Transport;
+}
+
+@intent("Map an OdmErrKind to an HTTP/1.1 status line for Typed RPC responses")
+fn odm_types_http_status(kind: OdmErrKind) -> Str {
+    return match kind {
+        .NotFound => "404 Not Found", .AlreadyExists => "409 Conflict", .Conflict => "409 Conflict",
+        .Validation => "422 Unprocessable Entity", .InvalidQuery => "400 Bad Request",
+        .IndexRequired => "400 Bad Request", .PermissionDenied => "403 Forbidden",
+        .QuotaExhausted => "429 Too Many Requests", .Transport => "502 Bad Gateway",
+    };
+}
+
+@intent("Convert an ODM error string into a bm_web_kit-compatible Typed RPC HTTP error envelope")
+pub fn odm_rpc_err(proc_name: Str, err: Str) -> Str {
+    let kind = odm_classify_err(err);
+    let status = odm_types_http_status(kind);
+    let code = odm_err_prefix(kind);
+    let body = "{\"ok\":false,\"proc\":" + proc_name.json_quote()
+        + ",\"error\":{\"code\":" + code.json_quote() + ",\"message\":" + err.json_quote() + "}}";
+    return "HTTP/1.1 " + status
+        + "\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store"
+        + "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n" + body;
+}
+
+@intent("Check whether comma-separated field list csv contains exact trimmed field name")
+pub fn odm_csv_has(csv: Str, field: Str) -> Bool {
+    let want = field.trim();
+    let raw = csv.trim();
+    if want == "" || raw == "" { return false; }
+    if raw == "*" { return true; }
+    let parts = raw.split(",");
+    var i = 0;
+    while i < parts.len() {
+        if parts[i].trim() == want { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Join a collection path and document ID into canonical relative document path col_path/doc_id")
+pub fn odm_doc_path(col_path: Str, doc_id: Str) -> Str {
+    let c = odm_types_trim_slashes(col_path);
+    let d = odm_types_trim_slashes(doc_id);
+    if c == "" { return d; }
+    return c + "/" + d;
+}
+
+@intent("Sample parent record for unit-testing generic collection descriptors")
+struct OdmTypesTestOrg { name: Str }
+
+@intent("Sample child record for unit-testing generic collection descriptors and envelopes")
+struct OdmTypesTestNote { title: Str, amount: Decimal, created_at_ms: TimestampMs }
+
+test "types validates DocId, generic collections, error classifiers, RPC envelopes, and CSV helpers" {
+    assert(is_valid_doc_id("ord_123") && !is_valid_doc_id("") && !is_valid_doc_id("."));
+    assert(!is_valid_doc_id("..") && !is_valid_doc_id("a/b") && !is_valid_doc_id("__name__") && !is_valid_doc_id("__"));
+    assert(is_valid_doc_id(odm_new_id()) && odm_now_ms() >= 0);
+
+    let idx2 = odm_index2("by_title_created", "title", .Asc, "created_at_ms", .Desc);
+    let idx3 = odm_index3("by_t_a_c", "title", .Asc, "amount", .Asc, "created_at_ms", .Desc);
+    assert_eq(idx2.fields.len(), 2);
+    assert_eq(idx3.fields.len(), 3);
+
+    let orgs = odm_col<OdmTypesTestOrg>("orgs");
+    let notes_idx = odm_col_indexed<OdmTypesTestNote>("notes", [idx2]);
+    let notes_typed = odm_col_typed<OdmTypesTestNote>("notes", "created_at_ms", "amount", [idx2, idx3]);
+    let sub = odm_subcol<OdmTypesTestOrg, OdmTypesTestNote>(orgs, "acme", "notes");
+    let sub_t = odm_subcol_typed<OdmTypesTestOrg, OdmTypesTestNote>(orgs, "acme", "notes", "created_at_ms", "amount", [idx2]);
+    assert_eq(orgs.path, "orgs");
+    assert(notes_idx.schema_json.contains("title") && notes_typed.dec_fields_csv == "amount");
+    assert_eq(sub.path, "orgs/acme/notes");
+    assert_eq(sub_t.ts_fields_csv, "created_at_ms");
+    assert_eq(odm_portable_flat_collection_name("/orgs/acme/users/u1/notes/"), "orgs__users__notes");
+    assert_eq(odm_portable_flat_collection_name(""), "");
+
+    let sample_doc = OdmDoc<OdmTypesTestNote> {
+        id: "n1", path: "notes/n1",
+        data: OdmTypesTestNote { title: "hi", amount: 5.25d, created_at_ms: 100 },
+        create_time_ms: 100, update_time_ms: 100, update_token: "rev1",
+    };
+    let page = OdmPage<OdmTypesTestNote> { items: [sample_doc], next_cursor: .None, has_more: false };
+    assert_eq(page.items.len(), 1);
+    assert(odm_csv_has("created_at_ms, updated_at_ms", "updated_at_ms") && odm_csv_has("*", "x"));
+    assert(!odm_csv_has("", "x") && !odm_csv_has("a,b", "c"));
+    assert_eq(odm_doc_path("/users/u1/notes/", "n1"), "users/u1/notes/n1");
+    assert_eq(odm_doc_path("", "n1"), "n1");
+
+    assert_eq(odm_classify_err("E_ODM_NOT_FOUND: m"), .NotFound);
+    assert_eq(odm_classify_err("E_ODM_ALREADY_EXISTS: d"), .AlreadyExists);
+    assert_eq(odm_classify_err("E_ODM_CONFLICT: c"), .Conflict);
+    assert_eq(odm_classify_err("where clause failed for X"), .Validation);
+    assert_eq(odm_classify_err("E_ODM_INDEX_REQUIRED: i"), .IndexRequired);
+    assert_eq(odm_classify_err("E_ODM_INVALID_QUERY: q"), .InvalidQuery);
+    assert_eq(odm_classify_err("E_ODM_PERMISSION_DENIED: p"), .PermissionDenied);
+    assert_eq(odm_classify_err("E_ODM_QUOTA_EXHAUSTED: r"), .QuotaExhausted);
+    assert_eq(odm_classify_err("net err"), .Transport);
+
+    assert(odm_rpc_err("p", "E_ODM_NOT_FOUND: x").starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert(odm_rpc_err("p", "E_ODM_VALIDATION: x").starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"));
+    assert(odm_rpc_err("p", "E_ODM_ALREADY_EXISTS: x").contains("409") && odm_rpc_err("p", "E_ODM_CONFLICT: x").contains("409"));
+    assert(odm_rpc_err("p", "E_ODM_INDEX_REQUIRED: x").contains("400") && odm_rpc_err("p", "E_ODM_INVALID_QUERY: x").contains("400"));
+    assert(odm_rpc_err("p", "E_ODM_PERMISSION_DENIED: x").contains("403") && odm_rpc_err("p", "E_ODM_QUOTA_EXHAUSTED: x").contains("429"));
+    assert(odm_rpc_err("p", "E_ODM_TRANSPORT: x").contains("502"));
+}

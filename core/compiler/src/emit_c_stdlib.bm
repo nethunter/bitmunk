@@ -84,6 +84,21 @@ fn ec_static_fs(ce_in: CEmit, meth: Str, args: List<EVal>) -> StdRes {
     return ec_std_none(ce_in);
 }
 
+@intent("Emit C11 status+newline+body Result<Str, Str> packing without JSON double-escaping")
+fn ec_emit_http_status_body(ce_in: CEmit, fn_call_pfx: Str) -> StdRes {
+    let str_ty: BmType = .TyNamed("Str");
+    let rk = ec_res_key(ce_in.tab, str_ty, str_ty);
+    let ts = ec_fresh_tmp(ce_in, "hrs");
+    let tb = ec_fresh_tmp(ts.ce, "hrb");
+    let te = ec_fresh_tmp(tb.ce, "hre");
+    let to = ec_fresh_tmp(te.ce, "hro");
+    let ce = to.ce;
+    ce.sb.push("    int32_t " + ts.name + " = 0; BmStr " + tb.name + " = {0}, " + te.name + " = {0}, " + to.name + " = {0};\n");
+    ce.sb.push("    bool " + tb.name + "_ok = " + fn_call_pfx + ", &" + ts.name + ", &" + tb.name + ", &" + te.name + ");\n");
+    ce.sb.push("    if (" + tb.name + "_ok) { BmStrBuf* _hsb = bm_strbuf_with_cap(bm_str_len(" + tb.name + ") + 16ULL); bm_strbuf_push_i64(_hsb, (int64_t)" + ts.name + "); bm_strbuf_push_cstr(_hsb, \"\\n\"); bm_strbuf_push_str(_hsb, " + tb.name + "); " + to.name + " = bm_strbuf_finish(_hsb); bm_strbuf_free(_hsb); bm_str_release(" + tb.name + "); }\n");
+    return ec_std_ok(EVal { ce: ce, code: "(" + tb.name + "_ok ? __bm_ok_" + rk + "(" + to.name + ") : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(str_ty, str_ty) });
+}
+
 @intent("Emit C11 code for proc.* and http.* static namespace calls")
 fn ec_static_proc_http(ce_in: CEmit, ns: Str, meth: Str, args: List<EVal>) -> StdRes {
     let str_ty: BmType = .TyNamed("Str");
@@ -131,6 +146,17 @@ fn ec_static_proc_http(ce_in: CEmit, ns: Str, meth: Str, args: List<EVal>) -> St
             ce.sb.push("    BmStr " + tr.name + " = {0}, " + te.name + " = {0};\n");
             ce.sb.push("    bool " + tr.name + "_ok = bm_http_request(" + args[1].code + ", " + args[2].code + ", " + args[3].code + ", " + args[4].code + ", &" + tr.name + ", &" + te.name + ");\n");
             return ec_std_ok(EVal { ce: ce, code: "(" + tr.name + "_ok ? __bm_ok_" + rk + "(" + tr.name + ") : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(str_ty, str_ty) });
+        }
+        if meth == "call_raw" && args.len() >= 5 {
+            return ec_emit_http_status_body(ce_in, "bm_http_call_raw(" + args[1].code + ", " + args[2].code + ", " + args[3].code + ", " + args[4].code);
+        }
+        if meth == "gcp_project_id" {
+            let tp = ec_fresh_tmp(ce_in, "gpid"); let te = ec_fresh_tmp(tp.ce, "gpide"); let ce = te.ce;
+            ce.sb.push("    BmStr " + tp.name + " = {0}, " + te.name + " = {0};\n    bool " + tp.name + "_ok = bm_gcp_metadata_project_id(&" + tp.name + ", &" + te.name + ");\n");
+            return ec_std_ok(EVal { ce: ce, code: "(" + tp.name + "_ok ? __bm_ok_" + rk + "(" + tp.name + ") : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(str_ty, str_ty) });
+        }
+        if meth == "gcp_firestore" && args.len() >= 8 {
+            return ec_emit_http_status_body(ce_in, "bm_gcp_firestore_request(" + args[1].code + ", " + args[2].code + ", " + args[3].code + ", " + args[4].code + ", " + args[5].code + ", " + args[6].code + ", " + args[7].code);
         }
         if meth == "req_header" && args.len() >= 2 {
             let tv = ec_fresh_tmp(ce_in, "rhv");
@@ -203,8 +229,20 @@ fn ec_static_data(ce_in: CEmit, ns: Str, meth: Str, targs: List<BmType>, args: L
             ce.sb.push("    BmJson* " + tj.name + " = bm_json_parse(" + args[1].code + ", &" + te.name + ");\n");
             return ec_std_ok(EVal { ce: ce, code: "(" + tj.name + " ? __bm_ok_" + rk + "(" + tj.name + ") : __bm_err_" + rk + "(" + te.name + "))", ty: .TyResult(j_ty, str_ty) });
         }
-        if meth == "stringify" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_json_stringify(" + args[1].code + ")", ty: str_ty }); }
+        if meth == "stringify" && args.len() >= 2 {
+            let ptn = match ec_peel_alias(ce_in.tab, args[1].ty) { .TyNamed(n) => n, _ => "" };
+            if ptn == "Json" { return ec_std_ok(EVal { ce: ce_in, code: "bm_json_stringify(" + args[1].code + ")", ty: str_ty }); }
+            if ptn == "Str" { return ec_std_ok(EVal { ce: ce_in, code: "bm_str_json_quote(" + args[1].code + ")", ty: str_ty }); }
+            return ec_std_ok(ec_val_to_bm_str(ce_in, args[1]));
+        }
         if meth == "obj_keys" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_json_obj_keys(" + args[1].code + ")", ty: .TyList(str_ty) }); }
+        if meth == "fs_decimal_sort_key" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_decimal_sort_key(" + args[1].code + ")", ty: str_ty }); }
+        if meth == "fs_format_rfc3339_ms" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_format_rfc3339_ms((int64_t)(" + args[1].code + "))", ty: str_ty }); }
+        if meth == "fs_parse_rfc3339_ms" && args.len() >= 2 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_parse_rfc3339_ms(" + args[1].code + ")", ty: .TyNamed("Int") }); }
+        if meth == "fs_encode_fields" && args.len() >= 4 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_encode_fields(" + args[1].code + ", " + args[2].code + ", " + args[3].code + ")", ty: str_ty }); }
+        if meth == "fs_decode_doc" && args.len() >= 3 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_decode_doc(" + args[1].code + ", " + args[2].code + ")", ty: str_ty }); }
+        if meth == "fs_decode_batch" && args.len() >= 3 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_decode_batch(" + args[1].code + ", " + args[2].code + ")", ty: str_ty }); }
+        if meth == "fs_decode_query" && args.len() >= 3 { return ec_std_ok(EVal { ce: ce_in, code: "bm_fs_decode_query(" + args[1].code + ", " + args[2].code + ")", ty: str_ty }); }
         return ec_std_none(ce_in);
     }
     if ns == "Uuid" {
@@ -421,9 +459,18 @@ test "emit_c_stdlib emits static bindings across fs, crypto, http, Json, proc, B
     let r25 = ec_emit_static_call(r24.val.ce, "http", "clear_test_headers", no_t, no_a);
     var sch_t: List<BmType> = [.TyUnit]; sch_t.push(.TyNamed("Int"));
     let r26 = ec_emit_static_call(r25.val.ce, "Json", "schema", sch_t, no_a);
+    let r27 = ec_emit_static_call(r26.val.ce, "Json", "fs_decimal_sort_key", no_t, one_s);
+    let r28 = ec_emit_static_call(r27.val.ce, "Json", "fs_decode_doc", no_t, two_s);
+    let r29 = ec_emit_static_call(r28.val.ce, "Json", "stringify", no_t, one_s);
+    let r30 = ec_emit_static_call(r29.val.ce, "http", "gcp_project_id", no_t, no_a);
+    let r31 = ec_emit_static_call(r30.val.ce, "http", "call_raw", no_t, four_c);
     assert(r21.handled && r22.handled && r23.handled && r24.handled && r25.handled && r26.handled, "wave1 static stdlib handled");
+    assert(r27.handled && r28.handled && r29.handled && r30.handled && r31.handled, "firestore & raw http stdlib handled");
+    assert_eq(r27.val.code, "bm_fs_decimal_sort_key(s)");
+    assert_eq(r29.val.code, "bm_str_json_quote(s)");
     assert(r22.val.code.contains("bm_req_header_get(") && r23.val.code == "bm_req_headers_all()", "http req header calls emitted");
     assert(r26.val.code.contains("integer"), "Json.schema<Int>() emitted");
-    let c2 = r26.val.ce.sb.finish();
+    let c2 = r31.val.ce.sb.finish();
     assert(c2.contains("bm_fs_append_str(") && c2.contains("bm_req_headers_set_test(") && c2.contains("bm_req_headers_clear_test()"), "wave1 statements emitted");
+    assert(c2.contains("bm_gcp_metadata_project_id(") && c2.contains("bm_http_call_raw("), "gcp_project_id and call_raw emitted");
 }

@@ -36,7 +36,7 @@ pub fn store_has(sha: Str) -> Bool {
     return sha != "" && fs.is_dir(store_pkg_dir(sha));
 }
 
-@intent("Locate a bundled package directory under BITMUNK_HOME/packages or cwd/packages")
+@intent("Locate a bundled package directory under BITMUNK_HOME, acorn install root, or cwd")
 pub fn store_find_bundled_pkg(dep_name: Str) -> Str {
     if dep_name == "" || dep_name.contains("/") || dep_name.contains("..") { return ""; }
     match env.get("BITMUNK_HOME") {
@@ -50,6 +50,21 @@ pub fn store_find_bundled_pkg(dep_name: Str) -> Str {
     }
     let cwd_cand = path_strip_slash(env.cwd()) + "/packages/" + dep_name;
     if fs.exists(cwd_cand + "/acorn.bm") { return cwd_cand; }
+    let argv = env.args();
+    if argv.len() > 0 && argv[0].contains("/") {
+        let exe_root = path_dirname(path_dirname(argv[0]));
+        let exe_cand = path_strip_slash(exe_root) + "/packages/" + dep_name;
+        if fs.exists(exe_cand + "/acorn.bm") { return exe_cand; }
+    }
+    match env.get("HOME") {
+        .Some(uh) => {
+            if uh != "" {
+                let hcand = path_strip_slash(uh) + "/.bitmunk/packages/" + dep_name;
+                if fs.exists(hcand + "/acorn.bm") { return hcand; }
+            }
+        },
+        .None => {},
+    }
     return "";
 }
 
@@ -161,6 +176,7 @@ pub fn builtin_catalog() -> List<CatalogEntry> {
     out.push(CatalogEntry { name: "bmdock", version: "0.1.0", category: "container", caps: "io,fs,env,proc,crypto,net,secret.expose", status: "bundled", summary: "Scratch OCI/Docker image compiler and registry pusher written in Bitmunk." });
     out.push(CatalogEntry { name: "bm_base64", version: "0.1.0", category: "data", caps: "", status: "bundled", summary: "Pure Bitmunk RFC 4648 standard/URL-safe Base64 and data-URI codec with @verified sextet bounds." });
     out.push(CatalogEntry { name: "bm_nb3", version: "0.1.0", category: "ai", caps: "net,env,secret.expose", status: "bundled", summary: "First-party Gemini API Nano Banana 3 client: cutouts, renders, SVG_LAYERING + sanitizer, multi-layer RGBA decomposition, and UPSCALE." });
+    out.push(CatalogEntry { name: "bm_odm", version: "0.1.0", category: "database", caps: "crypto,env,fs,net,secret.expose", status: "bundled", summary: "Typed document ODM with GCP Firestore REST v1, named DBs, Metadata ADC, exact Decimal sort keys, defer transactions, offline Memory TDD engine, and multi-DB-ready core." });
     out.push(CatalogEntry { name: "macos_ui", version: "0.1.0", category: "macos", caps: "io", status: "planned-binding", summary: "Native macOS AppKit/SwiftUI bindings for declarative desktop apps." });
     out.push(CatalogEntry { name: "android_sdk", version: "0.1.0", category: "android", caps: "io,fs,net", status: "planned-binding", summary: "Android NDK/Jetpack activity, intent, and UI bindings." });
     out.push(CatalogEntry { name: "metal_gpu", version: "0.1.0", category: "gpu", caps: "io", status: "planned-binding", summary: "Apple Metal compute and render pipeline bindings." });
@@ -224,12 +240,16 @@ test "store imports verifies lists and searches content-addressable packages" {
         .Err(e) => { assert(e.contains("does not exist"), "missing dir error"); },
     }
     let cat = builtin_catalog();
-    assert(cat.len() >= 7, "catalog has bm_json and bundled entries");
+    assert(cat.len() >= 10, "catalog has bm_json, bm_web_kit, bmdock, bm_base64, bm_nb3, and bm_odm");
     assert_eq(cat[0].name, "bm_json");
     assert_eq(cat[0].version, "0.1.0");
     assert_eq(cat[1].name, "bm_web_kit");
     assert_eq(cat[1].version, "0.3.0");
     assert_eq(cat[1].caps, "crypto,fs,secret.expose");
+    assert_eq(cat[3].name, "bm_base64");
+    assert_eq(cat[4].name, "bm_nb3");
+    assert_eq(cat[5].name, "bm_odm");
+    assert_eq(cat[5].caps, "crypto,env,fs,net,secret.expose");
     assert_eq(store_find_bundled_pkg(""), "");
     assert_eq(store_find_bundled_pkg("../escape"), "");
     assert_eq(store_find_bundled_pkg("no_such_bundled_pkg_xyz"), "");

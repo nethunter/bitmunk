@@ -135,6 +135,7 @@ pub fn ec_c_type(ty: BmType) -> Str {
         .TyStrBuf => "BmStrBuf*",
         .TyByteBuf => "BmByteBuf*",
         .TyUnit => "BmUnit",
+        .TyApp(nm, args) => ec_mangle(nm + "__" + ast_type_list_key(args)),
     };
 }
 

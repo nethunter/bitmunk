@@ -1,0 +1,480 @@
+module bm_odm.query_lint uses {}
+import types;
+
+@intent("Convert a list of Str values into a list of OdmVal.StrVal items")
+fn odm_ql_str_vals(vs: List<Str>) -> List<OdmVal> {
+    var out = List.new<OdmVal>();
+    var i = 0;
+    while i < vs.len() { out.push(.StrVal(vs[i])); i = i + 1; }
+    return out;
+}
+
+@intent("Build an equality filter on a Str or unit-enum field")
+pub fn odm_eq_str(field: Str, v: Str) -> OdmFilter { return OdmFilter { field: field, op: .Eq, val: .StrVal(v) }; }
+
+@intent("Build an equality filter on an Int field")
+pub fn odm_eq_int(field: Str, v: Int) -> OdmFilter { return OdmFilter { field: field, op: .Eq, val: .IntVal(v) }; }
+
+@intent("Build an equality filter on a Bool field")
+pub fn odm_eq_bool(field: Str, v: Bool) -> OdmFilter { return OdmFilter { field: field, op: .Eq, val: .BoolVal(v) }; }
+
+@intent("Build an equality filter on an exact Decimal field")
+pub fn odm_eq_dec(field: Str, v: Decimal) -> OdmFilter { return OdmFilter { field: field, op: .Eq, val: .DecVal(v) }; }
+
+@intent("Build a not-equal filter on a Str field")
+pub fn odm_not_eq_str(field: Str, v: Str) -> OdmFilter { return OdmFilter { field: field, op: .NotEq, val: .StrVal(v) }; }
+
+@intent("Build a strictly-less-than filter on an Int field")
+pub fn odm_lt_int(field: Str, v: Int) -> OdmFilter { return OdmFilter { field: field, op: .Lt, val: .IntVal(v) }; }
+
+@intent("Build a less-than-or-equal filter on an Int field")
+pub fn odm_lte_int(field: Str, v: Int) -> OdmFilter { return OdmFilter { field: field, op: .Lte, val: .IntVal(v) }; }
+
+@intent("Build a strictly-greater-than filter on an Int field")
+pub fn odm_gt_int(field: Str, v: Int) -> OdmFilter { return OdmFilter { field: field, op: .Gt, val: .IntVal(v) }; }
+
+@intent("Build a greater-than-or-equal filter on an Int field")
+pub fn odm_gte_int(field: Str, v: Int) -> OdmFilter { return OdmFilter { field: field, op: .Gte, val: .IntVal(v) }; }
+
+@intent("Build a strictly-less-than filter on an exact Decimal field")
+pub fn odm_lt_dec(field: Str, v: Decimal) -> OdmFilter { return OdmFilter { field: field, op: .Lt, val: .DecVal(v) }; }
+
+@intent("Build a less-than-or-equal filter on an exact Decimal field")
+pub fn odm_lte_dec(field: Str, v: Decimal) -> OdmFilter { return OdmFilter { field: field, op: .Lte, val: .DecVal(v) }; }
+
+@intent("Build a strictly-greater-than filter on an exact Decimal field")
+pub fn odm_gt_dec(field: Str, v: Decimal) -> OdmFilter { return OdmFilter { field: field, op: .Gt, val: .DecVal(v) }; }
+
+@intent("Build a greater-than-or-equal filter on an exact Decimal field")
+pub fn odm_gte_dec(field: Str, v: Decimal) -> OdmFilter { return OdmFilter { field: field, op: .Gte, val: .DecVal(v) }; }
+
+@intent("Build a greater-than-or-equal filter on a TimestampMs field")
+pub fn odm_gte_time(field: Str, v: TimestampMs) -> OdmFilter { return OdmFilter { field: field, op: .Gte, val: .TimeMsVal(v) }; }
+
+@intent("Build a less-than-or-equal filter on a TimestampMs field")
+pub fn odm_lte_time(field: Str, v: TimestampMs) -> OdmFilter { return OdmFilter { field: field, op: .Lte, val: .TimeMsVal(v) }; }
+
+@intent("Build an IN membership filter over up to 30 Str values")
+pub fn odm_in_str(field: Str, vs: List<Str>) -> OdmFilter { return OdmFilter { field: field, op: .InList, val: .ListVal(odm_ql_str_vals(vs)) }; }
+
+@intent("Build a NOT_IN exclusion filter over up to 10 Str values")
+pub fn odm_not_in_str(field: Str, vs: List<Str>) -> OdmFilter { return OdmFilter { field: field, op: .NotInList, val: .ListVal(odm_ql_str_vals(vs)) }; }
+
+@intent("Build an ARRAY_CONTAINS membership filter on a List<Str> field")
+pub fn odm_array_contains_str(field: Str, v: Str) -> OdmFilter { return OdmFilter { field: field, op: .ArrayContains, val: .StrVal(v) }; }
+
+@intent("Build an ARRAY_CONTAINS_ANY filter on a List<Str> field")
+pub fn odm_array_contains_any_str(field: Str, vs: List<Str>) -> OdmFilter { return OdmFilter { field: field, op: .ArrayContainsAny, val: .ListVal(odm_ql_str_vals(vs)) }; }
+
+@intent("Build a unary IS_NULL filter matching explicit null/None fields")
+pub fn odm_is_null(field: Str) -> OdmFilter { return OdmFilter { field: field, op: .IsNull, val: .NullVal }; }
+
+@intent("Build a unary IS_NOT_NULL filter matching present non-null fields")
+pub fn odm_is_not_null(field: Str) -> OdmFilter { return OdmFilter { field: field, op: .IsNotNull, val: .NullVal }; }
+
+@intent("Build an ascending sort clause")
+pub fn odm_asc(field: Str) -> OdmOrder { return OdmOrder { field: field, dir: .Asc }; }
+
+@intent("Build a descending sort clause")
+pub fn odm_desc(field: Str) -> OdmOrder { return OdmOrder { field: field, dir: .Desc }; }
+
+@intent("Return true if op is a Firestore range or inequality operator")
+fn odm_ql_is_ineq(op: OdmFilterOp) -> Bool {
+    return match op {
+        .Lt => true, .Lte => true, .Gt => true, .Gte => true,
+        .NotEq => true, .NotInList => true, .IsNotNull => true,
+        _ => false,
+    };
+}
+
+@intent("Build a Convex-style index-bound query over a named composite OdmIndex")
+pub fn odm_on_index(index_name: Str, filters: List<OdmFilter>, range_dir: OdmDir, page_size: Int) -> OdmQuery {
+    var ords = List.new<OdmOrder>();
+    var i = 0;
+    while i < filters.len() {
+        if odm_ql_is_ineq(filters[i].op) && ords.is_empty() {
+            ords.push(OdmOrder { field: filters[i].field, dir: range_dir });
+        }
+        i = i + 1;
+    }
+    return OdmQuery { index_name: .Some(index_name), filters: filters, orders: ords, page_size: page_size, after_cursor: .None };
+}
+
+@intent("Build a filtered and ordered bounded query without an explicit index name")
+pub fn odm_where(filters: List<OdmFilter>, orders: List<OdmOrder>, page_size: Int) -> OdmQuery {
+    return OdmQuery { index_name: .None, filters: filters, orders: orders, page_size: page_size, after_cursor: .None };
+}
+
+@intent("Return a copy of OdmQuery with after_cursor updated for pagination")
+pub fn odm_with_cursor(q: OdmQuery, cursor: Option<Str>) -> OdmQuery {
+    return OdmQuery { index_name: q.index_name, filters: q.filters, orders: q.orders, page_size: q.page_size, after_cursor: cursor };
+}
+
+@intent("Build a SetStr field transform")
+pub fn odm_set_str(field: Str, v: Str) -> OdmTransform { return .SetStr(field, v); }
+
+@intent("Build a SetInt field transform")
+pub fn odm_set_int(field: Str, v: Int) -> OdmTransform { return .SetInt(field, v); }
+
+@intent("Build a SetDec exact Decimal field transform")
+pub fn odm_set_dec(field: Str, v: Decimal) -> OdmTransform { return .SetDec(field, v); }
+
+@intent("Build a SetBool field transform")
+pub fn odm_set_bool(field: Str, v: Bool) -> OdmTransform { return .SetBool(field, v); }
+
+@intent("Build an Unset field transform setting an optional field to null")
+pub fn odm_unset(field: Str) -> OdmTransform { return .Unset(field); }
+
+@intent("Build an atomic integer increment field transform")
+pub fn odm_inc_int(field: Str, delta: Int) -> OdmTransform { return .IncInt(field, delta); }
+
+@intent("Build an atomic exact Decimal increment field transform")
+pub fn odm_inc_dec(field: Str, delta: Decimal) -> OdmTransform { return .IncDec(field, delta); }
+
+@intent("Build a server REQUEST_TIME timestamp field transform")
+pub fn odm_server_time(field: Str) -> OdmTransform { return .ServerTimeMs(field); }
+
+@intent("Build an atomic appendMissingElements array_union field transform")
+pub fn odm_array_union_str(field: Str, items: List<Str>) -> OdmTransform { return .ArrayUnionStr(field, items); }
+
+@intent("Build an atomic removeAllFromArray array_remove field transform")
+pub fn odm_array_remove_str(field: Str, items: List<Str>) -> OdmTransform { return .ArrayRemoveStr(field, items); }
+
+@intent("Check whether list xs contains exact string target")
+fn odm_ql_has_str(xs: List<Str>, target: Str) -> Bool {
+    var i = 0;
+    while i < xs.len() { if xs[i] == target { return true; } i = i + 1; }
+    return false;
+}
+
+@intent("Push s onto xs only if s is non-empty, not __name__, and not already in xs")
+fn odm_ql_push_unique_field(xs_in: List<Str>, s: Str) -> List<Str> {
+    var xs = xs_in;
+    if s != "" && s != "__name__" && !odm_ql_has_str(xs, s) { xs.push(s); }
+    return xs;
+}
+
+@intent("Resolve effective sort clauses from explicit orders, named index trailing fields, or leading inequality")
+pub fn odm_effective_orders(indexes: List<OdmIndex>, q: OdmQuery) -> List<OdmOrder> {
+    if !q.orders.is_empty() { return q.orders; }
+    var out = List.new<OdmOrder>();
+    match q.index_name {
+        .Some(iname) => {
+            var eqs = List.new<Str>();
+            var fi = 0;
+            while fi < q.filters.len() {
+                if !odm_ql_is_ineq(q.filters[fi].op) { eqs = odm_ql_push_unique_field(eqs, q.filters[fi].field); }
+                fi = fi + 1;
+            }
+            var ii = 0;
+            while ii < indexes.len() {
+                if indexes[ii].name == iname {
+                    let fs = indexes[ii].fields;
+                    var k = 0;
+                    while k < fs.len() {
+                        if !odm_ql_has_str(eqs, fs[k].field) { out.push(OdmOrder { field: fs[k].field, dir: fs[k].dir }); }
+                        k = k + 1;
+                    }
+                }
+                ii = ii + 1;
+            }
+            if !out.is_empty() { return out; }
+        },
+        .None => {},
+    }
+    var j = 0;
+    while j < q.filters.len() {
+        if odm_ql_is_ineq(q.filters[j].op) {
+            out.push(OdmOrder { field: q.filters[j].field, dir: .Asc });
+            return out;
+        }
+        j = j + 1;
+    }
+    return out;
+}
+
+@intent("Check whether top-level segment of field exists in schema_json properties when properties object is present")
+fn odm_ql_schema_allows(schema_json: Str, field: Str) -> Bool {
+    if field == "__name__" || schema_json.trim() == "" { return true; }
+    let dot = field.find_byte(46, 0);
+    let top = if dot > 0 { field.slice(0, dot) } else { field };
+    return match Json.parse(schema_json) {
+        .Ok(sj) => {
+            let props = sj.get_field("properties");
+            yield if props.kind() != 6 { true } else { props.get_field(top).kind() != 0 };
+        },
+        .Err(_) => true,
+    };
+}
+
+@intent("Check whether declared composite index idx satisfies equality prefix and trailing orders of query")
+fn odm_ql_index_matches(idx: OdmIndex, eq_fields: List<Str>, ineq_fields: List<Str>, orders: List<OdmOrder>) -> Bool {
+    let k = eq_fields.len();
+    if idx.fields.len() < k { return false; }
+    var pfx = List.new<Str>();
+    var i = 0;
+    while i < k { pfx.push(idx.fields[i].field); i = i + 1; }
+    var ei = 0;
+    while ei < k {
+        if !odm_ql_has_str(pfx, eq_fields[ei]) { return false; }
+        ei = ei + 1;
+    }
+    var oi = 0;
+    var pos = k;
+    while oi < orders.len() {
+        let ofield = orders[oi].field;
+        if ofield != "__name__" && !odm_ql_has_str(eq_fields, ofield) {
+            if pos >= idx.fields.len() { return false; }
+            if idx.fields[pos].field != ofield || idx.fields[pos].dir != orders[oi].dir { return false; }
+            pos = pos + 1;
+        }
+        oi = oi + 1;
+    }
+    var ri = 0;
+    while ri < ineq_fields.len() {
+        if !odm_ql_has_str(eq_fields, ineq_fields[ri]) {
+            var found = false;
+            var s = k;
+            while s < idx.fields.len() {
+                if idx.fields[s].field == ineq_fields[ri] { found = true; }
+                s = s + 1;
+            }
+            if !found { return false; }
+        }
+        ri = ri + 1;
+    }
+    return true;
+}
+
+@intent("Export declared composite indexes as a Firebase firestore.indexes.json manifest string")
+pub fn odm_export_indexes_json(collection_id: Str, indexes: List<OdmIndex>) -> Str {
+    let segs = collection_id.split("/");
+    let col_group = if segs.is_empty() { collection_id } else { segs[segs.len() - 1] };
+    let sb = StrBuf.new();
+    sb.push_str("{\"indexes\":[");
+    var i = 0;
+    while i < indexes.len() {
+        if i > 0 { sb.push_str(","); }
+        sb.push_str("{\"collectionGroup\":" + col_group.json_quote() + ",\"queryScope\":\"COLLECTION\",\"fields\":[");
+        let fs = indexes[i].fields;
+        var j = 0;
+        while j < fs.len() {
+            if j > 0 { sb.push_str(","); }
+            let d_str = match fs[j].dir { .Asc => "ASCENDING", .Desc => "DESCENDING" };
+            sb.push_str("{\"fieldPath\":" + fs[j].field.json_quote() + ",\"order\":\"" + d_str + "\"}");
+            j = j + 1;
+        }
+        sb.push_str("]}");
+        i = i + 1;
+    }
+    sb.push_str("],\"fieldOverrides\":[]}");
+    return sb.finish();
+}
+
+@intent("Synthesize a suggested OdmIndex for actionable E_ODM_INDEX_REQUIRED diagnostics")
+fn odm_ql_suggest_index(eq_fields: List<Str>, orders: List<OdmOrder>) -> OdmIndex {
+    var fs = List.new<OdmIndexField>();
+    var i = 0;
+    while i < eq_fields.len() { fs.push(OdmIndexField { field: eq_fields[i], dir: .Asc }); i = i + 1; }
+    var j = 0;
+    while j < orders.len() {
+        if orders[j].field != "__name__" && !odm_ql_has_str(eq_fields, orders[j].field) {
+            fs.push(OdmIndexField { field: orders[j].field, dir: orders[j].dir });
+        }
+        j = j + 1;
+    }
+    if fs.is_empty() { fs.push(OdmIndexField { field: "__name__", dir: .Asc }); }
+    return OdmIndex { name: "suggested_composite", fields: fs };
+}
+
+@intent("Validate query fields, FirestoreStrict operator rules, cursor integrity, and declared composite indexes")
+pub fn odm_validate_query(
+    db: OdmDb, col_path: Str, schema_json: Str, indexes: List<OdmIndex>, q: OdmQuery,
+) -> Result<Unit, Str> {
+    match q.after_cursor { .Some(cur) => { let _chk = odm_cursor_decode(cur)?; }, .None => {} }
+    var eq_fields = List.new<Str>();
+    var ineq_fields = List.new<Str>();
+    var all_fields = List.new<Str>();
+    var arr_ops = 0;
+    var neq_ops = 0;
+    var i = 0;
+    while i < q.filters.len() {
+        let f = q.filters[i];
+        if !odm_ql_schema_allows(schema_json, f.field) {
+            return .Err("E_ODM_INVALID_QUERY: unknown filter field '" + f.field + "' on '" + col_path + "'");
+        }
+        all_fields = odm_ql_push_unique_field(all_fields, f.field);
+        if odm_ql_is_ineq(f.op) { ineq_fields = odm_ql_push_unique_field(ineq_fields, f.field); }
+        else { eq_fields = odm_ql_push_unique_field(eq_fields, f.field); }
+        match f.op {
+            .ArrayContains => { arr_ops = arr_ops + 1; },
+            .ArrayContainsAny => {
+                arr_ops = arr_ops + 1;
+                let n = match f.val { .ListVal(xs) => xs.len(), _ => 0 };
+                if n < 1 || (db.dialect == .FirestoreStrict && n > 30) {
+                    return .Err("E_ODM_INVALID_QUERY: array_contains_any requires 1..30 items");
+                }
+            },
+            .InList => {
+                let n = match f.val { .ListVal(xs) => xs.len(), _ => 0 };
+                if n < 1 || (db.dialect == .FirestoreStrict && n > 30) {
+                    return .Err("E_ODM_INVALID_QUERY: IN filter requires 1..30 items");
+                }
+            },
+            .NotInList => {
+                neq_ops = neq_ops + 1;
+                let n = match f.val { .ListVal(xs) => xs.len(), _ => 0 };
+                if n < 1 || (db.dialect == .FirestoreStrict && n > 10) {
+                    return .Err("E_ODM_INVALID_QUERY: NOT_IN filter requires 1..10 items");
+                }
+            },
+            .NotEq => { neq_ops = neq_ops + 1; },
+            _ => {},
+        }
+        i = i + 1;
+    }
+    var oi = 0;
+    while oi < q.orders.len() {
+        let ofield = q.orders[oi].field;
+        if !odm_ql_schema_allows(schema_json, ofield) {
+            return .Err("E_ODM_INVALID_QUERY: unknown order field '" + ofield + "' on '" + col_path + "'");
+        }
+        all_fields = odm_ql_push_unique_field(all_fields, ofield);
+        oi = oi + 1;
+    }
+    if db.dialect == .MongoFlexible { return .Ok(); }
+    if arr_ops > 1 { return .Err("E_ODM_INVALID_QUERY: Firestore allows at most one array membership filter"); }
+    if neq_ops > 1 { return .Err("E_ODM_INVALID_QUERY: Firestore allows at most one != or NOT_IN filter"); }
+    if !ineq_fields.is_empty() && !q.orders.is_empty() && !odm_ql_has_str(ineq_fields, q.orders[0].field) {
+        return .Err("E_ODM_INVALID_QUERY: leading orderBy '" + q.orders[0].field + "' must align with inequality field '" + ineq_fields[0] + "'");
+    }
+    let eff_orders = odm_effective_orders(indexes, q);
+    var ei = 0;
+    while ei < eff_orders.len() { all_fields = odm_ql_push_unique_field(all_fields, eff_orders[ei].field); ei = ei + 1; }
+    match q.index_name {
+        .Some(iname) => {
+            var idx_pos = 0 - 1;
+            var k = 0;
+            while k < indexes.len() { if indexes[k].name == iname { idx_pos = k; } k = k + 1; }
+            if idx_pos < 0 { return .Err("E_ODM_INDEX_REQUIRED: undeclared index '" + iname + "' on '" + col_path + "'"); }
+            if !odm_ql_index_matches(indexes[idx_pos], eq_fields, ineq_fields, eff_orders) {
+                return .Err("E_ODM_INDEX_REQUIRED: query does not match index '" + iname + "' on '" + col_path + "'");
+            }
+            return .Ok();
+        },
+        .None => {},
+    }
+    let needs_composite = all_fields.len() > 1 && (!eff_orders.is_empty() || !ineq_fields.is_empty() || arr_ops > 0);
+    if db.strict_indexes && needs_composite {
+        var matched = false;
+        var m = 0;
+        while m < indexes.len() {
+            if odm_ql_index_matches(indexes[m], eq_fields, ineq_fields, eff_orders) { matched = true; }
+            m = m + 1;
+        }
+        if !matched {
+            let hint = odm_export_indexes_json(col_path, [odm_ql_suggest_index(eq_fields, eff_orders)]);
+            return .Err("E_ODM_INDEX_REQUIRED: composite index required on '" + col_path + "': " + hint);
+        }
+    }
+    return .Ok();
+}
+
+@intent("Encode a byte value 0..255 into two lowercase ASCII hex characters")
+fn odm_ql_byte_hex(b: Int) -> Str {
+    let digits = "0123456789abcdef";
+    let hi = (b / 16) % 16;
+    let lo = b % 16;
+    return digits.slice(hi, hi + 1) + digits.slice(lo, lo + 1);
+}
+
+@intent("Decode a single ASCII hex character byte into 0..15 or -1 if invalid")
+fn odm_ql_hex_val(ch_byte: Int) -> Int {
+    if ch_byte >= 48 && ch_byte <= 57 { return ch_byte - 48; }
+    if ch_byte >= 97 && ch_byte <= 102 { return ch_byte - 87; }
+    if ch_byte >= 65 && ch_byte <= 70 { return ch_byte - 55; }
+    return 0 - 1;
+}
+
+@intent("Encode sort values JSON array and tie-breaker doc_id into an opaque URL-safe v1 cursor token")
+pub fn odm_cursor_encode(sort_vals_json: Str, doc_id: Str) -> Str {
+    let sv = if sort_vals_json.trim() == "" { "[]" } else { sort_vals_json.trim() };
+    let payload = "{\"sort_vals\":" + sv + ",\"doc_id\":" + doc_id.json_quote() + "}";
+    let sb = StrBuf.new();
+    sb.push_str("v1:");
+    var i = 0;
+    while i < payload.len() { sb.push_str(odm_ql_byte_hex(payload.byte_at(i))); i = i + 1; }
+    return sb.finish();
+}
+
+@intent("Decode an opaque v1 cursor token back into validated JSON {\"sort_vals\":...,\"doc_id\":\"...\"}")
+pub fn odm_cursor_decode(cursor: Str) -> Result<Str, Str> {
+    let raw = cursor.trim();
+    if !raw.starts_with("v1:") || raw.len() <= 3 || ((raw.len() - 3) % 2) != 0 {
+        return .Err("E_ODM_INVALID_QUERY: malformed pagination cursor");
+    }
+    let bb = ByteBuf.new();
+    var i = 3;
+    while i < raw.len() {
+        let hi = odm_ql_hex_val(raw.byte_at(i));
+        let lo = odm_ql_hex_val(raw.byte_at(i + 1));
+        if hi < 0 || lo < 0 { return .Err("E_ODM_INVALID_QUERY: invalid hex byte in pagination cursor"); }
+        bb.push_byte(hi * 16 + lo);
+        i = i + 2;
+    }
+    let decoded = bb.finish().to_str();
+    return match Json.parse(decoded) {
+        .Ok(j) => {
+            if j.kind() != 6 || j.get_field("doc_id").kind() != 4 || j.get_field("sort_vals").kind() != 5 {
+                return .Err("E_ODM_INVALID_QUERY: cursor JSON missing sort_vals array or doc_id");
+            }
+            yield .Ok(decoded);
+        },
+        .Err(_) => .Err("E_ODM_INVALID_QUERY: cursor payload is not valid JSON"),
+    };
+}
+
+test "query_lint builds filters/transforms, validates FirestoreStrict vs MongoFlexible, exports indexes, and round-trips cursors" {
+    let strict_db = OdmDb {
+        project_id: "p", database_id: "d", backend: .Memory, dialect: .FirestoreStrict,
+        base_url: "", namespace: "ql", strict_indexes: true, bearer_override: .None,
+    };
+    let mongo_db = OdmDb {
+        project_id: "p", database_id: "d", backend: .Memory, dialect: .MongoFlexible,
+        base_url: "", namespace: "ql", strict_indexes: false, bearer_override: .None,
+    };
+    let schema = "{\"type\":\"object\",\"properties\":{\"org\":{\"type\":\"string\"},\"status\":{\"type\":\"string\"},\"amt\":{\"type\":\"string\"},\"qty\":{\"type\":\"integer\"},\"ok\":{\"type\":\"boolean\"},\"ts\":{\"type\":\"integer\"},\"tags\":{\"type\":\"array\"},\"note\":{\"type\":\"string\"}}}";
+    let idx = odm_index3("by_org_status_ts", "org", .Asc, "status", .Asc, "ts", .Desc);
+
+    let q_ok = odm_on_index("by_org_status_ts", [odm_eq_str("org", "acme"), odm_eq_str("status", "Open")], .Desc, 10);
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], q_ok).is_ok());
+    assert_eq(odm_effective_orders([idx], q_ok).len(), 1);
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], odm_where([odm_eq_str("typo", "x")], [odm_asc("ts")], 10)).is_err());
+
+    let q_no_idx = odm_where([odm_eq_str("org", "acme"), odm_gte_dec("amt", 10.00d)], [odm_asc("amt")], 10);
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], q_no_idx).is_err());
+    assert(odm_validate_query(mongo_db, "invoices", schema, [idx], q_no_idx).is_ok());
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], odm_where([odm_gt_int("qty", 1)], [odm_desc("ts")], 5)).is_err());
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], odm_where([odm_array_contains_str("tags", "a"), odm_array_contains_any_str("tags", ["b"])], [], 5)).is_err());
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], odm_where([odm_not_eq_str("org", "a"), odm_not_in_str("status", ["Void"])], [], 5)).is_err());
+
+    let all_filters = [
+        odm_eq_int("qty", 1), odm_eq_bool("ok", true), odm_eq_dec("amt", 1.00d),
+        odm_lt_int("qty", 9), odm_lte_int("qty", 9), odm_gt_int("qty", 0), odm_gte_int("qty", 0),
+        odm_lt_dec("amt", 9.00d), odm_lte_dec("amt", 9.00d), odm_gt_dec("amt", 0.50d), odm_gte_dec("amt", 0.50d),
+        odm_gte_time("ts", 10), odm_lte_time("ts", 90), odm_in_str("status", ["Open"]),
+        odm_is_null("note"), odm_is_not_null("org"),
+    ];
+    let all_ops = [
+        odm_set_str("status", "Paid"), odm_set_int("qty", 2), odm_set_dec("amt", 3.50d),
+        odm_set_bool("ok", false), odm_unset("note"), odm_inc_int("qty", 1), odm_inc_dec("amt", 1.25d),
+        odm_server_time("ts"), odm_array_union_str("tags", ["vip"]), odm_array_remove_str("tags", ["old"]),
+    ];
+    assert_eq(all_filters.len() + all_ops.len(), 26);
+
+    let cur = odm_cursor_encode("[1700000000000]", "inv_9");
+    assert(cur.starts_with("v1:") && odm_cursor_decode(cur).unwrap_or("").contains("\"doc_id\":\"inv_9\""));
+    assert(odm_cursor_decode("bad").is_err());
+    assert(odm_validate_query(strict_db, "invoices", schema, [idx], odm_with_cursor(q_ok, .Some(cur))).is_ok());
+    assert(odm_export_indexes_json("orgs/acme/invoices", [idx]).contains("\"collectionGroup\":\"invoices\""));
+}

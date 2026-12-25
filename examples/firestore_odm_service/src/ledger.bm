@@ -1,0 +1,191 @@
+module ledger uses { env, fs, net, secret.expose }
+import bm_odm.odm;
+import models;
+
+@intent("Resolve named Firestore database from environment or fall back to Memory in dry-run/local mode")
+pub fn resolve_service_db() -> OdmDb {
+    if env.get("BM_DRY_RUN").unwrap_or("") == "1" {
+        return odm_memory("ledger-db", "demo");
+    }
+    match odm_from_env("ledger-db") {
+        .Ok(db) => {
+            return db;
+        },
+        .Err(_) => {
+            return odm_memory("ledger-db", "demo");
+        },
+    }
+}
+
+@intent("Create a new tenant wallet failing with E_ODM_ALREADY_EXISTS on duplicate wallet_id")
+pub fn create_wallet(db: OdmDb, req: CreateWalletReq, now_ms: TimestampMs) -> Result<WalletView, Str> {
+    let w = Wallet {
+        tenant_id: req.tenant_id,
+        owner_name: req.owner_name,
+        balance: req.initial_balance,
+        updated_at_ms: now_ms,
+    };
+    let doc = odm_create<Wallet>(db, ledger_wallets_col(), req.wallet_id, w)?;
+    return .Ok(wallet_to_view(doc));
+}
+
+@intent("Adjust a wallet balance atomically via odm_patch enforcing Wallet's non-negative where invariant")
+pub fn adjust_wallet_balance(db: OdmDb, req: AdjustWalletReq) -> Result<WalletView, Str> {
+    let ops = [
+        odm_inc_dec("balance", req.delta),
+        odm_server_time("updated_at_ms"),
+    ];
+    let updated = odm_patch<Wallet>(db, ledger_wallets_col(), req.wallet_id, ops)?;
+    return .Ok(wallet_to_view(updated));
+}
+
+@intent("Place a new Pending order bound to a tenant and funding wallet")
+pub fn place_order(db: OdmDb, req: PlaceOrderReq, now_ms: TimestampMs) -> Result<OdmDoc<Order>, Str> {
+    let ord = Order {
+        tenant_id: req.tenant_id,
+        wallet_id: req.wallet_id,
+        status: .Pending,
+        total: req.total,
+        tags: req.tags,
+        created_at_ms: now_ms,
+    };
+    return odm_create<Order>(db, ledger_orders_col(), req.order_id, ord);
+}
+
+@intent("Join a batch of Order documents with their funding Wallet records in one odm_get_many_map call")
+pub fn get_orders_with_wallets(db: OdmDb, orders: List<OdmDoc<Order>>) -> Result<List<EnrichedOrderView>, Str> {
+    if orders.is_empty() {
+        return .Ok([]);
+    }
+    var wallet_ids: List<DocId> = [];
+    var i = 0;
+    while i < orders.len() {
+        wallet_ids.push(orders[i].data.wallet_id);
+        i = i + 1;
+    }
+    let wallets_by_id = odm_get_many_map<Wallet>(db, ledger_wallets_col(), wallet_ids)?;
+    var views: List<EnrichedOrderView> = [];
+    var j = 0;
+    while j < orders.len() {
+        let od = orders[j];
+        var owner = "unknown";
+        var bal = 0.00d;
+        let wd_opt: Option<OdmDoc<Wallet>> = wallets_by_id.get(od.data.wallet_id);
+        match wd_opt {
+            .Some(wd) => {
+                owner = wd.data.owner_name;
+                bal = wd.data.balance;
+            },
+            .None => {},
+        }
+        views.push(EnrichedOrderView {
+            order_id: od.id,
+            tenant_id: od.data.tenant_id,
+            wallet_id: od.data.wallet_id,
+            status: od.data.status,
+            total: od.data.total,
+            wallet_owner: owner,
+            wallet_balance: bal,
+            tags: od.data.tags,
+            created_at_ms: od.data.created_at_ms,
+        });
+        j = j + 1;
+    }
+    return .Ok(views);
+}
+
+@intent("Atomically settle a Pending order from its tenant wallet inside a defer-guarded transaction")
+pub fn pay_order(db: OdmDb, req: PayOrderReq, now_ms: TimestampMs) -> Result<EnrichedOrderView, Str> {
+    let wcol = ledger_wallets_col();
+    let ocol = ledger_orders_col();
+    let tx = odm_tx_begin(db)?;
+    defer {
+        odm_tx_cleanup(tx);
+    }
+    let w_doc = match odm_tx_get<Wallet>(tx, wcol, req.wallet_id)? {
+        .Some(d) => d,
+        .None => {
+            return .Err("E_ODM_NOT_FOUND: funding wallet `" + req.wallet_id + "` not found");
+        },
+    };
+    let o_doc = match odm_tx_get<Order>(tx, ocol, req.order_id)? {
+        .Some(d) => d,
+        .None => {
+            return .Err("E_ODM_NOT_FOUND: order `" + req.order_id + "` not found");
+        },
+    };
+    if o_doc.data.tenant_id != w_doc.data.tenant_id {
+        return .Err("E_ODM_PERMISSION_DENIED: wallet and order belong to different tenants");
+    }
+    let is_pending = match o_doc.data.status { .Pending => true, _ => false };
+    if !is_pending {
+        return .Err("E_ODM_CONFLICT: order `" + req.order_id + "` is not Pending");
+    }
+    if w_doc.data.balance < o_doc.data.total {
+        return .Err("E_ODM_VALIDATION: insufficient wallet balance for order `" + req.order_id + "`");
+    }
+    let next_w = Wallet {
+        tenant_id: w_doc.data.tenant_id,
+        owner_name: w_doc.data.owner_name,
+        balance: w_doc.data.balance - o_doc.data.total,
+        updated_at_ms: now_ms,
+    };
+    let next_o = Order {
+        tenant_id: o_doc.data.tenant_id,
+        wallet_id: req.wallet_id,
+        status: .Paid,
+        total: o_doc.data.total,
+        tags: o_doc.data.tags,
+        created_at_ms: o_doc.data.created_at_ms,
+    };
+    let writes = [
+        odm_write_put<Wallet>(wcol, req.wallet_id, next_w),
+        odm_write_put<Order>(ocol, req.order_id, next_o),
+    ];
+    odm_tx_commit(tx, writes)?;
+    let settled = odm_patch<Order>(db, ocol, req.order_id, [
+        odm_array_union_str("tags", ["settled"]),
+    ])?;
+    let enriched = get_orders_with_wallets(db, [settled])?;
+    return .Ok(enriched[0]);
+}
+
+@intent("Cancel a Pending order via optimistic CAS odm_put_cas setting status to Cancelled")
+pub fn cancel_order(db: OdmDb, req: CancelOrderReq) -> Result<EnrichedOrderView, Str> {
+    let ocol = ledger_orders_col();
+    let cur = odm_get_required<Order>(db, ocol, req.order_id)?;
+    let is_pending = match cur.data.status { .Pending => true, _ => false };
+    if !is_pending {
+        return .Err("E_ODM_CONFLICT: only Pending orders can be cancelled");
+    }
+    let next_o = Order {
+        tenant_id: cur.data.tenant_id,
+        wallet_id: cur.data.wallet_id,
+        status: .Cancelled,
+        total: cur.data.total,
+        tags: cur.data.tags,
+        created_at_ms: cur.data.created_at_ms,
+    };
+    let saved = odm_put_cas<Order>(db, ocol, req.order_id, cur.update_token, next_o)?;
+    let enriched = get_orders_with_wallets(db, [saved])?;
+    return .Ok(enriched[0]);
+}
+
+@intent("List tenant orders by status on the declared composite index with cursor pagination and batch enrichment")
+pub fn list_orders(db: OdmDb, req: ListOrdersReq) -> Result<EnrichedOrdersPage, Str> {
+    let ocol = ledger_orders_col();
+    let filters = [
+        odm_eq_str("tenant_id", req.tenant_id),
+        odm_eq_str("status", req.status),
+    ];
+    let base_q = odm_on_index("by_tenant_status_created", filters, .Desc, req.page_size);
+    let page = odm_query<Order>(db, ocol, odm_with_cursor(base_q, req.cursor))?;
+    let enriched = get_orders_with_wallets(db, page.items)?;
+    let total_cnt = odm_count<Order>(db, ocol, filters)?;
+    return .Ok(EnrichedOrdersPage {
+        items: enriched,
+        next_cursor: page.next_cursor,
+        has_more: page.has_more,
+        total_matching: total_cnt,
+    });
+}

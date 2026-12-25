@@ -266,6 +266,7 @@ fn db_run_tests_inner(opts: BuildOpts, loaded: LoadRes, sr: SemaProjRes, home: S
 pub fn drv_check(opts: BuildOpts) -> Int {
     let loaded = drv_load_project(opts.input_path);
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
+    if !opts.allow_untested && loaded.mono_untested.len() > 1 { db_print_diags(loaded.mono_untested, opts.json); return 1; }
     var uses_ai = false;
     if opts.input_path.ends_with(".bm") && !loaded.manifest.found {
         let sm = sema_check_modules(loaded.all_mods, loaded.manifest.arch.max_file_lines, loaded.manifest.arch.max_fn_lines);
@@ -294,6 +295,7 @@ pub fn drv_check(opts: BuildOpts) -> Int {
 pub fn drv_report(opts: BuildOpts) -> Int {
     let loaded = drv_load_project(opts.input_path);
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
+    if !opts.allow_untested && loaded.mono_untested.len() > 1 { db_print_diags(loaded.mono_untested, opts.json); return 1; }
     let sr = sema_check_project_opts(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, opts.allow_untested, loaded.is_lib, opts.allow_holes);
     if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
     let vr = rpt_verify_project(loaded.proj_dir, loaded.all_mods, opts, true);
@@ -309,6 +311,7 @@ pub fn drv_report(opts: BuildOpts) -> Int {
 pub fn drv_test(opts: BuildOpts) -> Int {
     let loaded = drv_load_project(opts.input_path);
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
+    if !opts.allow_untested && loaded.mono_untested.len() > 1 { db_print_diags(loaded.mono_untested, opts.json); return 1; }
     let sr = sema_check_project_opts(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, opts.allow_untested, loaded.is_lib, opts.allow_holes);
     if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
     if opts.live_ai && sr.uses_ai && db_effective_ai_profile(opts, loaded.manifest.ai_profile) == "none" {
@@ -324,6 +327,7 @@ pub fn drv_test(opts: BuildOpts) -> Int {
 pub fn drv_build(opts: BuildOpts, quiet: Bool) -> Int {
     let loaded = drv_load_project(opts.input_path);
     if !loaded.ok { db_print_diags(loaded.diags, opts.json); return 1; }
+    if !opts.allow_untested && loaded.mono_untested.len() > 1 { db_print_diags(loaded.mono_untested, opts.json); return 1; }
     let sr = sema_check_project_opts(loaded.proj_dir, loaded.root_mods, loaded.dep_mods, loaded.dep_names, loaded.manifest, opts.allow_untested, loaded.is_lib, opts.allow_holes);
     if !sr.ok { db_print_diags(sr.diags, opts.json); return 1; }
     if sr.uses_ai && db_effective_ai_profile(opts, loaded.manifest.ai_profile) == "none" {

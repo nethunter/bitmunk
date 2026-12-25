@@ -163,7 +163,7 @@ fn st_is_stdlib_meth(ns: Str, meth: Str) -> Bool {
     if ns == "proc" { return meth == "run" || meth == "run_checked" || meth == "exec_inherit"; }
     if ns == "env" { return meth == "get" || meth == "args" || meth == "cwd"; }
     if ns == "crypto" { return meth == "sha256_hex" || meth == "hmac_sha256_hex" || meth == "argon2_hash" || meth == "argon2_verify"; }
-    if ns == "http" || ns == "net" { return meth == "serve" || meth == "serve_once" || meth == "get" || meth == "post_json" || meth == "request"; }
+    if ns == "http" || ns == "net" { return meth == "serve" || meth == "serve_once" || meth == "get" || meth == "post_json" || meth == "request" || meth == "call_raw" || meth == "gcp_project_id" || meth == "gcp_firestore"; }
     if ns == "io" { return meth == "println" || meth == "eprintln" || meth == "print"; }
     return false;
 }

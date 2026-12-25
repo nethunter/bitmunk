@@ -12,6 +12,8 @@ import manifest
 import sema_types
 import sema_flow
 import sema_arch
+import sema_mono_sub
+import sema_mono
 import sema
 import emit_c_types
 import emit_c_wrappers

@@ -16,6 +16,7 @@ pub enum BmType {
     @desc("StrBuf") TyStrBuf,
     @desc("ByteBuf") TyByteBuf,
     @desc("Unit") TyUnit,
+    @desc("Parameterized user type Name<T1, ...>") TyApp(Str, List<BmType>),
 }
 
 @desc("Binary operator classification")
@@ -145,6 +146,7 @@ pub struct BmParam {
 @desc("Struct declaration")
 pub struct BmStructDecl {
     pub name: Str,
+    pub type_params: List<Str>,
     pub fields: List<BmField>,
     pub has_where: Bool,
     pub where_expr: BmExpr,
@@ -155,6 +157,7 @@ pub struct BmStructDecl {
 @desc("Enum declaration")
 pub struct BmEnumDecl {
     pub name: Str,
+    pub type_params: List<Str>,
     pub variants: List<BmVariant>,
     pub desc: Str,
     pub line: Int,
@@ -179,6 +182,7 @@ pub struct BmContractClause {
 @desc("Function declaration")
 pub struct BmFnDecl {
     pub name: Str,
+    pub type_params: List<Str>,
     pub module_name: Str,
     pub is_pub: Bool,
     pub allow_untested: Bool,
@@ -263,13 +267,13 @@ pub fn ast_seed_param() -> BmParam {
 @intent("Create a sentinel empty BmStructDecl for typed list initialization")
 pub fn ast_seed_struct() -> BmStructDecl {
     let fs: List<BmField> = [ast_seed_field()];
-    return BmStructDecl { name: "", fields: fs, has_where: false, where_expr: .ENone, desc: "", line: 0 };
+    return BmStructDecl { name: "", type_params: [""], fields: fs, has_where: false, where_expr: .ENone, desc: "", line: 0 };
 }
 
 @intent("Create a sentinel empty BmEnumDecl for typed list initialization")
 pub fn ast_seed_enum() -> BmEnumDecl {
     let vs: List<BmVariant> = [ast_seed_variant()];
-    return BmEnumDecl { name: "", variants: vs, desc: "", line: 0 };
+    return BmEnumDecl { name: "", type_params: [""], variants: vs, desc: "", line: 0 };
 }
 
 @intent("Create a sentinel empty BmAliasDecl for typed list initialization")
@@ -289,7 +293,7 @@ pub fn ast_seed_fn() -> BmFnDecl {
     let reqs: List<BmContractClause> = [ast_seed_contract_clause()];
     let enss: List<BmContractClause> = [ast_seed_contract_clause()];
     return BmFnDecl {
-        name: "", module_name: "", is_pub: false, allow_untested: false,
+        name: "", type_params: [""], module_name: "", is_pub: false, allow_untested: false,
         requires_clauses: reqs, ensures_clauses: enss, is_verified: false, is_spec: false,
         params: ps, ret_ty: .TyUnit, body: ss, start_line: 0, end_line: 0,
     };
@@ -319,7 +323,7 @@ pub fn ast_empty_module(name: Str, file: Str) -> BmModule {
 }
 
 @intent("Join a 1-indexed BmType list into an underscore-separated mangled key fragment")
-fn ast_type_list_key(ts: List<BmType>) -> Str {
+pub fn ast_type_list_key(ts: List<BmType>) -> Str {
     let sb = StrBuf.new();
     var i = 1;
     let n = ts.len();
@@ -348,6 +352,7 @@ pub fn ast_type_key(ty: BmType) -> Str {
         .TyStrBuf => "StrBuf",
         .TyByteBuf => "ByteBuf",
         .TyUnit => "Unit",
+        .TyApp(nm, args) => nm + "__" + ast_type_list_key(args),
     };
 }
 

@@ -78,6 +78,7 @@ Built-in catalog entries (`acorn search`):
 | `bm_json` | `0.1.0` | `data` | `[]` | `bundled` | Pure Bitmunk JSON encoding, escaping, and decoding helpers. |
 | `bm_web_kit` | `0.3.0` | `web` | `["crypto", "fs", "secret.expose"]` | `bundled` | Typed RPC (`rpc`), `Secret<Str>` auth (`auth`), durable WAL storage (`store`), UI components (`components`), arcade game helpers (`game`), SQL/HTML escaping, and crypto helpers. |
 | `bmdock` | `0.1.0` | `container` | `["io", "fs", "env", "proc", "crypto", "net", "secret.expose"]` | `bundled` | Scratch OCI/Docker image compiler and registry pusher written in Bitmunk. |
+| `bm_odm` | `0.1.0` | `database` | `["crypto", "env", "fs", "net", "secret.expose"]` | `bundled` | Typed document ODM with GCP Firestore REST v1, named DBs, Metadata ADC, exact `Decimal` sort keys, `defer` transactions, offline Memory TDD engine, and multi-DB-ready core. |
 | `macos_ui` | `0.1.0` | `macos` | `["io"]` | `planned-binding` | Native macOS AppKit/SwiftUI bindings. |
 | `android_sdk` | `0.1.0` | `android` | `["io", "fs", "net"]` | `planned-binding` | Android NDK/Jetpack activity, intent, and UI bindings. |
 | `metal_gpu` | `0.1.0` | `gpu` | `["io"]` | `planned-binding` | Apple Metal compute and render pipeline bindings. |
@@ -116,7 +117,7 @@ Run `acorn templates` to list built-in starters, and `acorn new <dir> --template
 | `acorn templates [--json]` | List all 11 quick-start, vibe web-app, and platform binding templates. |
 | `acorn new <dir> [-t/--template <id>] [--lib] [--json]` | Scaffold a new Bitmunk application, library, vibe app, or platform binding package. |
 | `acorn init [dir] [-t/--template <id>] [--lib] [--json]` | Initialize an Acorn package in an existing directory without clobbering files. |
-| `acorn add <name> [--path <dir>] [--store] [--version <v>] [--allow-uses <cap>...] [--project <dir>] [--json]` | Add or update a dependency in `acorn.bm`. When `--path` is omitted, bundled packages (`bm_json`, `bm_web_kit`, etc.) auto-resolve into `~/.acorn/store/v1/`; unknown non-bundled names return `E_REGISTRY_NOT_CONFIGURED`. `--allow-uses` accepts repeatable flags or comma-separated values. |
+| `acorn add <name> [--path <dir>] [--store] [--version <v>] [--allow-uses <cap>...] [--project <dir>] [--json]` | Add or update a dependency in `acorn.bm`. When `--path` is omitted, bundled packages (`bm_json`, `bm_web_kit`, `bm_odm`, etc.) auto-resolve into `~/.acorn/store/v1/`; unknown non-bundled names return `E_REGISTRY_NOT_CONFIGURED`. `--allow-uses` accepts repeatable flags or comma-separated values. |
 | `acorn install [path] [--json]` | Verify local store and lockfile entries for all declared dependencies. |
 | `acorn lock [path] [--json]` | Recompute and write deterministic `acorn.lock.json`. |
 | `acorn verify [path] [--json]` | Verify all dependency Merkle hashes (`E_LOCKFILE_MISMATCH`) and capability ceilings (`E_DEP_CAPABILITY_VIOLATION`). `--json` returns an object on success and a diagnostics array on error. |
@@ -129,3 +130,19 @@ Run `acorn templates` to list built-in starters, and `acorn new <dir> --template
 | `acorn run [path] [--release] [--ai-profile <p>] [--unlocked] [-- <args>...]` | Delegate to `bitmunk run`. |
 | `acorn deadcode [path] [--json] [--reset]` | Delegate to `bitmunk deadcode`. |
 | `acorn map [path] [--json]` | Delegate to `bitmunk map`. |
+
+---
+
+## 5. Bundled Typed Document ODM (`bm_odm` v0.1.0)
+
+Add `bm_odm` to any Bitmunk service with:
+
+```sh
+acorn add bm_odm --allow-uses crypto,env,fs,net,secret.expose
+```
+
+Key capabilities and ergonomic primitives (see `examples/firestore_odm_service/`):
+- **Zero-`proc` `FROM scratch` Cloud Run safety**: Uses pooled HTTP/2 (`h2` + `rustls` + `webpki-roots`) and native SWAR streaming Firestore JSON transcoding (`Json.fs_*`) with singleflight GCE/Cloud Run Metadata Server OAuth2 token caching — never invokes `gcloud` subprocesses.
+- **Zero-network offline TDD (`odm_memory`) & zero-code GCP promotion (`odm_from_env`)**: Run mandatory inline `test` blocks against `odm_memory("my-db", "test_ns")` in `<5ms`, promote to `FIRESTORE_EMULATOR_HOST` in CI, and run against named GCP Firestore Enterprise/Starter-Tier databases (`FIRESTORE_DATABASE_ID` / `firebase-applet-config.json`) in production.
+- **Monomorphized generic collections & envelopes**: `odm_col_typed<T>(name, ts_fields_csv, dec_fields_csv, indexes) -> OdmCol<T>`, `OdmDoc<T>`, `OdmPage<T>`, `odm_get_many_map<T>` (`:batchGet`), `odm_patch<T>` (`where`-validated field transforms), `odm_on_index` (composite-index-checked cursor pagination), and `defer { odm_tx_cleanup(tx); }` serializable transactions.
+- **4 Multi-DB Portability Seams**: `OdmBackend` (`Memory` / `Emulator` / `GcpRest`), `OdmDialect` (`FirestoreStrict` / `MongoFlexible`), `"v1:..."` engine-neutral cursors, and `odm_portable_flat_collection_name`.

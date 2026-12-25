@@ -1,0 +1,436 @@
+module bm_odm.env_auth uses { env, fs, net }
+import types;
+
+@intent("Optional Firebase applet configuration subset for Starter Tier discovery")
+struct OdmAppletCfg {
+    @desc("Optional GCP or Firebase project ID")
+    projectId: Option<Str>,
+    @desc("Optional named Firestore Enterprise database ID")
+    firestoreDatabaseId: Option<Str>,
+}
+
+@intent("Normalize a database ID falling back to (default) when empty")
+fn odm_env_norm_db(database_id: Str) -> Str {
+    let trimmed = database_id.trim();
+    if trimmed == "" {
+        return "(default)";
+    }
+    return trimmed;
+}
+
+@intent("Normalize a non-empty fallback string when input is blank")
+fn odm_env_or_default(val: Str, fallback: Str) -> Str {
+    let trimmed = val.trim();
+    if trimmed == "" {
+        return fallback;
+    }
+    return trimmed;
+}
+
+@intent("Strip trailing slash characters from an HTTP host or base URL")
+fn odm_env_strip_slash(raw: Str) -> Str {
+    var cur = raw.trim();
+    while cur.len() > 0 && cur.ends_with("/") {
+        cur = cur.slice(0, cur.len() - 1);
+    }
+    return cur;
+}
+
+@intent("Read an environment variable returning None when unset or whitespace-only")
+fn odm_env_non_empty(key: Str) -> Option<Str> {
+    match env.get(key) {
+        .Some(v) => {
+            let t = v.trim();
+            if t == "" {
+                return .None;
+            }
+            return .Some(t);
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+@intent("Return the first non-empty environment variable value from a prioritized key list")
+fn odm_env_first_of(keys: List<Str>) -> Option<Str> {
+    var i = 0;
+    while i < keys.len() {
+        match odm_env_non_empty(keys[i]) {
+            .Some(v) => {
+                return .Some(v);
+            },
+            .None => {},
+        }
+        i = i + 1;
+    }
+    return .None;
+}
+
+@intent("Parse optional projectId and firestoreDatabaseId from a local applet config JSON file")
+fn odm_env_read_applet(applet_path: Str) -> OdmAppletCfg {
+    let empty = OdmAppletCfg {
+        projectId: .None,
+        firestoreDatabaseId: .None,
+    };
+    if applet_path.trim() == "" || !fs.exists(applet_path) {
+        return empty;
+    }
+    match fs.read_to_str(applet_path) {
+        .Ok(raw) => {
+            match Json.decode_validated<OdmAppletCfg>(Untrusted.new(raw)) {
+                .Ok(cfg) => {
+                    return cfg;
+                },
+                .Err(_) => {
+                    return empty;
+                },
+            }
+        },
+        .Err(_) => {
+            return empty;
+        },
+    }
+}
+
+@intent("Extract a non-empty trimmed string from an Option<Str>")
+fn odm_env_clean_opt(opt: Option<Str>) -> Option<Str> {
+    match opt {
+        .Some(v) => {
+            let t = v.trim();
+            if t == "" {
+                return .None;
+            }
+            return .Some(t);
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+@intent("Build the Firestore REST v1 documents base URL for an API host, project, and database")
+fn odm_env_docs_url(api_host: Str, project_id: Str, database_id: Str) -> Str {
+    let clean_host = odm_env_strip_slash(api_host);
+    return clean_host + "/v1/projects/" + project_id + "/databases/" + database_id + "/documents";
+}
+
+@intent("Create an isolated in-memory database handle with explicit dialect and index enforcement")
+pub fn odm_memory_with_dialect(
+    database_id: Str,
+    test_namespace: Str,
+    dialect: OdmDialect,
+    strict_indexes: Bool,
+) -> OdmDb {
+    let db_id = odm_env_norm_db(database_id);
+    let ns = odm_env_or_default(test_namespace, "default_ns");
+    return OdmDb {
+        project_id: "local-test",
+        database_id: db_id,
+        backend: .Memory,
+        dialect: dialect,
+        base_url: "memory://" + ns + "/" + db_id,
+        namespace: ns,
+        strict_indexes: strict_indexes,
+        bearer_override: .None,
+    };
+}
+
+@intent("Create an isolated zero-capability in-memory database for deterministic unit tests")
+pub fn odm_memory(database_id: Str, test_namespace: Str) -> OdmDb {
+    return odm_memory_with_dialect(database_id, test_namespace, .FirestoreStrict, true);
+}
+
+@intent("Create a local Firestore Emulator database handle over plain HTTP")
+pub fn odm_emulator(host_port: Str, project_id: Str, database_id: Str) -> OdmDb {
+    var clean_host = host_port.trim();
+    if clean_host.to_lower().starts_with("http://") {
+        clean_host = clean_host.slice(7, clean_host.len());
+    }
+    clean_host = odm_env_or_default(odm_env_strip_slash(clean_host), "127.0.0.1:8080");
+    let pid = odm_env_or_default(project_id, "demo-bitmunk");
+    let db_id = odm_env_norm_db(database_id);
+    return OdmDb {
+        project_id: pid,
+        database_id: db_id,
+        backend: .Emulator,
+        dialect: .FirestoreStrict,
+        base_url: odm_env_docs_url("http://" + clean_host, pid, db_id),
+        namespace: "emu:" + pid + ":" + db_id,
+        strict_indexes: false,
+        bearer_override: .None,
+    };
+}
+
+@intent("Connect explicitly to a named GCP Firestore database using ambient Metadata Server ADC")
+pub fn odm_gcp_named(project_id: Str, database_id: Str) -> OdmDb {
+    let pid = odm_env_or_default(project_id, "default-project");
+    let db_id = odm_env_norm_db(database_id);
+    return OdmDb {
+        project_id: pid,
+        database_id: db_id,
+        backend: .GcpRest,
+        dialect: .FirestoreStrict,
+        base_url: odm_env_docs_url("https://firestore.googleapis.com", pid, db_id),
+        namespace: "gcp:" + pid + ":" + db_id,
+        strict_indexes: false,
+        bearer_override: .None,
+    };
+}
+
+@intent("Connect to a named GCP Firestore database with an explicit Secret<Str> bearer token")
+pub fn odm_gcp_with_token(project_id: Str, database_id: Str, token: Secret<Str>) -> OdmDb {
+    let base = odm_gcp_named(project_id, database_id);
+    return OdmDb {
+        project_id: base.project_id,
+        database_id: base.database_id,
+        backend: .GcpRest,
+        dialect: base.dialect,
+        base_url: base.base_url,
+        namespace: base.namespace,
+        strict_indexes: base.strict_indexes,
+        bearer_override: .Some(token),
+    };
+}
+
+@intent("Resolve database ID from explicit env override, applet config, fallback argument, or (default)")
+fn odm_env_pick_db_id(db_env: Option<Str>, applet: OdmAppletCfg, fallback_db_id: Str) -> Str {
+    match odm_env_clean_opt(db_env) {
+        .Some(d) => {
+            return d;
+        },
+        .None => {},
+    }
+    match odm_env_clean_opt(applet.firestoreDatabaseId) {
+        .Some(ad) => {
+            return ad;
+        },
+        .None => {},
+    }
+    return odm_env_norm_db(fallback_db_id);
+}
+
+@intent("Wrap an optional raw OAuth2 access token string immediately into Secret<Str>")
+fn odm_env_wrap_token(token_env: Option<Str>) -> Option<Secret<Str>> {
+    match odm_env_clean_opt(token_env) {
+        .Some(raw) => {
+            return .Some(Secret.new(raw));
+        },
+        .None => {
+            return .None;
+        },
+    }
+}
+
+@intent("Validate FIRESTORE_EMULATOR_HOST and construct an Emulator OdmDb handle")
+fn odm_env_build_emulator(
+    raw_emu: Str,
+    proj_env: Option<Str>,
+    applet: OdmAppletCfg,
+    db_id: Str,
+    bearer_opt: Option<Secret<Str>>,
+) -> Result<OdmDb, Str> {
+    if raw_emu.to_lower().starts_with("https://") {
+        return .Err(odm_err_prefix(.Validation) + ": FIRESTORE_EMULATOR_HOST must use plain HTTP, not https://");
+    }
+    var host = raw_emu;
+    if host.to_lower().starts_with("http://") {
+        host = host.slice(7, host.len());
+    }
+    host = odm_env_strip_slash(host);
+    if host == "" {
+        return .Err(odm_err_prefix(.Validation) + ": FIRESTORE_EMULATOR_HOST host:port is empty");
+    }
+    let emu_proj = odm_env_clean_opt(proj_env).unwrap_or(
+        odm_env_clean_opt(applet.projectId).unwrap_or("demo-bitmunk")
+    );
+    let emu_db = odm_emulator(host, emu_proj, db_id);
+    return .Ok(OdmDb {
+        project_id: emu_db.project_id,
+        database_id: emu_db.database_id,
+        backend: .Emulator,
+        dialect: emu_db.dialect,
+        base_url: emu_db.base_url,
+        namespace: emu_db.namespace,
+        strict_indexes: emu_db.strict_indexes,
+        bearer_override: bearer_opt,
+    });
+}
+
+@intent("Resolve an OdmDb from explicit environment inputs, optional applet file, and Metadata fallback")
+pub fn odm_resolve_env_config(
+    backend_env: Option<Str>,
+    ns_env: Option<Str>,
+    emu_env: Option<Str>,
+    db_env: Option<Str>,
+    proj_env: Option<Str>,
+    api_host_env: Option<Str>,
+    token_env: Option<Str>,
+    applet_path: Str,
+    fallback_db_id: Str,
+    allow_metadata: Bool,
+) -> Result<OdmDb, Str> {
+    let applet = odm_env_read_applet(applet_path);
+    let db_id = odm_env_pick_db_id(db_env, applet, fallback_db_id);
+    let bearer_opt = odm_env_wrap_token(token_env);
+    let mode = odm_env_clean_opt(backend_env).unwrap_or("").to_lower();
+    if mode != "" && mode != "memory" && mode != "emulator" && mode != "gcp" {
+        return .Err(odm_err_prefix(.Validation) + ": unsupported BM_ODM_BACKEND `" + mode + "`");
+    }
+    if mode == "memory" {
+        return .Ok(odm_memory(db_id, odm_env_clean_opt(ns_env).unwrap_or("env_memory")));
+    }
+    match odm_env_clean_opt(emu_env) {
+        .Some(raw_emu) => {
+            if mode != "gcp" {
+                return odm_env_build_emulator(raw_emu, proj_env, applet, db_id, bearer_opt);
+            }
+        },
+        .None => {
+            if mode == "emulator" {
+                return .Err(odm_err_prefix(.Validation) + ": BM_ODM_BACKEND=emulator requires FIRESTORE_EMULATOR_HOST");
+            }
+        },
+    }
+    var pid = odm_env_clean_opt(proj_env).unwrap_or(odm_env_clean_opt(applet.projectId).unwrap_or(""));
+    if pid == "" {
+        if !allow_metadata {
+            return .Err(odm_err_prefix(.PermissionDenied) + ": GCP project ID not set in environment or applet config");
+        }
+        match http.gcp_project_id() {
+            .Ok(mpid) => { pid = mpid.trim(); },
+            .Err(merr) => { return .Err(odm_err_prefix(.PermissionDenied) + ": GCP project ID discovery failed: " + merr); },
+        }
+    }
+    if pid == "" {
+        return .Err(odm_err_prefix(.PermissionDenied) + ": discovered GCP project ID is empty");
+    }
+    let api_host = odm_env_strip_slash(odm_env_clean_opt(api_host_env).unwrap_or("https://firestore.googleapis.com"));
+    if !api_host.starts_with("https://") && !api_host.starts_with("http://") {
+        return .Err(odm_err_prefix(.Validation) + ": FIRESTORE_API_HOST must start with https:// or http://");
+    }
+    return .Ok(OdmDb {
+        project_id: pid,
+        database_id: db_id,
+        backend: .GcpRest,
+        dialect: .FirestoreStrict,
+        base_url: odm_env_docs_url(api_host, pid, db_id),
+        namespace: "gcp:" + pid + ":" + db_id,
+        strict_indexes: false,
+        bearer_override: bearer_opt,
+    });
+}
+
+@intent("Discover OdmDb from BM_ODM_BACKEND, FIRESTORE_EMULATOR_HOST, FIRESTORE_DATABASE_ID, applet config, or GCP Metadata ADC")
+pub fn odm_from_env(fallback_database_id: Str) -> Result<OdmDb, Str> {
+    let backend_env = odm_env_non_empty("BM_ODM_BACKEND");
+    let ns_env = odm_env_non_empty("BM_ODM_NAMESPACE");
+    let emu_env = odm_env_non_empty("FIRESTORE_EMULATOR_HOST");
+    let db_env = odm_env_non_empty("FIRESTORE_DATABASE_ID");
+    let proj_env = odm_env_first_of([
+        "FIRESTORE_PROJECT_ID",
+        "GOOGLE_CLOUD_PROJECT",
+        "GCLOUD_PROJECT",
+        "GCP_PROJECT",
+    ]);
+    let api_host_env = odm_env_non_empty("FIRESTORE_API_HOST");
+    let token_env = odm_env_non_empty("GOOGLE_OAUTH_ACCESS_TOKEN");
+    return odm_resolve_env_config(
+        backend_env,
+        ns_env,
+        emu_env,
+        db_env,
+        proj_env,
+        api_host_env,
+        token_env,
+        "firebase-applet-config.json",
+        fallback_database_id,
+        true,
+    );
+}
+
+test "env_auth constructors and resolution chains handle memory, emulator, applet config, and live GCP overrides" {
+    let mem = odm_memory("", "");
+    assert_eq(mem.database_id, "(default)");
+    assert_eq(mem.namespace, "default_ns");
+    assert(mem.strict_indexes);
+
+    let mongo_mem = odm_memory_with_dialect("analytics-db", "ns_flex", .MongoFlexible, false);
+    assert_eq(mongo_mem.database_id, "analytics-db");
+    assert(!mongo_mem.strict_indexes);
+
+    let emu = odm_emulator("http://localhost:8085/", "", "starter-db");
+    assert_eq(emu.project_id, "demo-bitmunk");
+    assert_eq(emu.database_id, "starter-db");
+    assert_eq(emu.base_url, "http://localhost:8085/v1/projects/demo-bitmunk/databases/starter-db/documents");
+
+    let gcp = odm_gcp_named("proj-live", "orders-ent");
+    assert_eq(gcp.base_url, "https://firestore.googleapis.com/v1/projects/proj-live/databases/orders-ent/documents");
+    assert(gcp.bearer_override.is_none());
+
+    let gcp_tok = odm_gcp_with_token("proj-live", "orders-ent", Secret.new("tok-secret-123"));
+    assert(gcp_tok.bearer_override.is_some());
+
+    let applet_file = "/tmp/bm_odm_test_applet_cfg.json";
+    if fs.exists(applet_file) {
+        let _ = fs.remove_file(applet_file);
+    }
+    let _ = fs.write_str(
+        applet_file,
+        "{\"apiKey\":\"demo\",\"projectId\":\"applet-proj-99\",\"firestoreDatabaseId\":\"applet-named-db\"}",
+    );
+
+    let r_applet = odm_resolve_env_config(
+        .None, .None, .None, .None, .None,
+        .Some("https://us-east1-firestore.googleapis.com/"),
+        .Some("ya29.ci_token"),
+        applet_file,
+        "fallback-db",
+        false,
+    );
+    match r_applet {
+        .Ok(d) => {
+            assert_eq(d.project_id, "applet-proj-99");
+            assert_eq(d.database_id, "applet-named-db");
+            assert_eq(d.base_url, "https://us-east1-firestore.googleapis.com/v1/projects/applet-proj-99/databases/applet-named-db/documents");
+            assert(d.bearer_override.is_some());
+        },
+        .Err(e) => {
+            assert(false, e);
+        },
+    }
+    if fs.exists(applet_file) {
+        let _ = fs.remove_file(applet_file);
+    }
+
+    let r_mem = odm_resolve_env_config(.Some("memory"), .Some("ci_ns"), .None, .Some("ci-db"), .None, .None, .None, "", "", false);
+    assert(r_mem.is_ok());
+
+    let r_emu_https = odm_resolve_env_config(.None, .None, .Some("https://127.0.0.1:8080"), .None, .None, .None, .None, "", "", false);
+    assert(r_emu_https.is_err());
+
+    let r_emu_ok = odm_resolve_env_config(.None, .None, .Some("http://127.0.0.1:8080/"), .Some("emu-named"), .Some("p1"), .None, .None, "", "", false);
+    match r_emu_ok {
+        .Ok(ed) => {
+            assert_eq(ed.base_url, "http://127.0.0.1:8080/v1/projects/p1/databases/emu-named/documents");
+        },
+        .Err(e) => {
+            assert(false, e);
+        },
+    }
+
+    let r_bad_mode = odm_resolve_env_config(.Some("invalid"), .None, .None, .None, .None, .None, .None, "", "", false);
+    assert(r_bad_mode.is_err());
+
+    let r_no_proj = odm_resolve_env_config(.None, .None, .None, .None, .None, .None, .None, "/tmp/nonexistent_applet.json", "fb", false);
+    assert(r_no_proj.is_err());
+
+    match odm_from_env("smoke-db") {
+        .Ok(live_d) => {
+            assert(live_d.database_id != "");
+        },
+        .Err(live_e) => {
+            assert(live_e.starts_with("E_ODM_"));
+        },
+    }
+}

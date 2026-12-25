@@ -1,0 +1,498 @@
+module bm_odm.memory_eval uses {}
+import types;
+import query_lint;
+
+@intent("Serialize an OdmRawDoc into a compact cache envelope JSON string")
+pub fn odm_mv_encode_record(doc: OdmRawDoc) -> Str {
+    return "{\"id\":" + doc.id.json_quote() + ",\"path\":" + doc.path.json_quote()
+        + ",\"create_time_ms\":" + Str.from_int(doc.create_time_ms) + ",\"update_time_ms\":" + Str.from_int(doc.update_time_ms)
+        + ",\"update_token\":" + doc.update_token.json_quote() + ",\"data_json\":" + doc.data_json.json_quote() + "}";
+}
+
+@intent("Deserialize a stored cache envelope JSON string back into an OdmRawDoc")
+pub fn odm_mv_decode_record(raw: Str) -> Result<OdmRawDoc, Str> {
+    let j = Json.parse(raw)?;
+    if j.kind() != 6 { return .Err("E_ODM_TRANSPORT: corrupted memory record envelope"); }
+    let c_ms = j.get_field("create_time_ms").as_int().unwrap_or(0);
+    let u_ms = j.get_field("update_time_ms").as_int().unwrap_or(0);
+    return .Ok(OdmRawDoc {
+        id: j.get_field("id").as_str().unwrap_or(""), path: j.get_field("path").as_str().unwrap_or(""),
+        data_json: j.get_field("data_json").as_str().unwrap_or("{}"),
+        create_time_ms: if c_ms < 0 { 0 } else { c_ms }, update_time_ms: if u_ms < 0 { 0 } else { u_ms },
+        update_token: j.get_field("update_token").as_str().unwrap_or(""),
+    });
+}
+
+@intent("Normalize top-level JSON object fields and apply RFC3339 ms round-trip parity on ts_csv fields")
+pub fn odm_mv_normalize_json(payload_json: Str, ts_csv: Str) -> Result<Str, Str> {
+    let root = Json.parse(payload_json)?;
+    if root.kind() != 6 { return .Err("E_ODM_VALIDATION: document payload must be a JSON object"); }
+    if ts_csv.trim() == "" { return .Ok(root.stringify()); }
+    let keys = root.obj_keys();
+    let sb = StrBuf.new();
+    sb.push_str("{");
+    var i = 0;
+    while i < keys.len() {
+        let k = keys[i];
+        let v = root.get_field(k);
+        if i > 0 { sb.push_str(","); }
+        sb.push_str(k.json_quote() + ":");
+        if odm_csv_has(ts_csv, k) && v.kind() == 2 {
+            sb.push_str(Str.from_int(Json.fs_parse_rfc3339_ms(Json.fs_format_rfc3339_ms(v.as_int().unwrap_or(0)))));
+        } else if odm_csv_has(ts_csv, k) && v.kind() == 4 {
+            sb.push_str(Str.from_int(Json.fs_parse_rfc3339_ms(v.as_str().unwrap_or(""))));
+        } else { sb.push_str(v.stringify()); }
+        i = i + 1;
+    }
+    sb.push_str("}");
+    return .Ok(sb.finish());
+}
+
+@intent("Extract string elements from a JSON array ignoring non-string entries")
+fn odm_mv_json_str_list(arr: Json) -> List<Str> {
+    var out = List.new<Str>();
+    if arr.kind() != 5 { return out; }
+    var i = 0;
+    while i < arr.len() { match arr.at(i).as_str() { .Some(s) => { out.push(s); }, .None => {} } i = i + 1; }
+    return out;
+}
+
+@intent("Check whether string list xs contains s")
+fn odm_mv_list_contains(xs: List<Str>, s: Str) -> Bool {
+    var i = 0;
+    while i < xs.len() { if xs[i] == s { return true; } i = i + 1; }
+    return false;
+}
+
+@intent("Serialize a List<Str> into a compact JSON string array")
+fn odm_mv_encode_str_array(xs: List<Str>) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("[");
+    var i = 0;
+    while i < xs.len() { if i > 0 { sb.push_str(","); } sb.push_str(xs[i].json_quote()); i = i + 1; }
+    sb.push_str("]");
+    return sb.finish();
+}
+
+@intent("Compute updated raw JSON value expression for a single OdmTransform against current field value cur")
+fn odm_mv_eval_op(cur: Json, op: OdmTransform, now_ms: TimestampMs) -> Result<Str, Str> {
+    return match op {
+        .SetStr(_, v) => .Ok(v.json_quote()), .SetInt(_, v) => .Ok(Str.from_int(v)),
+        .SetDec(_, v) => .Ok(Str.from_decimal(v).json_quote()), .SetBool(_, v) => .Ok(Str.from_bool(v)),
+        .Unset(_) => .Ok("null"), .IncInt(_, delta) => .Ok(Str.from_int(cur.as_int().unwrap_or(0) + delta)),
+        .IncDec(_, delta) => {
+            let raw_s = if cur.kind() == 4 { cur.as_str().unwrap_or("0") }
+                else if cur.kind() == 2 { Str.from_int(cur.as_int().unwrap_or(0)) }
+                else if cur.kind() == 0 { "0" } else { cur.stringify() };
+            let base_d = Decimal.parse(raw_s)?;
+            yield .Ok(Str.from_decimal(base_d + delta).json_quote());
+        },
+        .ServerTimeMs(_) => .Ok(Str.from_int(now_ms)),
+        .ArrayUnionStr(_, items) => {
+            var cur_list = odm_mv_json_str_list(cur);
+            var i = 0;
+            while i < items.len() { if !odm_mv_list_contains(cur_list, items[i]) { cur_list.push(items[i]); } i = i + 1; }
+            yield .Ok(odm_mv_encode_str_array(cur_list));
+        },
+        .ArrayRemoveStr(_, items) => {
+            let cur_list = odm_mv_json_str_list(cur);
+            var kept = List.new<Str>();
+            var i = 0;
+            while i < cur_list.len() { if !odm_mv_list_contains(items, cur_list[i]) { kept.push(cur_list[i]); } i = i + 1; }
+            yield .Ok(odm_mv_encode_str_array(kept));
+        },
+    };
+}
+
+@intent("Return target field name of an OdmTransform operation")
+fn odm_mv_op_field(op: OdmTransform) -> Str {
+    return match op {
+        .SetStr(f, _) => f, .SetInt(f, _) => f, .SetDec(f, _) => f, .SetBool(f, _) => f,
+        .Unset(f) => f, .IncInt(f, _) => f, .IncDec(f, _) => f, .ServerTimeMs(f) => f,
+        .ArrayUnionStr(f, _) => f, .ArrayRemoveStr(f, _) => f,
+    };
+}
+
+@intent("Apply a sequence of atomic OdmTransform operations onto base_json at logical timestamp now_ms")
+pub fn odm_mv_apply_transforms(base_json: Str, ops: List<OdmTransform>, now_ms: TimestampMs) -> Result<Str, Str> {
+    var cur_str = base_json;
+    var oi = 0;
+    while oi < ops.len() {
+        let root = Json.parse(cur_str)?;
+        if root.kind() != 6 { return .Err("E_ODM_VALIDATION: cannot patch non-object JSON"); }
+        let target = odm_mv_op_field(ops[oi]);
+        let next_val = odm_mv_eval_op(root.get_field(target), ops[oi], now_ms)?;
+        let keys = root.obj_keys();
+        let sb = StrBuf.new();
+        sb.push_str("{");
+        var found = false;
+        var ki = 0;
+        while ki < keys.len() {
+            if ki > 0 { sb.push_str(","); }
+            let k = keys[ki];
+            sb.push_str(k.json_quote() + ":");
+            if k == target { sb.push_str(next_val); found = true; }
+            else { sb.push_str(root.get_field(k).stringify()); }
+            ki = ki + 1;
+        }
+        if !found {
+            if !keys.is_empty() { sb.push_str(","); }
+            sb.push_str(target.json_quote() + ":" + next_val);
+        }
+        sb.push_str("}");
+        cur_str = sb.finish();
+        oi = oi + 1;
+    }
+    return .Ok(cur_str);
+}
+
+@intent("Resolve a top-level or dot-separated nested field path inside a JSON object")
+fn odm_mv_get_path(root: Json, field_path: Str) -> Json {
+    if !field_path.contains(".") { return root.get_field(field_path); }
+    let segs = field_path.split(".");
+    var cur = root;
+    var i = 0;
+    while i < segs.len() { cur = cur.get_field(segs[i]); i = i + 1; }
+    return cur;
+}
+
+@intent("Extract normalized string from a JSON string or 1-key Bitmunk unit-enum {\"tag\":\"Variant\"} object")
+fn odm_mv_as_str_or_enum(j: Json) -> Option<Str> {
+    if j.kind() == 4 { return j.as_str(); }
+    if j.kind() == 6 && j.len() == 1 && j.get_field("tag").kind() == 4 { return j.get_field("tag").as_str(); }
+    return .None;
+}
+
+@intent("Convert a JSON scalar or Decimal field into its 59-byte order-preserving Decimal sort key")
+fn odm_mv_dec_key_from_json(j: Json) -> Str {
+    if j.kind() == 4 {
+        let s = j.as_str().unwrap_or("");
+        if s.len() == 59 && (s.starts_with("P") || s.starts_with("N")) { return s; }
+        return Json.fs_decimal_sort_key(s);
+    }
+    if j.kind() == 2 { return Json.fs_decimal_sort_key(Str.from_int(j.as_int().unwrap_or(0))); }
+    if j.kind() == 3 { return Json.fs_decimal_sort_key(Str.from_float(j.as_float().unwrap_or(0.0))); }
+    return "";
+}
+
+@intent("Compare a JSON field value against a typed OdmVal returning -1, 0, 1, or -99 on incompatible types")
+fn odm_mv_cmp_json_val(j: Json, is_dec: Bool, is_ts: Bool, v: OdmVal) -> Int {
+    return match v {
+        .NullVal => if j.kind() == 0 { 0 } else { 0 - 99 },
+        .BoolVal(b) => match j.as_bool() {
+            .Some(jb) => if jb == b { 0 } else if !jb && b { 0 - 1 } else { 1 },
+            .None => 0 - 99,
+        },
+        .IntVal(n) => match j.as_int() {
+            .Some(jn) => if jn < n { 0 - 1 } else if jn > n { 1 } else { 0 },
+            .None => 0 - 99,
+        },
+        .TimeMsVal(ms) => {
+            let jms_opt: Option<Int> = if j.kind() == 2 { j.as_int() }
+                else if is_ts && j.kind() == 4 { .Some(Json.fs_parse_rfc3339_ms(j.as_str().unwrap_or(""))) }
+                else { .None };
+            yield match jms_opt {
+                .Some(jms) => if jms < ms { 0 - 1 } else if jms > ms { 1 } else { 0 },
+                .None => 0 - 99,
+            };
+        },
+        .FloatVal(x) => match j.as_float() {
+            .Some(jx) => if jx < x { 0 - 1 } else if jx > x { 1 } else { 0 },
+            .None => 0 - 99,
+        },
+        .DecVal(d) => {
+            let lk = odm_mv_dec_key_from_json(j);
+            let rk = Json.fs_decimal_sort_key(Str.from_decimal(d));
+            yield if lk == "" || rk == "" { 0 - 99 } else if lk < rk { 0 - 1 } else if lk > rk { 1 } else { 0 };
+        },
+        .StrVal(s) => {
+            if is_dec {
+                let lk = odm_mv_dec_key_from_json(j);
+                let rk = Json.fs_decimal_sort_key(s);
+                if lk != "" && rk != "" { return if lk < rk { 0 - 1 } else if lk > rk { 1 } else { 0 }; }
+            }
+            yield match odm_mv_as_str_or_enum(j) {
+                .Some(js) => if js < s { 0 - 1 } else if js > s { 1 } else { 0 },
+                .None => 0 - 99,
+            };
+        },
+        .ListVal(_) => 0 - 99,
+    };
+}
+
+@intent("Check whether JSON value j equals any element in OdmVal list xs")
+fn odm_mv_in_val_list(j: Json, is_dec: Bool, is_ts: Bool, xs: List<OdmVal>) -> Bool {
+    var i = 0;
+    while i < xs.len() {
+        if odm_mv_cmp_json_val(j, is_dec, is_ts, xs[i]) == 0 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Evaluate a single OdmFilter predicate against document ID and parsed JSON root")
+fn odm_mv_eval_filter(doc_id: Str, root: Json, dec_csv: Str, ts_csv: Str, f: OdmFilter) -> Bool {
+    if f.field == "__name__" {
+        return match f.val {
+            .StrVal(s) => match f.op {
+                .Eq => doc_id == s, .NotEq => doc_id != s,
+                .Lt => doc_id < s, .Lte => doc_id <= s, .Gt => doc_id > s, .Gte => doc_id >= s,
+                _ => false,
+            },
+            _ => false,
+        };
+    }
+    let j = odm_mv_get_path(root, f.field);
+    let is_dec = odm_csv_has(dec_csv, f.field) || match f.val { .DecVal(_) => true, _ => false };
+    let is_ts = odm_csv_has(ts_csv, f.field) || match f.val { .TimeMsVal(_) => true, _ => false };
+    return match f.op {
+        .IsNull => j.kind() == 0,
+        .IsNotNull => j.kind() != 0,
+        .Eq => odm_mv_cmp_json_val(j, is_dec, is_ts, f.val) == 0,
+        .NotEq => j.kind() != 0 && odm_mv_cmp_json_val(j, is_dec, is_ts, f.val) != 0,
+        .Lt => { let c = odm_mv_cmp_json_val(j, is_dec, is_ts, f.val); yield c != (0 - 99) && c < 0; },
+        .Lte => { let c = odm_mv_cmp_json_val(j, is_dec, is_ts, f.val); yield c != (0 - 99) && c <= 0; },
+        .Gt => { let c = odm_mv_cmp_json_val(j, is_dec, is_ts, f.val); yield c != (0 - 99) && c > 0; },
+        .Gte => { let c = odm_mv_cmp_json_val(j, is_dec, is_ts, f.val); yield c != (0 - 99) && c >= 0; },
+        .InList => match f.val { .ListVal(xs) => odm_mv_in_val_list(j, is_dec, is_ts, xs), _ => false },
+        .NotInList => match f.val { .ListVal(xs) => j.kind() != 0 && !odm_mv_in_val_list(j, is_dec, is_ts, xs), _ => false },
+        .ArrayContains => {
+            if j.kind() != 5 { yield false; }
+            var hit = false;
+            var i = 0;
+            while i < j.len() { if odm_mv_cmp_json_val(j.at(i), false, false, f.val) == 0 { hit = true; } i = i + 1; }
+            yield hit;
+        },
+        .ArrayContainsAny => match f.val {
+            .ListVal(xs) => {
+                if j.kind() != 5 { yield false; }
+                var hit = false;
+                var a = 0;
+                while a < j.len() { if odm_mv_in_val_list(j.at(a), false, false, xs) { hit = true; } a = a + 1; }
+                yield hit;
+            },
+            _ => false,
+        },
+    };
+}
+
+@intent("Check whether OdmRawDoc satisfies all OdmFilter predicates in filters")
+pub fn odm_mv_doc_matches(doc: OdmRawDoc, dec_csv: Str, ts_csv: Str, filters: List<OdmFilter>) -> Bool {
+    if filters.is_empty() { return true; }
+    return match Json.parse(doc.data_json) {
+        .Ok(root) => {
+            var i = 0;
+            while i < filters.len() {
+                if !odm_mv_eval_filter(doc.id, root, dec_csv, ts_csv, filters[i]) { return false; }
+                i = i + 1;
+            }
+            yield true;
+        },
+        .Err(_) => false,
+    };
+}
+
+@intent("Firestore cross-type canonical rank for comparing heterogeneous JSON values")
+fn odm_mv_type_rank(j: Json, is_dec: Bool) -> Int {
+    if j.kind() == 0 { return 0; }
+    if j.kind() == 1 { return 1; }
+    if is_dec || j.kind() == 2 || j.kind() == 3 { return 2; }
+    if odm_mv_as_str_or_enum(j).is_some() { return 4; }
+    if j.kind() == 5 { return 5; }
+    return 6;
+}
+
+@intent("Compare two JSON values under Firestore canonical ordering rules returning -1, 0, or 1")
+fn odm_mv_cmp_two_json(a: Json, b: Json, is_dec: Bool, is_ts: Bool) -> Int {
+    let ra = odm_mv_type_rank(a, is_dec);
+    let rb = odm_mv_type_rank(b, is_dec);
+    if ra != rb { return if ra < rb { 0 - 1 } else { 1 }; }
+    if ra == 0 { return 0; }
+    if ra == 1 {
+        let ba = a.as_bool().unwrap_or(false);
+        let bb = b.as_bool().unwrap_or(false);
+        return if ba == bb { 0 } else if !ba { 0 - 1 } else { 1 };
+    }
+    if is_dec {
+        let ka = odm_mv_dec_key_from_json(a);
+        let kb = odm_mv_dec_key_from_json(b);
+        return if ka < kb { 0 - 1 } else if ka > kb { 1 } else { 0 };
+    }
+    if is_ts || (a.kind() == 2 && b.kind() == 2) {
+        let ia = if a.kind() == 2 { a.as_int().unwrap_or(0) } else { Json.fs_parse_rfc3339_ms(a.as_str().unwrap_or("")) };
+        let ib = if b.kind() == 2 { b.as_int().unwrap_or(0) } else { Json.fs_parse_rfc3339_ms(b.as_str().unwrap_or("")) };
+        return if ia < ib { 0 - 1 } else if ia > ib { 1 } else { 0 };
+    }
+    if ra == 2 {
+        let fa = a.as_float().unwrap_or(0.0);
+        let fb = b.as_float().unwrap_or(0.0);
+        return if fa < fb { 0 - 1 } else if fa > fb { 1 } else { 0 };
+    }
+    let sa = odm_mv_as_str_or_enum(a).unwrap_or(a.stringify());
+    let sb = odm_mv_as_str_or_enum(b).unwrap_or(b.stringify());
+    return if sa < sb { 0 - 1 } else if sa > sb { 1 } else { 0 };
+}
+
+@intent("Compare two document IDs under tie-breaker sort direction returning -1, 0, or 1")
+fn odm_mv_cmp_ids(id_a: Str, id_b: Str, tie_dir: OdmDir) -> Int {
+    let id_c = if id_a < id_b { 0 - 1 } else if id_a > id_b { 1 } else { 0 };
+    return match tie_dir { .Asc => id_c, .Desc => 0 - id_c };
+}
+
+@intent("Compare two OdmRawDoc records across orders plus implicit __name__ tie-breaker")
+fn odm_mv_cmp_docs(a: OdmRawDoc, b: OdmRawDoc, orders: List<OdmOrder>, tie_dir: OdmDir, dec_csv: Str, ts_csv: Str) -> Int {
+    let fallback = odm_mv_cmp_ids(a.id, b.id, tie_dir);
+    return match Json.parse(a.data_json) {
+        .Ok(ja) => match Json.parse(b.data_json) {
+            .Ok(jb) => {
+                var i = 0;
+                while i < orders.len() {
+                    let f = orders[i].field;
+                    let raw_c = if f == "__name__" {
+                        if a.id < b.id { 0 - 1 } else if a.id > b.id { 1 } else { 0 }
+                    } else {
+                        odm_mv_cmp_two_json(odm_mv_get_path(ja, f), odm_mv_get_path(jb, f), odm_csv_has(dec_csv, f), odm_csv_has(ts_csv, f))
+                    };
+                    let dir_c = match orders[i].dir { .Asc => raw_c, .Desc => 0 - raw_c };
+                    if dir_c != 0 { return dir_c; }
+                    i = i + 1;
+                }
+                yield fallback;
+            },
+            .Err(_) => fallback,
+        },
+        .Err(_) => fallback,
+    };
+}
+
+@intent("Compare an OdmRawDoc against decoded cursor sort_vals and doc_id in query sort order")
+fn odm_mv_cmp_doc_cursor(
+    doc: OdmRawDoc, cur_vals: Json, cur_doc_id: Str,
+    orders: List<OdmOrder>, tie_dir: OdmDir, dec_csv: Str, ts_csv: Str,
+) -> Int {
+    let fallback = odm_mv_cmp_ids(doc.id, cur_doc_id, tie_dir);
+    return match Json.parse(doc.data_json) {
+        .Ok(jd) => {
+            var i = 0;
+            while i < orders.len() {
+                let f = orders[i].field;
+                let cv = cur_vals.at(i);
+                let raw_c = if f == "__name__" {
+                    let cid = cv.as_str().unwrap_or(cur_doc_id);
+                    yield if doc.id < cid { 0 - 1 } else if doc.id > cid { 1 } else { 0 };
+                } else {
+                    yield odm_mv_cmp_two_json(odm_mv_get_path(jd, f), cv, odm_csv_has(dec_csv, f), odm_csv_has(ts_csv, f));
+                };
+                let dir_c = match orders[i].dir { .Asc => raw_c, .Desc => 0 - raw_c };
+                if dir_c != 0 { return dir_c; }
+                i = i + 1;
+            }
+            yield fallback;
+        },
+        .Err(_) => fallback,
+    };
+}
+
+@intent("Extract JSON array of sort key values from doc.data_json for encoding next_cursor")
+fn odm_mv_sort_vals_json(doc: OdmRawDoc, orders: List<OdmOrder>) -> Str {
+    if orders.is_empty() { return "[]"; }
+    return match Json.parse(doc.data_json) {
+        .Ok(jd) => {
+            let sb = StrBuf.new();
+            sb.push_str("[");
+            var i = 0;
+            while i < orders.len() {
+                if i > 0 { sb.push_str(","); }
+                let f = orders[i].field;
+                if f == "__name__" { sb.push_str(doc.id.json_quote()); }
+                else {
+                    let v = odm_mv_get_path(jd, f);
+                    match odm_mv_as_str_or_enum(v) {
+                        .Some(s) => { sb.push_str(s.json_quote()); },
+                        .None => { sb.push_str(if v.kind() == 0 { "null" } else { v.stringify() }); },
+                    }
+                }
+                i = i + 1;
+            }
+            sb.push_str("]");
+            yield sb.finish();
+        },
+        .Err(_) => "[]",
+    };
+}
+
+@intent("Sort matched OdmRawDoc records, apply optional after_cursor, and slice a bounded OdmRawPage")
+pub fn odm_mv_sort_and_page(
+    docs_in: List<OdmRawDoc>, orders: List<OdmOrder>, dec_csv: Str, ts_csv: Str, page_size: Int, after_cursor: Option<Str>,
+) -> Result<OdmRawPage, Str> {
+    let tie_dir = if orders.is_empty() { OdmDir.Asc } else { orders[orders.len() - 1].dir };
+    var sorted = docs_in;
+    var i = 1;
+    while i < sorted.len() {
+        let key_doc = sorted[i];
+        var j = i - 1;
+        while j >= 0 && odm_mv_cmp_docs(sorted[j], key_doc, orders, tie_dir, dec_csv, ts_csv) > 0 {
+            sorted.set(j + 1, sorted[j]);
+            j = j - 1;
+        }
+        sorted.set(j + 1, key_doc);
+        i = i + 1;
+    }
+    var post_cursor = sorted;
+    match after_cursor {
+        .Some(cur_tok) => {
+            let cj = Json.parse(odm_cursor_decode(cur_tok)?)?;
+            let c_vals = cj.get_field("sort_vals");
+            let c_id = cj.get_field("doc_id").as_str().unwrap_or("");
+            var filtered = List.new<OdmRawDoc>();
+            var k = 0;
+            while k < sorted.len() {
+                if odm_mv_cmp_doc_cursor(sorted[k], c_vals, c_id, orders, tie_dir, dec_csv, ts_csv) > 0 { filtered.push(sorted[k]); }
+                k = k + 1;
+            }
+            post_cursor = filtered;
+        },
+        .None => {},
+    }
+    let has_more = post_cursor.len() > page_size;
+    let take_n = if has_more { page_size } else { post_cursor.len() };
+    var items = List.new<OdmRawDoc>();
+    var m = 0;
+    while m < take_n { items.push(post_cursor[m]); m = m + 1; }
+    let next_cur: Option<Str> = if has_more && !items.is_empty() {
+        let last = items[items.len() - 1];
+        yield .Some(odm_cursor_encode(odm_mv_sort_vals_json(last, orders), last.id));
+    } else { .None };
+    return .Ok(OdmRawPage { items: items, next_cursor: next_cur, has_more: has_more });
+}
+
+test "memory_eval normalizes timestamps, patches transforms, evaluates decimal/enum filters, and sorts with cursors" {
+    let raw = OdmRawDoc {
+        id: "d1", path: "items/d1", create_time_ms: 100, update_time_ms: 100, update_token: "t1",
+        data_json: "{\"status\":{\"tag\":\"Open\"},\"amt\":\"9.99\",\"qty\":2,\"ok\":true,\"ts\":1700000001000,\"tags\":[\"a\"],\"note\":null,\"meta\":{\"tier\":\"pro\"}}",
+    };
+    assert_eq(odm_mv_decode_record(odm_mv_encode_record(raw)).unwrap_or(raw).id, "d1");
+    assert(odm_mv_normalize_json("{\"ts\":1700000001000,\"amt\":\"9.99\"}", "ts").unwrap_or("").contains("1700000001000"));
+    let patched = odm_mv_apply_transforms(raw.data_json, [
+        odm_set_str("status", "Paid"), odm_inc_int("qty", 3), odm_inc_dec("amt", 10.01d),
+        odm_set_bool("ok", false), odm_server_time("ts"), odm_array_union_str("tags", ["a", "b"]),
+        odm_array_remove_str("tags", ["a"]), odm_unset("note"), odm_set_dec("fee", 1.50d), odm_set_int("v", 1),
+    ], 1700000009000).unwrap_or("");
+    assert(patched.contains("\"amt\":\"20.00\"") && patched.contains("\"qty\":5") && patched.contains("\"tags\":[\"b\"]"));
+    assert(odm_mv_doc_matches(raw, "amt", "ts", [
+        odm_eq_str("status", "Open"), odm_lt_dec("amt", 19.99d), odm_eq_str("meta.tier", "pro"),
+        odm_is_null("note"), odm_is_not_null("amt"), odm_array_contains_str("tags", "a"),
+        odm_in_str("status", ["Open", "Paid"]), odm_not_in_str("status", ["Void"]),
+    ]));
+    let d2 = OdmRawDoc {
+        id: "d2", path: "items/d2", create_time_ms: 200, update_time_ms: 200, update_token: "t2",
+        data_json: "{\"status\":\"Open\",\"amt\":\"19.99\",\"qty\":1,\"ok\":true,\"ts\":1700000002000,\"tags\":[\"b\"],\"note\":\"hi\"}",
+    };
+    match odm_mv_sort_and_page([raw, d2], [odm_desc("amt")], "amt", "ts", 1, .None) {
+        .Ok(pg) => {
+            assert_eq(pg.items[0].id, "d2");
+            assert(odm_mv_sort_and_page([raw, d2], [odm_desc("amt")], "amt", "ts", 1, pg.next_cursor).is_ok());
+        },
+        .Err(e1) => { assert(false, e1); },
+    }
+}

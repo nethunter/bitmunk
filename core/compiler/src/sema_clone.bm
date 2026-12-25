@@ -112,7 +112,7 @@ pub fn sema_check_clones(mods: List<BmModule>, min_stmts: Int, issues_in: List<S
         var fi = 1;
         while fi < mods[mi].fns.len() {
             let f = mods[mi].fns[fi];
-            if sc_count_rec_stmts(f.body) >= min_stmts {
+            if !f.name.contains("__") && sc_count_rec_stmts(f.body) >= min_stmts {
                 let owner = mods[mi].name + "::" + f.name;
                 let sb = StrBuf.new();
                 var vars: List<Str> = [""];

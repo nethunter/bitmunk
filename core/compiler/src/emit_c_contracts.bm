@@ -256,14 +256,14 @@ test "emit_c_contracts formats check ids detects refined types and emits validat
     m.aliases.push(BmAliasDecl { name: "PosInt", target: .TyNamed("Int"), has_where: true, where_expr: .EBinary(.Gt, .EIdent("self"), .ELitInt(0)), line: 2 });
     var fs_plain: List<BmField> = [ast_seed_field()];
     fs_plain.push(BmField { name: "n", ty: .TyNamed("Int"), desc: "" });
-    m.structs.push(BmStructDecl { name: "PlainRec", fields: fs_plain, has_where: false, where_expr: .ENone, desc: "", line: 3 });
+    m.structs.push(BmStructDecl { name: "PlainRec", type_params: [""], fields: fs_plain, has_where: false, where_expr: .ENone, desc: "", line: 3 });
     var fs_ref: List<BmField> = [ast_seed_field()];
     fs_ref.push(BmField { name: "p", ty: .TyNamed("PosInt"), desc: "" });
     fs_ref.push(BmField { name: "s", ty: .TyScore(1, 5), desc: "" });
-    m.structs.push(BmStructDecl { name: "Outer", fields: fs_ref, has_where: false, where_expr: .ENone, desc: "", line: 4 });
+    m.structs.push(BmStructDecl { name: "Outer", type_params: [""], fields: fs_ref, has_where: false, where_expr: .ENone, desc: "", line: 4 });
     var fs_nest: List<BmField> = [ast_seed_field()];
     fs_nest.push(BmField { name: "o", ty: .TyNamed("Outer"), desc: "" });
-    m.structs.push(BmStructDecl { name: "Wrap", fields: fs_nest, has_where: false, where_expr: .ENone, desc: "", line: 5 });
+    m.structs.push(BmStructDecl { name: "Wrap", type_params: [""], fields: fs_nest, has_where: false, where_expr: .ENone, desc: "", line: 5 });
     let tab = ec_build_symtab([ast_empty_module("", ""), m]);
     assert(!ec_ty_needs_val(tab, .TyNamed("Int")), "Int needs no val");
     assert(!ec_ty_needs_val(tab, .TyNamed("Plain")), "unrefined alias needs no val");

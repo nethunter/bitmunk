@@ -901,6 +901,18 @@ BmList* bm_cache_keys(BmStr table);
 int64_t bm_cache_lock_key(BmStr table, BmStr key);
 void bm_cache_unlock_key(int64_t token);
 
+/* ============================================================================
+ * Firestore Streaming Wire Transcoder & Sort-Key Intrinsics (bm_fs_*)
+ * ============================================================================ */
+
+BmStr bm_fs_decimal_sort_key(BmStr raw_dec);
+BmStr bm_fs_format_rfc3339_ms(int64_t unix_ms);
+int64_t bm_fs_parse_rfc3339_ms(BmStr iso);
+BmStr bm_fs_encode_fields(BmStr clean_json, BmStr ts_fields_csv, BmStr dec_fields_csv);
+BmStr bm_fs_decode_doc(BmStr fs_doc_json, BmStr ts_fields_csv);
+BmStr bm_fs_decode_batch(BmStr batch_json, BmStr ts_fields_csv);
+BmStr bm_fs_decode_query(BmStr query_json, BmStr ts_fields_csv);
+
 #ifndef BM_NO_INLINE_MACROS
 #define bm_str_len(s) bm_str_len_inl(s)
 #define bm_str_eq(a, b) bm_str_eq_inl(a, b)

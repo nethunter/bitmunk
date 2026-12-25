@@ -21,6 +21,12 @@ pub struct PStrRes {
     pub val: Str,
 }
 
+@desc("Parser paired with a parsed 1-indexed sentinel type parameter list")
+pub struct PTpListRes {
+    pub p: Parser,
+    pub items: List<Str>,
+}
+
 @desc("Parser paired with a parsed type")
 pub struct PTypeRes {
     pub p: Parser,
@@ -190,22 +196,49 @@ pub fn p_skip_type_params(p_in: Parser) -> Parser {
     return p;
 }
 
-@intent("Check whether tokens starting at offset form a plausible generic argument list ending with (")
-pub fn p_looks_like_call_targs(p: Parser) -> Bool {
-    if !p_at(p, .Lt) { return false; }
+@intent("Parse optional generic parameter list <T, U> into a 1-indexed sentinel Str list")
+pub fn p_parse_type_params(p_in: Parser) -> PTpListRes {
+    var out: List<Str> = [""];
+    if !p_at(p_in, .Lt) { return PTpListRes { p: p_in, items: out }; }
+    var p = p_bump(p_in);
+    while p.ok && !p_at(p, .Gt) && !p_at(p, .Eof) {
+        let nr = p_expect_name(p, "type parameter");
+        p = nr.p;
+        out.push(nr.val);
+        if p_at(p, .Comma) { p = p_bump(p); } else { break; }
+    }
+    p = p_expect(p, .Gt, "`>`");
+    return PTpListRes { p: p, items: out };
+}
+
+@intent("Return token index immediately after balanced <...>, or -1 if not a type-arg list")
+fn p_scan_targs_end(p: Parser) -> Int {
+    if !p_at(p, .Lt) { return 0 - 1; }
     var idx = p.pos + 1;
     var depth = 1;
     while idx < p.count && depth > 0 {
         let k = p.tokens[idx].kind;
         if k == .Lt { depth = depth + 1; }
         else if k == .Gt { depth = depth - 1; }
-        else if k == .Semi || k == .LBrace || k == .RBrace || k == .Eof { return false; }
-        else if k == .Eq || k == .EqEq || k == .BangEq || k == .LtEq || k == .GtEq { return false; }
-        else if k == .AndAnd || k == .OrOr || k == .Plus || k == .Star || k == .Slash || k == .Percent || k == .Bang { return false; }
+        else if k == .Semi || k == .LBrace || k == .RBrace || k == .Eof { return 0 - 1; }
+        else if k == .Eq || k == .EqEq || k == .BangEq || k == .LtEq || k == .GtEq { return 0 - 1; }
+        else if k == .AndAnd || k == .OrOr || k == .Plus || k == .Star || k == .Slash || k == .Percent || k == .Bang { return 0 - 1; }
         idx = idx + 1;
     }
-    if depth != 0 || idx >= p.count { return false; }
-    return p.tokens[idx].kind == .LParen;
+    if depth != 0 || idx >= p.count { return 0 - 1; }
+    return idx;
+}
+
+@intent("Check whether tokens form a plausible generic argument list ending with (")
+pub fn p_looks_like_call_targs(p: Parser) -> Bool {
+    let idx = p_scan_targs_end(p);
+    return idx >= 0 && p.tokens[idx].kind == .LParen;
+}
+
+@intent("Check whether tokens form a plausible generic argument list ending with {")
+pub fn p_looks_like_struct_targs(p: Parser) -> Bool {
+    let idx = p_scan_targs_end(p);
+    return idx >= 0 && p.tokens[idx].kind == .LBrace;
 }
 
 @intent("Parse a generic type argument list <T1, T2, ...> into a 1-indexed sentinel BmType list")
@@ -220,6 +253,39 @@ pub fn p_parse_type_args(p_in: Parser) -> PTypeListRes {
     }
     p = p_expect(p, .Gt, "`>`");
     return PTypeListRes { p: p, types: tys };
+}
+
+@intent("Format a 1-indexed sentinel BmType list as comma-separated Bitmunk type syntax")
+pub fn p_format_type_args(ts: List<BmType>) -> Str {
+    let sb = StrBuf.new();
+    var i = 1;
+    while i < ts.len() {
+        if i > 1 { sb.push(", "); }
+        sb.push(p_format_type(ts[i]));
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Format a BmType back into valid parseable Bitmunk type syntax")
+pub fn p_format_type(ty: BmType) -> Str {
+    return match ty {
+        .TyNamed(n) => n,
+        .TyList(a) => "List<" + p_format_type(a) + ">",
+        .TyMap(k, v) => "Map<" + p_format_type(k) + ", " + p_format_type(v) + ">",
+        .TySet(a) => "Set<" + p_format_type(a) + ">",
+        .TyOption(a) => "Option<" + p_format_type(a) + ">",
+        .TyResult(o, e) => "Result<" + p_format_type(o) + ", " + p_format_type(e) + ">",
+        .TyUntrusted(a) => "Untrusted<" + p_format_type(a) + ">",
+        .TySecret(a) => "Secret<" + p_format_type(a) + ">",
+        .TyScore(mn, mx) => "Score<" + Str.from_int(mn) + ", " + Str.from_int(mx) + ">",
+        .TyDecision(a) => "Decision<" + p_format_type(a) + ">",
+        .TyFn(ps, r) => "fn(" + p_format_type_args(ps) + ") -> " + p_format_type(r),
+        .TyStrBuf => "StrBuf",
+        .TyByteBuf => "ByteBuf",
+        .TyUnit => "Unit",
+        .TyApp(nm, args) => nm + "<" + p_format_type_args(args) + ">",
+    };
 }
 
 @desc("Parser paired with a parsed integer value")
@@ -299,31 +365,30 @@ pub fn p_parse_type(p_in: Parser) -> PTypeRes {
     if name == "ByteBuf" { return PTypeRes { p: p, ty: .TyByteBuf }; }
     if name == "Unit" { return PTypeRes { p: p, ty: .TyUnit }; }
     if !p_at(p, .Lt) { return PTypeRes { p: p, ty: .TyNamed(name) }; }
-    p = p_bump(p);
     if name == "Score" {
+        p = p_bump(p);
         let mn = p_parse_signed_int(p);
         p = p_expect(mn.p, .Comma, "`,`");
         let mx = p_parse_signed_int(p);
         p = p_expect(mx.p, .Gt, "`>`");
         return PTypeRes { p: p, ty: .TyScore(mn.val, mx.val) };
     }
-    let a1 = p_parse_type(p);
-    p = a1.p;
-    if p_at(p, .Comma) {
-        let a2 = p_parse_type(p_bump(p));
-        p = p_expect(a2.p, .Gt, "`>`");
-        if name == "Map" { return PTypeRes { p: p, ty: .TyMap(a1.ty, a2.ty) }; }
-        if name == "Result" { return PTypeRes { p: p, ty: .TyResult(a1.ty, a2.ty) }; }
-        return PTypeRes { p: p, ty: .TyNamed(name) };
+    let tas = p_parse_type_args(p);
+    p = tas.p;
+    let ts = tas.types;
+    if ts.len() == 2 {
+        if name == "List" { return PTypeRes { p: p, ty: .TyList(ts[1]) }; }
+        if name == "Set" { return PTypeRes { p: p, ty: .TySet(ts[1]) }; }
+        if name == "Option" { return PTypeRes { p: p, ty: .TyOption(ts[1]) }; }
+        if name == "Decision" { return PTypeRes { p: p, ty: .TyDecision(ts[1]) }; }
+        if name == "Untrusted" { return PTypeRes { p: p, ty: .TyUntrusted(ts[1]) }; }
+        if name == "Secret" { return PTypeRes { p: p, ty: .TySecret(ts[1]) }; }
     }
-    p = p_expect(p, .Gt, "`>`");
-    if name == "List" { return PTypeRes { p: p, ty: .TyList(a1.ty) }; }
-    if name == "Set" { return PTypeRes { p: p, ty: .TySet(a1.ty) }; }
-    if name == "Option" { return PTypeRes { p: p, ty: .TyOption(a1.ty) }; }
-    if name == "Decision" { return PTypeRes { p: p, ty: .TyDecision(a1.ty) }; }
-    if name == "Untrusted" { return PTypeRes { p: p, ty: .TyUntrusted(a1.ty) }; }
-    if name == "Secret" { return PTypeRes { p: p, ty: .TySecret(a1.ty) }; }
-    return PTypeRes { p: p, ty: .TyNamed(name) };
+    if ts.len() == 3 {
+        if name == "Map" { return PTypeRes { p: p, ty: .TyMap(ts[1], ts[2]) }; }
+        if name == "Result" { return PTypeRes { p: p, ty: .TyResult(ts[1], ts[2]) }; }
+    }
+    return PTypeRes { p: p, ty: .TyApp(name, ts) };
 }
 
 @intent("Check whether an identifier starts with an ASCII uppercase letter")
@@ -354,6 +419,10 @@ test "parser_core parses generic types wrappers fn types and rejects Rust syntax
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("ByteBuf").tokens)).ty), "ByteBuf");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("fn(Str, Int) -> Bool").tokens)).ty), "Fn_Str_Int_Bool");
     assert_eq(ast_type_key(p_parse_type(p_new(lex_source("Score<1, 5>").tokens)).ty), "Score_1_5");
+    let uty = p_parse_type(p_new(lex_source("OdmDoc<List<Str>>").tokens)).ty;
+    assert_eq(ast_type_key(uty), "OdmDoc__List_Str");
+    assert_eq(p_format_type(uty), "OdmDoc<List<Str>>");
+    assert_eq(ast_type_key(p_parse_type(p_new(lex_source("Tri<Int, Str, Bool>").tokens)).ty), "Tri__Int_Str_Bool");
     assert_eq(p_parse_type(p_new(lex_source("()").tokens)).p.err_code, "E_RUST_SYNTAX");
     assert_eq(p_parse_type(p_new(lex_source("(Int, Str)").tokens)).p.err_code, "E_RUST_SYNTAX");
     assert_eq(p_parse_type(p_new(lex_source("&Str").tokens)).p.err_code, "E_RUST_SYNTAX");
@@ -364,7 +433,10 @@ test "parser_core parses generic types wrappers fn types and rejects Rust syntax
     assert(!p_is_upper_ident("token"), "lower ident");
     let p1 = p_skip_type_params(p_new(lex_source("<T, U>").tokens));
     assert(p_done(p1), "type params skipped");
+    let tpr = p_parse_type_params(p_new(lex_source("<P, C>").tokens));
+    assert(tpr.p.ok && tpr.items.len() == 3 && tpr.items[1] == "P" && tpr.items[2] == "C", "type params parsed");
     assert(!p_looks_like_call_targs(p_new(lex_source("< 5").tokens)), "comparison not generic");
     assert(!p_looks_like_call_targs(p_new(lex_source("< b + f(x)").tokens)), "add expr not generic");
     assert(p_looks_like_call_targs(p_new(lex_source("<OrderRequest>(raw)").tokens)), "generic call detected");
+    assert(p_looks_like_struct_targs(p_new(lex_source("<Wallet> { id: \"w\" }").tokens)), "generic struct lit detected");
 }

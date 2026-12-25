@@ -146,6 +146,10 @@ rm -rf "${INSTALL_DIR}/bin" "${INSTALL_DIR}/lib" "${INSTALL_DIR}/include"
 cp -PR "${EXTRACTED}/bin" "${INSTALL_DIR}/bin"
 cp -R "${EXTRACTED}/lib" "${INSTALL_DIR}/lib"
 cp -R "${EXTRACTED}/include" "${INSTALL_DIR}/include"
+if [ -d "${EXTRACTED}/packages" ]; then
+    rm -rf "${INSTALL_DIR}/packages"
+    cp -R "${EXTRACTED}/packages" "${INSTALL_DIR}/packages"
+fi
 if [ -f "${EXTRACTED}/README.md" ]; then
     cp "${EXTRACTED}/README.md" "${INSTALL_DIR}/README.md"
 fi

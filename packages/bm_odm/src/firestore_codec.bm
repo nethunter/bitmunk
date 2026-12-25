@@ -1,0 +1,470 @@
+module bm_odm.firestore_codec uses {}
+import types;
+import firestore_json_scan;
+
+@intent("HTTP status and raw unescaped body split from http.gcp_firestore")
+pub struct FsHttpResp {
+    @desc("HTTP status code")
+    pub status: Int,
+    @desc("Raw HTTP response body")
+    pub body: Str,
+}
+
+@intent("Flat streaming envelope returned by Json.fs_decode_doc")
+pub struct FsDecodedDocEnv {
+    pub ok: Bool,
+    pub code: Option<Int>,
+    pub status: Option<Str>,
+    pub message: Option<Str>,
+    pub id: Option<Str>,
+    pub path: Option<Str>,
+    pub create_time_ms: Option<Int>,
+    pub update_time_ms: Option<Int>,
+    pub update_token: Option<Str>,
+    pub data_json: Option<Str>,
+}
+
+@intent("Single document entry inside Json.fs_decode_batch or Json.fs_decode_query output")
+pub struct FsDecodedItemEnv {
+    pub found: Option<Bool>,
+    pub id: Option<Str>,
+    pub path: Option<Str>,
+    pub create_time_ms: Option<Int>,
+    pub update_time_ms: Option<Int>,
+    pub update_token: Option<Str>,
+    pub data_json: Option<Str>,
+}
+
+@intent("List envelope returned by Json.fs_decode_batch and Json.fs_decode_query when ok is true")
+pub struct FsDecodedListEnv {
+    pub ok: Bool,
+    pub transaction: Option<Str>,
+    pub docs: List<FsDecodedItemEnv>,
+}
+
+@intent("Response envelope from Firestore documents:beginTransaction")
+struct FsTxBeginEnv {
+    transaction: Option<Str>,
+}
+
+@intent("Split a <status>\\n<body> response from http.gcp_firestore or http.call_raw")
+pub fn fs_split_http_raw(envelope: Str) -> Result<FsHttpResp, Str> {
+    let nl = envelope.find_byte(10, 0);
+    if nl <= 0 {
+        return .Err(odm_err_prefix(.Transport) + ": malformed HTTP response envelope");
+    }
+    match envelope.slice(0, nl).trim().parse_int() {
+        .Some(code) => {
+            return .Ok(FsHttpResp {
+                status: code,
+                body: envelope.slice(nl + 1, envelope.len()),
+            });
+        },
+        .None => {
+            return .Err(odm_err_prefix(.Transport) + ": invalid HTTP status line");
+        },
+    }
+}
+
+@intent("Return true if an ASCII byte is RFC 3986 unreserved")
+fn fs_is_unreserved_byte(b: Int) -> Bool {
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+        return true;
+    }
+    return b == 45 || b == 95 || b == 46 || b == 126;
+}
+
+@intent("Percent-encode arbitrary UTF-8 bytes for URL path segments and query parameters")
+pub fn fs_pct_encode(raw: Str) -> Str {
+    let hex = "0123456789ABCDEF";
+    let sb = StrBuf.new();
+    let n = raw.len();
+    var i = 0;
+    while i < n {
+        let b = raw.byte_at(i);
+        if fs_is_unreserved_byte(b) {
+            sb.push_str(raw.slice(i, i + 1));
+        } else {
+            let hi = b / 16;
+            let lo = b - (hi * 16);
+            sb.push_str("%" + hex.slice(hi, hi + 1) + hex.slice(lo, lo + 1));
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Percent-encode each slash-separated segment of a relative Firestore resource path")
+pub fn fs_encode_rel_path(rel_path: Str) -> Str {
+    let parts = rel_path.split("/");
+    var enc: List<Str> = [];
+    var i = 0;
+    while i < parts.len() {
+        if parts[i] != "" {
+            enc.push(fs_pct_encode(parts[i]));
+        }
+        i = i + 1;
+    }
+    let sb = StrBuf.new();
+    var k = 0;
+    while k < enc.len() {
+        if k > 0 { sb.push_str("/"); }
+        sb.push_str(enc[k]);
+        k = k + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Return true if a single field segment matches unquoted Firestore simple field syntax")
+fn fs_is_simple_field_seg(seg: Str) -> Bool {
+    if seg == "" { return false; }
+    if seg == "__name__" { return true; }
+    let b0 = seg.byte_at(0);
+    if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+        return false;
+    }
+    var i = 1;
+    while i < seg.len() {
+        let b = seg.byte_at(i);
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+@intent("Quote dot-separated Firestore FieldPath segments with backticks when non-simple")
+pub fn fs_quote_field_path(field_path: Str) -> Str {
+    let segs = field_path.split(".");
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < segs.len() {
+        if i > 0 { sb.push_str("."); }
+        let s = segs[i];
+        if fs_is_simple_field_seg(s) {
+            sb.push_str(s);
+        } else {
+            sb.push_str("`" + s.replace("\\", "\\\\").replace("`", "\\`") + "`");
+        }
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Build the Firestore documents prefix projects/{p}/databases/{db}/documents")
+pub fn fs_res_prefix(db: OdmDb) -> Str {
+    return "projects/" + db.project_id + "/databases/" + db.database_id + "/documents";
+}
+
+@intent("Build a full Firestore document resource name for col_path and doc_id")
+pub fn fs_res_name(db: OdmDb, col_path: Str, doc_id: Str) -> Str {
+    return fs_res_prefix(db) + "/" + odm_doc_path(col_path, doc_id);
+}
+
+@intent("Split col_path into [query_parent_url, leaf_collection_id] for root and subcollections")
+pub fn fs_split_col_parent(db: OdmDb, col_path: Str) -> List<Str> {
+    var base = db.base_url;
+    while base.len() > 0 && base.ends_with("/") {
+        base = base.slice(0, base.len() - 1);
+    }
+    let segs = col_path.split("/");
+    if segs.len() <= 1 {
+        return [base, col_path];
+    }
+    let leaf = segs[segs.len() - 1];
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < segs.len() - 1 {
+        if i > 0 { sb.push_str("/"); }
+        sb.push_str(fs_pct_encode(segs[i]));
+        i = i + 1;
+    }
+    return [base + "/" + sb.finish(), leaf];
+}
+
+@intent("Map a Firestore HTTP error status and JSON error body to a canonical E_ODM_* string")
+pub fn fs_map_http_err(status: Int, body: Str, is_cas: Bool) -> Str {
+    var g_status = "";
+    var g_msg = body.trim();
+    match Json.decode_validated<FsDecodedDocEnv>(Untrusted.new(Json.fs_decode_doc(body, ""))) {
+        .Ok(env_doc) => {
+            if !env_doc.ok {
+                g_status = env_doc.status.unwrap_or("");
+                let m = env_doc.message.unwrap_or("");
+                if m != "" { g_msg = m; }
+            }
+        },
+        .Err(_) => {
+            g_status = "";
+        },
+    }
+    if g_msg == "" { g_msg = "HTTP " + Str.from_int(status); }
+    if status == 404 || g_status == "NOT_FOUND" { return odm_err_prefix(.NotFound) + ": " + g_msg; }
+    if g_status == "ALREADY_EXISTS" { return odm_err_prefix(.AlreadyExists) + ": " + g_msg; }
+    if g_status == "ABORTED" || status == 412 { return odm_err_prefix(.Conflict) + ": " + g_msg; }
+    if status == 409 {
+        return (if is_cas { odm_err_prefix(.Conflict) } else { odm_err_prefix(.AlreadyExists) }) + ": " + g_msg;
+    }
+    if g_status == "FAILED_PRECONDITION" {
+        let low = g_msg.to_lower();
+        if low.contains("requires an index") || g_msg.contains("create_composite") {
+            return odm_err_prefix(.IndexRequired) + ": " + g_msg;
+        }
+        if is_cas || low.contains("stored version") || low.contains("precondition") {
+            return odm_err_prefix(.Conflict) + ": " + g_msg;
+        }
+        return odm_err_prefix(.InvalidQuery) + ": " + g_msg;
+    }
+    if status == 400 || g_status == "INVALID_ARGUMENT" || g_status == "OUT_OF_RANGE" {
+        return odm_err_prefix(.InvalidQuery) + ": " + g_msg;
+    }
+    if status == 401 || status == 403 || g_status == "UNAUTHENTICATED" || g_status == "PERMISSION_DENIED" {
+        return odm_err_prefix(.PermissionDenied) + ": " + g_msg;
+    }
+    if status == 429 || g_status == "RESOURCE_EXHAUSTED" {
+        return odm_err_prefix(.QuotaExhausted) + ": " + g_msg;
+    }
+    return odm_err_prefix(.Transport) + ": HTTP " + Str.from_int(status) + " " + g_msg;
+}
+
+@intent("Clamp a signed integer timestamp to a non-negative TimestampMs")
+pub fn fs_clamp_ts(raw_ms: Int) -> TimestampMs {
+    return if raw_ms < 0 { 0 } else { raw_ms };
+}
+
+@intent("Decode a single Firestore REST Document JSON payload into an OdmRawDoc")
+pub fn fs_decode_single_doc(fs_doc_json: Str, ts_csv: Str) -> Result<OdmRawDoc, Str> {
+    let env_doc = match Json.decode_validated<FsDecodedDocEnv>(Untrusted.new(Json.fs_decode_doc(fs_doc_json, ts_csv))) {
+        .Ok(v) => v,
+        .Err(e) => { return .Err(odm_err_prefix(.Transport) + ": failed decoding Firestore document envelope: " + e); },
+    };
+    if !env_doc.ok {
+        return .Err(fs_map_http_err(env_doc.code.unwrap_or(500), fs_doc_json, false));
+    }
+    let id = env_doc.id.unwrap_or("");
+    if id == "" {
+        return .Err(odm_err_prefix(.Transport) + ": Firestore document missing resource name ID");
+    }
+    return .Ok(OdmRawDoc {
+        id: id,
+        path: env_doc.path.unwrap_or(id),
+        data_json: env_doc.data_json.unwrap_or("{}"),
+        create_time_ms: fs_clamp_ts(env_doc.create_time_ms.unwrap_or(0)),
+        update_time_ms: fs_clamp_ts(env_doc.update_time_ms.unwrap_or(0)),
+        update_token: env_doc.update_token.unwrap_or(""),
+    });
+}
+
+@intent("Convert an FsDecodedItemEnv into an OdmRawDoc")
+pub fn fs_item_to_raw_doc(item: FsDecodedItemEnv) -> OdmRawDoc {
+    let id = item.id.unwrap_or("");
+    return OdmRawDoc {
+        id: id,
+        path: item.path.unwrap_or(id),
+        data_json: item.data_json.unwrap_or("{}"),
+        create_time_ms: fs_clamp_ts(item.create_time_ms.unwrap_or(0)),
+        update_time_ms: fs_clamp_ts(item.update_time_ms.unwrap_or(0)),
+        update_token: item.update_token.unwrap_or(""),
+    };
+}
+
+@intent("Build a Firestore documents:batchGet request JSON body")
+pub fn fs_build_batch_get_json(db: OdmDb, col_path: Str, ids: List<Str>) -> Str {
+    var names: List<Str> = [];
+    var i = 0;
+    while i < ids.len() {
+        names.push(fs_res_name(db, col_path, ids[i]).json_quote());
+        i = i + 1;
+    }
+    return "{\"documents\":[" + fs_join_comma(names) + "]}";
+}
+
+@intent("Decode an unordered Firestore documents:batchGet response preserving caller ID order")
+pub fn fs_decode_batch_docs(batch_json: Str, ids: List<Str>, ts_csv: Str) -> Result<List<OdmRawDoc>, Str> {
+    let dec = Json.fs_decode_batch(batch_json, ts_csv);
+    if dec.contains("\"ok\":false") {
+        return .Err(fs_map_http_err(400, batch_json, false));
+    }
+    let env_list = match Json.decode_validated<FsDecodedListEnv>(Untrusted.new(dec)) {
+        .Ok(v) => v,
+        .Err(e) => { return .Err(odm_err_prefix(.Transport) + ": failed decoding batchGet envelope: " + e); },
+    };
+    if !env_list.ok {
+        return .Err(fs_map_http_err(500, batch_json, false));
+    }
+    var by_id = Map.new<Str, OdmRawDoc>();
+    let items = env_list.docs;
+    var i = 0;
+    while i < items.len() {
+        if items[i].found.unwrap_or(false) {
+            let rd = fs_item_to_raw_doc(items[i]);
+            if rd.id != "" { by_id.insert(rd.id, rd); }
+        }
+        i = i + 1;
+    }
+    var ordered: List<OdmRawDoc> = [];
+    var seen = Map.new<Str, Bool>();
+    var j = 0;
+    while j < ids.len() {
+        let req_id = ids[j];
+        if !seen.contains(req_id) {
+            seen.insert(req_id, true);
+            let doc_opt: Option<OdmRawDoc> = by_id.get(req_id);
+            match doc_opt {
+                .Some(doc) => { ordered.push(doc); },
+                .None => {},
+            }
+        }
+        j = j + 1;
+    }
+    return .Ok(ordered);
+}
+
+@intent("Parse the base64 transaction token returned by documents:beginTransaction")
+pub fn fs_parse_tx_id(body: Str) -> Result<Str, Str> {
+    match Json.decode_validated<FsTxBeginEnv>(Untrusted.new(body)) {
+        .Ok(tx_env) => {
+            let tid = tx_env.transaction.unwrap_or("").trim();
+            if tid == "" {
+                return .Err(odm_err_prefix(.Transport) + ": beginTransaction returned empty transaction ID");
+            }
+            return .Ok(tid);
+        },
+        .Err(e) => {
+            return .Err(odm_err_prefix(.Transport) + ": invalid beginTransaction JSON: " + e);
+        },
+    }
+}
+
+@intent("Encode a list of strings as a Firestore ArrayValue JSON object")
+fn fs_str_list_array_val(items: List<Str>) -> Str {
+    var parts: List<Str> = [];
+    var i = 0;
+    while i < items.len() {
+        parts.push("{\"stringValue\":" + items[i].json_quote() + "}");
+        i = i + 1;
+    }
+    return "{\"values\":[" + fs_join_comma(parts) + "]}";
+}
+
+@intent("Encode a single server-side FieldTransform JSON entry or empty string for Set/Unset")
+fn fs_encode_server_transform(op: OdmTransform) -> Result<Str, Str> {
+    match op {
+        .IncInt(f, delta) => {
+            return .Ok("{\"fieldPath\":" + fs_quote_field_path(f).json_quote() + ",\"increment\":{\"integerValue\":" + Str.from_int(delta).json_quote() + "}}");
+        },
+        .ServerTimeMs(f) => {
+            return .Ok("{\"fieldPath\":" + fs_quote_field_path(f).json_quote() + ",\"setToServerValue\":\"REQUEST_TIME\"}");
+        },
+        .ArrayUnionStr(f, xs) => {
+            return .Ok("{\"fieldPath\":" + fs_quote_field_path(f).json_quote() + ",\"appendMissingElements\":" + fs_str_list_array_val(xs) + "}");
+        },
+        .ArrayRemoveStr(f, xs) => {
+            return .Ok("{\"fieldPath\":" + fs_quote_field_path(f).json_quote() + ",\"removeAllFromArray\":" + fs_str_list_array_val(xs) + "}");
+        },
+        .IncDec(f, _) => {
+            return .Err(odm_err_prefix(.InvalidQuery) + ": IncDec on `" + f + "` requires optimistic CAS read-modify-write");
+        },
+        _ => { return .Ok(""); },
+    }
+}
+
+@intent("Encode a Set* or Unset OdmTransform into a [field, Firestore Value JSON] pair")
+fn fs_encode_set_val_wire(op: OdmTransform, ts_csv: Str, dec_csv: Str) -> Option<List<Str>> {
+    match op {
+        .SetStr(f, s) => { return .Some([f, "{\"stringValue\":" + s.json_quote() + "}"]); },
+        .SetInt(f, n) => {
+            if odm_csv_has(ts_csv, f) {
+                return .Some([f, "{\"timestampValue\":" + Json.fs_format_rfc3339_ms(n).json_quote() + "}"]);
+            }
+            return .Some([f, "{\"integerValue\":" + Str.from_int(n).json_quote() + "}"]);
+        },
+        .SetDec(f, d) => {
+            let raw = d.to_str();
+            if odm_csv_has(dec_csv, f) {
+                let sk = Json.fs_decimal_sort_key(raw);
+                return .Some([f, "{\"mapValue\":{\"fields\":{\"raw\":{\"stringValue\":" + raw.json_quote() + "},\"sort\":{\"stringValue\":" + sk.json_quote() + "}}}}"]);
+            }
+            return .Some([f, "{\"stringValue\":" + raw.json_quote() + "}"]);
+        },
+        .SetBool(f, b) => { return .Some([f, "{\"booleanValue\":" + Str.from_bool(b) + "}"]); },
+        .Unset(f) => { return .Some([f, "{\"nullValue\":null}"]); },
+        _ => { return .None; },
+    }
+}
+
+@intent("Build a single Firestore Write JSON object for documents:commit")
+pub fn fs_build_one_write_json(db: OdmDb, w: OdmWrite) -> Result<Str, Str> {
+    let res_nm = fs_res_name(db, w.col_path, w.doc_id).json_quote();
+    if w.kind == "delete" {
+        return .Ok("{\"delete\":" + res_nm + "}");
+    }
+    if w.kind == "create" || w.kind == "put" || w.kind == "put_cas" {
+        let enc_fields = Json.fs_encode_fields(w.payload_json, w.ts_fields_csv, w.dec_fields_csv);
+        let inner = if enc_fields.starts_with("{") && enc_fields.ends_with("}") {
+            enc_fields.slice(1, enc_fields.len() - 1)
+        } else {
+            "\"fields\":{}"
+        };
+        var pre = "";
+        if w.kind == "create" {
+            pre = ",\"currentDocument\":{\"exists\":false}";
+        } else if w.kind == "put_cas" {
+            let tok = w.update_token.unwrap_or("");
+            if tok == "" { return .Err(odm_err_prefix(.Conflict) + ": put_cas write missing update_token"); }
+            pre = ",\"currentDocument\":{\"updateTime\":" + tok.json_quote() + "}";
+        }
+        let sep = if inner.trim() == "" { "" } else { "," };
+        return .Ok("{\"update\":{\"name\":" + res_nm + sep + inner + "}" + pre + "}");
+    }
+    if w.kind == "transform" || w.kind == "patch" {
+        var set_pairs: List<Str> = [];
+        var mask_paths: List<Str> = [];
+        var srv_tfs: List<Str> = [];
+        var i = 0;
+        while i < w.transforms.len() {
+            let op = w.transforms[i];
+            match fs_encode_set_val_wire(op, w.ts_fields_csv, w.dec_fields_csv) {
+                .Some(kv) => {
+                    set_pairs.push(kv[0].json_quote() + ":" + kv[1]);
+                    mask_paths.push(fs_quote_field_path(kv[0]).json_quote());
+                },
+                .None => {
+                    let tf_json = fs_encode_server_transform(op)?;
+                    if tf_json != "" { srv_tfs.push(tf_json); }
+                },
+            }
+            i = i + 1;
+        }
+        let pre_str = match w.update_token {
+            .Some(ut) => if ut == "" { "{\"exists\":true}" } else { "{\"updateTime\":" + ut.json_quote() + "}" },
+            .None => "{\"exists\":true}",
+        };
+        if set_pairs.is_empty() {
+            if srv_tfs.is_empty() { return .Err(odm_err_prefix(.InvalidQuery) + ": transform write has zero operations"); }
+            return .Ok("{\"transform\":{\"document\":" + res_nm + ",\"fieldTransforms\":[" + fs_join_comma(srv_tfs) + "]},\"currentDocument\":" + pre_str + "}");
+        }
+        let tf_part = if srv_tfs.is_empty() { "" } else { ",\"updateTransforms\":[" + fs_join_comma(srv_tfs) + "]" };
+        return .Ok("{\"update\":{\"name\":" + res_nm + ",\"fields\":{" + fs_join_comma(set_pairs) + "}},\"updateMask\":{\"fieldPaths\":[" + fs_join_comma(mask_paths) + "]}" + tf_part + ",\"currentDocument\":" + pre_str + "}");
+    }
+    return .Err(odm_err_prefix(.InvalidQuery) + ": unknown OdmWrite kind `" + w.kind + "`");
+}
+
+@intent("Build a Firestore documents:commit request JSON body for up to 500 atomic writes")
+pub fn fs_build_commit_json(db: OdmDb, writes: List<OdmWrite>, tx_opt: Option<Str>) -> Result<Str, Str> {
+    if writes.len() > 500 {
+        return .Err(odm_err_prefix(.InvalidQuery) + ": Firestore commit exceeds maximum of 500 writes (" + Str.from_int(writes.len()) + ")");
+    }
+    var encoded: List<Str> = [];
+    var i = 0;
+    while i < writes.len() {
+        encoded.push(fs_build_one_write_json(db, writes[i])?);
+        i = i + 1;
+    }
+    let tx_part = match tx_opt {
+        .Some(tid) => if tid == "" { "" } else { ",\"transaction\":" + tid.json_quote() },
+        .None => "",
+    };
+    return .Ok("{\"writes\":[" + fs_join_comma(encoded) + "]" + tx_part + "}");
+}

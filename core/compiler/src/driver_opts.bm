@@ -5,6 +5,7 @@ import parser_items
 import manifest_scan
 import manifest
 import sema
+import sema_mono
 
 @desc("Parsed CLI options for offline self-hosted bitmunk compiler commands")
 pub struct BuildOpts {
@@ -52,6 +53,7 @@ pub struct LoadRes {
     pub dep_names: List<Str>,
     pub loaded: List<Str>,
     pub diags: List<Diag>,
+    pub mono_untested: List<Diag>,
     pub ok: Bool,
     pub proj_dir: Str,
     pub is_lib: Bool,
@@ -436,13 +438,24 @@ pub fn drv_load_project(input_path: Str) -> LoadRes {
         dep_names: [""],
         loaded: [""],
         diags: [sema_seed_diag()],
+        mono_untested: [sema_seed_diag()],
         ok: true,
         proj_dir: proj_dir,
         is_lib: is_lib,
         manifest: man,
         lock: lock,
     };
-    return drv_load_mod(init, src_dir, entry_file, "");
+    var loaded = drv_load_mod(init, src_dir, entry_file, "");
+    if !loaded.ok { return loaded; }
+    var rfiles: List<Str> = [""]; var ri = 1;
+    while ri < loaded.root_mods.len() { rfiles.push(loaded.root_mods[ri].file); ri = ri + 1; }
+    let mr = mono_specialize_mods(loaded.all_mods, rfiles);
+    loaded.all_mods = mr.mods;
+    loaded.root_mods = mono_remap_subset(loaded.root_mods, mr.mods);
+    loaded.dep_mods = mono_remap_subset(loaded.dep_mods, mr.mods);
+    var ui = 1;
+    while ui < mr.uninst_fns.len() { loaded.mono_untested.push(sema_err("E_UNTESTED_FUNCTION", "fn `" + mr.uninst_fns[ui] + "` is not called by any test", mr.uninst_files[ui], mr.uninst_lines[ui], 1)); ui = ui + 1; }
+    return loaded;
 }
 
 test "driver_opts parses bitmunk flags resolves toolchain paths and store deps" {

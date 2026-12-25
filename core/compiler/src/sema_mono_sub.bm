@@ -1,0 +1,307 @@
+module bitmunk.sema_mono_sub uses {}
+
+import token
+import lexer
+import ast
+import parser_core
+
+@intent("Return true if any module declares a generic struct, enum, or function")
+pub fn mono_has_generics(mods: List<BmModule>) -> Bool {
+    var mi = 1;
+    while mi < mods.len() {
+        let m = mods[mi];
+        var si = 1;
+        while si < m.structs.len() { if m.structs[si].type_params.len() > 1 { return true; } si = si + 1; }
+        var ei = 1;
+        while ei < m.enums.len() { if m.enums[ei].type_params.len() > 1 { return true; } ei = ei + 1; }
+        var fi = 1;
+        while fi < m.fns.len() { if m.fns[fi].type_params.len() > 1 { return true; } fi = fi + 1; }
+        mi = mi + 1;
+    }
+    return false;
+}
+
+@intent("Find 1-based index of name in a 1-indexed type parameter list, or 0 if absent")
+pub fn mono_find_tp(tps: List<Str>, name: Str) -> Int {
+    var i = 1;
+    while i < tps.len() {
+        if tps[i] == name { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+@intent("Substitute type parameters tps -> tvs across a 1-indexed BmType list")
+pub fn mono_subst_types(ts: List<BmType>, tps: List<Str>, tvs: List<BmType>) -> List<BmType> {
+    var out: List<BmType> = [.TyUnit];
+    var i = 1;
+    while i < ts.len() {
+        out.push(mono_subst_ty(ts[i], tps, tvs));
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Substitute type parameters tps -> tvs recursively inside a BmType")
+pub fn mono_subst_ty(ty: BmType, tps: List<Str>, tvs: List<BmType>) -> BmType {
+    return match ty {
+        .TyNamed(n) => {
+            let ix = mono_find_tp(tps, n);
+            if ix >= 1 && ix < tvs.len() { return tvs[ix]; }
+            yield .TyNamed(n);
+        },
+        .TyList(a) => .TyList(mono_subst_ty(a, tps, tvs)),
+        .TyMap(k, v) => .TyMap(mono_subst_ty(k, tps, tvs), mono_subst_ty(v, tps, tvs)),
+        .TySet(a) => .TySet(mono_subst_ty(a, tps, tvs)),
+        .TyOption(a) => .TyOption(mono_subst_ty(a, tps, tvs)),
+        .TyResult(o, e) => .TyResult(mono_subst_ty(o, tps, tvs), mono_subst_ty(e, tps, tvs)),
+        .TyUntrusted(a) => .TyUntrusted(mono_subst_ty(a, tps, tvs)),
+        .TySecret(a) => .TySecret(mono_subst_ty(a, tps, tvs)),
+        .TyDecision(a) => .TyDecision(mono_subst_ty(a, tps, tvs)),
+        .TyFn(ps, r) => .TyFn(mono_subst_types(ps, tps, tvs), mono_subst_ty(r, tps, tvs)),
+        .TyApp(nm, args) => .TyApp(nm, mono_subst_types(args, tps, tvs)),
+        _ => ty,
+    };
+}
+
+@intent("Peel outer Result or Option wrapper layer for contextual struct literal inference")
+fn mono_peel_one_wrap(ty: BmType) -> BmType {
+    return match ty {
+        .TyResult(o, _) => o,
+        .TyOption(a) => a,
+        _ => ty,
+    };
+}
+
+@intent("Substitute type args on explicit Name<T> or bare contextual generic struct literal names")
+pub fn mono_subst_struct_name(sname: Str, gstructs: List<BmStructDecl>, tps: List<Str>, tvs: List<BmType>, exp_ty: BmType) -> Str {
+    if sname.contains("<") {
+        let parsed = p_parse_type(p_new(lex_source(sname).tokens)).ty;
+        return p_format_type(mono_subst_ty(parsed, tps, tvs));
+    }
+    var si = 1;
+    while si < gstructs.len() {
+        let sd = gstructs[si];
+        if sd.name == sname && sd.type_params.len() > 1 {
+            let p1 = mono_peel_one_wrap(exp_ty);
+            let p2 = mono_peel_one_wrap(p1);
+            let from_exp = match p2 {
+                .TyApp(en, etargs) => if en == sname && etargs.len() == sd.type_params.len() { p_format_type(.TyApp(sname, etargs)) } else { "" },
+                _ => "",
+            };
+            if from_exp != "" { return from_exp; }
+            var mapped: List<BmType> = [.TyUnit];
+            var all_found = true;
+            var k = 1;
+            while k < sd.type_params.len() {
+                let ix = mono_find_tp(tps, sd.type_params[k]);
+                if ix >= 1 && ix < tvs.len() { mapped.push(tvs[ix]); }
+                else { all_found = false; }
+                k = k + 1;
+            }
+            if all_found { return p_format_type(.TyApp(sname, mapped)); }
+            if sd.type_params.len() == tps.len() && tps.len() > 1 { return p_format_type(.TyApp(sname, tvs)); }
+            return sname;
+        }
+        si = si + 1;
+    }
+    return sname;
+}
+
+@intent("Substitute type parameters across a 1-indexed BmExpr list")
+fn mono_subst_exprs(xs: List<BmExpr>, gstructs: List<BmStructDecl>, tps: List<Str>, tvs: List<BmType>) -> List<BmExpr> {
+    var out: List<BmExpr> = [.ENone];
+    var i = 1;
+    while i < xs.len() {
+        out.push(mono_subst_expr(xs[i], gstructs, tps, tvs, .TyUnit));
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Substitute type parameters recursively across a BmExpr")
+pub fn mono_subst_expr(e: BmExpr, gstructs: List<BmStructDecl>, tps: List<Str>, tvs: List<BmType>, exp_ty: BmType) -> BmExpr {
+    return match e {
+        .EUnary(op, x) => .EUnary(op, mono_subst_expr(x, gstructs, tps, tvs, .TyUnit)),
+        .EBinary(op, l, r) => .EBinary(op, mono_subst_expr(l, gstructs, tps, tvs, .TyUnit), mono_subst_expr(r, gstructs, tps, tvs, .TyUnit)),
+        .ECall(nm, args) => {
+            if (nm == "Ok" || nm == "Some") && args.len() == 2 {
+                var na: List<BmExpr> = [.ENone];
+                na.push(mono_subst_expr(args[1], gstructs, tps, tvs, mono_peel_one_wrap(exp_ty)));
+                return .ECall(nm, na);
+            }
+            yield .ECall(nm, mono_subst_exprs(args, gstructs, tps, tvs));
+        },
+        .ECallGen(nm, targs, args) => .ECallGen(nm, mono_subst_types(targs, tps, tvs), mono_subst_exprs(args, gstructs, tps, tvs)),
+        .EMethod(r, m, args) => .EMethod(mono_subst_expr(r, gstructs, tps, tvs, .TyUnit), m, mono_subst_exprs(args, gstructs, tps, tvs)),
+        .EMethodGen(r, m, targs, args) => .EMethodGen(mono_subst_expr(r, gstructs, tps, tvs, .TyUnit), m, mono_subst_types(targs, tps, tvs), mono_subst_exprs(args, gstructs, tps, tvs)),
+        .EField(o, f) => .EField(mono_subst_expr(o, gstructs, tps, tvs, .TyUnit), f),
+        .EIndex(o, ix) => .EIndex(mono_subst_expr(o, gstructs, tps, tvs, .TyUnit), mono_subst_expr(ix, gstructs, tps, tvs, .TyUnit)),
+        .ETry(x) => .ETry(mono_subst_expr(x, gstructs, tps, tvs, .TyUnit)),
+        .EProbe(x) => .EProbe(mono_subst_expr(x, gstructs, tps, tvs, exp_ty)),
+        .EList(es) => .EList(mono_subst_exprs(es, gstructs, tps, tvs)),
+        .EStructLit(sn, fs) => {
+            let nsn = mono_subst_struct_name(sn, gstructs, tps, tvs, exp_ty);
+            var nfs: List<BmFieldInit> = [ast_seed_field_init()];
+            var i = 1;
+            while i < fs.len() { nfs.push(BmFieldInit { name: fs[i].name, value: mono_subst_expr(fs[i].value, gstructs, tps, tvs, .TyUnit) }); i = i + 1; }
+            yield .EStructLit(nsn, nfs);
+        },
+        .ETaggedStr(tag, ps) => {
+            var nps: List<BmTaggedPart> = [ast_seed_tagged_part()];
+            var i = 1;
+            while i < ps.len() {
+                if ps[i].is_expr { nps.push(BmTaggedPart { is_expr: true, text: "", expr: mono_subst_expr(ps[i].expr, gstructs, tps, tvs, .TyUnit) }); }
+                else { nps.push(ps[i]); }
+                i = i + 1;
+            }
+            yield .ETaggedStr(tag, nps);
+        },
+        .EClosure(ps, hr, rt, b) => {
+            var nps: List<BmParam> = [ast_seed_param()];
+            var i = 1;
+            while i < ps.len() { nps.push(BmParam { name: ps[i].name, ty: mono_subst_ty(ps[i].ty, tps, tvs) }); i = i + 1; }
+            let nrt = if hr { mono_subst_ty(rt, tps, tvs) } else { rt };
+            yield .EClosure(nps, hr, nrt, mono_subst_expr(b, gstructs, tps, tvs, nrt));
+        },
+        .EPar(fs, ht, to) => {
+            var nfs: List<BmParField> = [ast_seed_par_field()];
+            var i = 1;
+            while i < fs.len() { nfs.push(BmParField { name: fs[i].name, expr: mono_subst_expr(fs[i].expr, gstructs, tps, tvs, .TyUnit) }); i = i + 1; }
+            let nto = if ht { mono_subst_expr(to, gstructs, tps, tvs, .TyUnit) } else { to };
+            yield .EPar(nfs, ht, nto);
+        },
+        .EParMap(ls, hl, lm, ht, to, mp) => {
+            let nlm = if hl { mono_subst_expr(lm, gstructs, tps, tvs, .TyUnit) } else { lm };
+            let nto = if ht { mono_subst_expr(to, gstructs, tps, tvs, .TyUnit) } else { to };
+            yield .EParMap(mono_subst_expr(ls, gstructs, tps, tvs, .TyUnit), hl, nlm, ht, nto, mono_subst_expr(mp, gstructs, tps, tvs, .TyUnit));
+        },
+        .ERace(bs, ht, to) => .ERace(mono_subst_exprs(bs, gstructs, tps, tvs), ht, if ht { mono_subst_expr(to, gstructs, tps, tvs, .TyUnit) } else { to }),
+        .EIf(c, th, he, el) => .EIf(mono_subst_expr(c, gstructs, tps, tvs, .TyUnit), mono_subst_stmts(th, gstructs, tps, tvs, exp_ty), he, if he { mono_subst_stmts(el, gstructs, tps, tvs, exp_ty) } else { el }),
+        .EMatch(sc, arms) => {
+            var narms: List<BmMatchArm> = [ast_seed_arm()];
+            var i = 1;
+            while i < arms.len() { narms.push(BmMatchArm { pat: arms[i].pat, body: mono_subst_expr(arms[i].body, gstructs, tps, tvs, exp_ty) }); i = i + 1; }
+            yield .EMatch(mono_subst_expr(sc, gstructs, tps, tvs, .TyUnit), narms);
+        },
+        .EDecide(ty, c, q) => .EDecide(mono_subst_ty(ty, tps, tvs), mono_subst_expr(c, gstructs, tps, tvs, .TyUnit), mono_subst_expr(q, gstructs, tps, tvs, .TyUnit)),
+        .EAnswer(ty, c, p) => .EAnswer(mono_subst_ty(ty, tps, tvs), mono_subst_expr(c, gstructs, tps, tvs, .TyUnit), mono_subst_expr(p, gstructs, tps, tvs, .TyUnit)),
+        .EBlock(ss) => .EBlock(mono_subst_stmts(ss, gstructs, tps, tvs, exp_ty)),
+        _ => e,
+    };
+}
+
+@intent("Substitute type parameters across a 1-indexed BmStmt list")
+pub fn mono_subst_stmts(ss: List<BmStmt>, gstructs: List<BmStructDecl>, tps: List<Str>, tvs: List<BmType>, ret_ty: BmType) -> List<BmStmt> {
+    var out: List<BmStmt> = [.SBreak];
+    var i = 1;
+    while i < ss.len() {
+        let s = match ss[i] {
+            .SLet(mu, nm, ht, ty, v) => {
+                let sty = if ht { mono_subst_ty(ty, tps, tvs) } else { ty };
+                let et = if ht { sty } else { .TyUnit };
+                yield .SLet(mu, nm, ht, sty, mono_subst_expr(v, gstructs, tps, tvs, et));
+            },
+            .SAssign(l, r) => .SAssign(mono_subst_expr(l, gstructs, tps, tvs, .TyUnit), mono_subst_expr(r, gstructs, tps, tvs, .TyUnit)),
+            .SReturn(hv, v) => .SReturn(hv, if hv { mono_subst_expr(v, gstructs, tps, tvs, ret_ty) } else { v }),
+            .SYield(v) => .SYield(mono_subst_expr(v, gstructs, tps, tvs, ret_ty)),
+            .SWhile(c, invs, b) => .SWhile(mono_subst_expr(c, gstructs, tps, tvs, .TyUnit), mono_subst_exprs(invs, gstructs, tps, tvs), mono_subst_stmts(b, gstructs, tps, tvs, ret_ty)),
+            .SFor(nm, it, b) => .SFor(nm, mono_subst_expr(it, gstructs, tps, tvs, .TyUnit), mono_subst_stmts(b, gstructs, tps, tvs, ret_ty)),
+            .SDefer(b) => .SDefer(mono_subst_stmts(b, gstructs, tps, tvs, ret_ty)),
+            .SExpr(ex, semi) => .SExpr(mono_subst_expr(ex, gstructs, tps, tvs, if semi { .TyUnit } else { ret_ty }), semi),
+            _ => ss[i],
+        };
+        out.push(s);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Clone and specialize a generic BmStructDecl for concrete type arguments tvs")
+pub fn mono_clone_struct(sd: BmStructDecl, mname: Str, gstructs: List<BmStructDecl>, tvs: List<BmType>) -> BmStructDecl {
+    var fs: List<BmField> = [ast_seed_field()];
+    var i = 1;
+    while i < sd.fields.len() {
+        fs.push(BmField { name: sd.fields[i].name, ty: mono_subst_ty(sd.fields[i].ty, sd.type_params, tvs), desc: sd.fields[i].desc });
+        i = i + 1;
+    }
+    let wex = if sd.has_where { mono_subst_expr(sd.where_expr, gstructs, sd.type_params, tvs, .TyNamed("Bool")) } else { .ENone };
+    return BmStructDecl { name: mname, type_params: [""], fields: fs, has_where: sd.has_where, where_expr: wex, desc: sd.desc, line: sd.line };
+}
+
+@intent("Clone and specialize a generic BmEnumDecl for concrete type arguments tvs")
+pub fn mono_clone_enum(en: BmEnumDecl, mname: Str, tvs: List<BmType>) -> BmEnumDecl {
+    var vs: List<BmVariant> = [ast_seed_variant()];
+    var i = 1;
+    while i < en.variants.len() {
+        let v = en.variants[i];
+        vs.push(BmVariant { name: v.name, fields: mono_subst_types(v.fields, en.type_params, tvs), desc: v.desc });
+        i = i + 1;
+    }
+    return BmEnumDecl { name: mname, type_params: [""], variants: vs, desc: en.desc, line: en.line };
+}
+
+@intent("Clone and specialize a generic BmFnDecl for concrete type arguments tvs")
+pub fn mono_clone_fn(fd: BmFnDecl, mname: Str, gstructs: List<BmStructDecl>, tvs: List<BmType>, is_first: Bool) -> BmFnDecl {
+    let tps = fd.type_params;
+    var ps: List<BmParam> = [ast_seed_param()];
+    var i = 1;
+    while i < fd.params.len() { ps.push(BmParam { name: fd.params[i].name, ty: mono_subst_ty(fd.params[i].ty, tps, tvs) }); i = i + 1; }
+    let rty = mono_subst_ty(fd.ret_ty, tps, tvs);
+    var reqs: List<BmContractClause> = [ast_seed_contract_clause()];
+    i = 1;
+    while i < fd.requires_clauses.len() {
+        let c = fd.requires_clauses[i];
+        reqs.push(BmContractClause { label: c.label, expr: mono_subst_expr(c.expr, gstructs, tps, tvs, .TyNamed("Bool")), line: c.line });
+        i = i + 1;
+    }
+    var enss: List<BmContractClause> = [ast_seed_contract_clause()];
+    i = 1;
+    while i < fd.ensures_clauses.len() {
+        let c = fd.ensures_clauses[i];
+        enss.push(BmContractClause { label: c.label, expr: mono_subst_expr(c.expr, gstructs, tps, tvs, .TyNamed("Bool")), line: c.line });
+        i = i + 1;
+    }
+    let body = mono_subst_stmts(fd.body, gstructs, tps, tvs, rty);
+    return BmFnDecl {
+        name: mname, type_params: [""], module_name: fd.module_name, is_pub: fd.is_pub,
+        allow_untested: if is_first { fd.allow_untested } else { true },
+        requires_clauses: reqs, ensures_clauses: enss, is_verified: fd.is_verified, is_spec: fd.is_spec,
+        params: ps, ret_ty: rty, body: body, start_line: fd.start_line,
+        end_line: if is_first { fd.end_line } else { 0 },
+    };
+}
+
+test "sema_mono_sub substitutes type parameters across types, generic struct lits, and cloned decls" {
+    var m = ast_empty_module("ms", "ms.bm");
+    assert(!mono_has_generics([ast_empty_module("", ""), m]), "no generics initially");
+    var tps: List<Str> = [""]; tps.push("T");
+    var tvs: List<BmType> = [.TyUnit]; tvs.push(.TyNamed("Int"));
+    assert_eq(mono_find_tp(tps, "T"), 1);
+    assert_eq(mono_find_tp(tps, "U"), 0);
+    let sty = mono_subst_ty(.TyResult(.TyOption(.TyApp("Box", [.TyUnit, .TyNamed("T")])), .TyNamed("Str")), tps, tvs);
+    assert_eq(ast_type_key(sty), "Result_Option_Box__Int_Str");
+    var gs: List<BmStructDecl> = [ast_seed_struct()];
+    var sfs: List<BmField> = [ast_seed_field()]; sfs.push(BmField { name: "v", ty: .TyNamed("T"), desc: "" });
+    let bsd = BmStructDecl { name: "Box", type_params: tps, fields: sfs, has_where: false, where_expr: .ENone, desc: "", line: 1 };
+    gs.push(bsd);
+    m.structs.push(bsd);
+    assert(mono_has_generics([ast_empty_module("", ""), m]), "generic struct detected");
+    assert_eq(mono_subst_struct_name("Box<T>", gs, tps, tvs, .TyUnit), "Box<Int>");
+    assert_eq(mono_subst_struct_name("Box", gs, tps, tvs, .TyUnit), "Box<Int>");
+    let csd = mono_clone_struct(bsd, "Box__Int", gs, tvs);
+    assert_eq(csd.name, "Box__Int");
+    assert_eq(ast_type_key(csd.fields[1].ty), "Int");
+    var evs: List<BmVariant> = [ast_seed_variant()]; evs.push(BmVariant { name: "Val", fields: [.TyUnit, .TyNamed("T")], desc: "" });
+    let ced = mono_clone_enum(BmEnumDecl { name: "May", type_params: tps, variants: evs, desc: "", line: 2 }, "May__Int", tvs);
+    assert_eq(ast_type_key(ced.variants[1].fields[1]), "Int");
+    var fd = ast_seed_fn(); fd.name = "wrap"; fd.type_params = tps; fd.start_line = 3; fd.end_line = 5;
+    fd.params.push(BmParam { name: "x", ty: .TyNamed("T") }); fd.ret_ty = .TyApp("Box", [.TyUnit, .TyNamed("T")]);
+    var fis: List<BmFieldInit> = [ast_seed_field_init()]; fis.push(BmFieldInit { name: "v", value: .EIdent("x") });
+    fd.body.push(.SReturn(true, .EStructLit("Box<T>", fis)));
+    let cfd = mono_clone_fn(fd, "wrap__Int", gs, tvs, true);
+    assert_eq(cfd.name, "wrap__Int");
+    assert_eq(cfd.end_line, 5);
+    let cfd2 = mono_clone_fn(fd, "wrap__Int2", gs, tvs, false);
+    assert_eq(cfd2.end_line, 0);
+}

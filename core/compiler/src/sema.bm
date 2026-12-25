@@ -8,6 +8,7 @@ import sema_types
 import sema_flow
 import sema_arch
 import sema_contracts
+import sema_mono
 import typecheck
 import mir_lower
 
@@ -78,7 +79,8 @@ fn sema_diags_to_errs(diags: List<Diag>) -> List<Str> {
 }
 
 @intent("Run budget, stub, flow, capability, security, and test checks across loaded modules")
-pub fn sema_check_modules(mods: List<BmModule>, max_file_lines: Int, max_fn_lines: Int) -> SemaResult {
+pub fn sema_check_modules(mods_in: List<BmModule>, max_file_lines: Int, max_fn_lines: Int) -> SemaResult {
+    let mods = mono_specialize_mods(mods_in, [""]).mods;
     var diags: List<Diag> = [sema_seed_diag()];
     var uses_ai = false;
     var mi = 1;

@@ -36,6 +36,34 @@ bool bm_http_request(
     BmStr* out_err
 );
 
+bool bm_http_call_raw(
+    BmStr method,
+    BmStr url,
+    const BmList* headers,
+    BmStr body,
+    int32_t* out_status,
+    BmStr* out_body,
+    BmStr* out_err
+);
+
+bool bm_gcp_metadata_project_id(
+    BmStr* out_proj,
+    BmStr* out_err
+);
+
+bool bm_gcp_firestore_request(
+    BmStr method,
+    BmStr url,
+    BmStr project_id,
+    BmStr database_id,
+    BmStr auth_mode,
+    BmStr explicit_bearer,
+    BmStr body,
+    int32_t* out_status,
+    BmStr* out_body,
+    BmStr* out_err
+);
+
 typedef BmStr (*BmHttpHandlerFn)(BmStr method, BmStr path, BmStr body, void* user_ctx);
 
 bool bm_http_serve_once(

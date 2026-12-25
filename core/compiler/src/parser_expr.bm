@@ -299,7 +299,13 @@ fn p_parse_primary(p_in: Parser, allow_struct: Bool) -> PExprRes {
         let p = p_bump(p_in);
         if p_at(p, .ColonColon) { return PExprRes { p: p_fail_code(p, "E_RUST_SYNTAX", "Rust '::' path syntax is not used in Bitmunk; use '.' (or '.Variant' for enums)"), expr: .ENone }; }
         if p_at(p, .Bang) { let nxt = p_peek_at(p, 1).kind; if nxt == .LParen || nxt == .LBracket || nxt == .LBrace { return PExprRes { p: p_fail_code(p, "E_RUST_SYNTAX", p_macro_err(t.lexeme)), expr: .ENone }; } }
-        if allow_struct && p_is_upper_ident(t.lexeme) && p_at(p, .LBrace) { return p_parse_struct_lit(p, t.lexeme); }
+        if allow_struct && p_is_upper_ident(t.lexeme) {
+            if p_at(p, .LBrace) { return p_parse_struct_lit(p, t.lexeme); }
+            if p_looks_like_struct_targs(p) {
+                let tr = p_parse_type_args(p);
+                return p_parse_struct_lit(tr.p, t.lexeme + "<" + p_format_type_args(tr.types) + ">");
+            }
+        }
         return PExprRes { p: p, expr: .EIdent(t.lexeme) };
     }
     return PExprRes { p: p_fail(p_in, "unexpected token in expression: " + tok_kind_name(t.kind)), expr: .ENone };
@@ -444,6 +450,8 @@ test "parser_expr parses dot variants var par race yield and rejects Rust idioms
     assert(p_parse_expr(p_new(lex_source("race { 1, 2 } timeout(1s)").tokens)).p.ok, "race");
     assert(p_parse_expr(p_new(lex_source("Json.decode_validated<OrderRequest>(raw)").tokens)).p.ok, "generic method");
     assert(p_parse_expr(p_new(lex_source("decode<Int>(x)").tokens)).p.ok, "generic call");
+    let gsl = p_parse_expr(p_new(lex_source("OdmDoc<Wallet> { id: \"w\" }").tokens));
+    assert(gsl.p.ok && match gsl.expr { .EStructLit(sn, _) => sn == "OdmDoc<Wallet>", _ => false }, "generic struct lit");
     assert(p_parse_expr(p_new(lex_source("f\"hi {id}\"").tokens)).p.ok, "f-string");
     let h1 = p_parse_expr(p_new(lex_source("?").tokens));
     assert(h1.p.ok && match h1.expr { .EHole(n) => n == "", _ => false }, "anon hole");

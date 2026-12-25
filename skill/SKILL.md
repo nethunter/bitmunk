@@ -285,6 +285,34 @@ Prefer **Bitmunk Typed RPC** (tRPC/Connect-style) over ad-hoc REST or GraphQL fo
 - **Introspection & validating SDK**: Serve `GET /rpc/schema.json` (`rpc_schema_manifest_json`, linked from `/llms.txt`) and `GET /rpc/client.js` (`rpc_client_js`, exposing `window.rpc.call(proc, input)`, `window.rpc.procs[proc](input)`, and `window.rpc.setBearerToken(tok)`).
 - **Test header map gotcha**: Always write **`Map.new<Str, Str>()`** (never bare `Map.new()`) before `http.set_test_headers(hdrs)`.
 
+### 7.3 Typed Document ODM & GCP Firestore (`bm_odm` v0.1.0)
+
+`bm_odm` v0.1.0 (`acorn add bm_odm --allow-uses crypto,env,fs,net,secret.expose`, zero `proc` capability — 100% `bmdock` `FROM scratch` safe) provides a Convex/Drizzle-inspired typed document ODM over **GCP Firestore REST v1** (pooled HTTP/2 `h2` + native SWAR streaming wire transcoder) and an offline zero-network **Memory TDD engine** (`cache.*`):
+
+- **Imports**: `import bm_odm.types; import bm_odm.query_lint; import bm_odm.memory_engine; import bm_odm.env_auth; import bm_odm.odm;`
+- **Environment & Named Databases**:
+  - `odm_memory(database_id, test_namespace) -> OdmDb` — deterministic zero-capability offline backend for mandatory `test "..."` blocks (`odm_reset_memory(db)`, `odm_test_set_clock_ms(db, ts)`, `odm_test_inject_conflict_once(db)`).
+  - `odm_from_env(fallback_database_id) -> Result<OdmDb, Str>` — resolves `BM_ODM_BACKEND=memory` → `FIRESTORE_EMULATOR_HOST` (plain `http://`, `Bearer owner`) → live GCP Cloud Run/GCE Metadata Server singleflight ADC (`FIRESTORE_DATABASE_ID` / `firebase-applet-config.json` `.firestoreDatabaseId` for named Enterprise/Starter-Tier DBs, `GOOGLE_OAUTH_ACCESS_TOKEN` wrapped in `Secret<Str>`). Also `odm_gcp_named(proj, db)`, `odm_gcp_with_token(proj, db, secret_tok)`, `odm_emulator(host_port, proj, db)`.
+- **Collections, Envelopes & Exact Types**:
+  - `DocId` (`Str where is_valid_doc_id(self)` — blocks `/`, `.`, `..`, `__.*__`; mint via `odm_new_id()`), `TimestampMs` (`Int where self >= 0`; `odm_now_ms()`).
+  - `odm_col_typed<T>(name, ts_fields_csv, dec_fields_csv, indexes) -> OdmCol<T>` (also `odm_col<T>(name)`, `odm_col_indexed<T>(name, indexes)`, `odm_subcol<P, C>(parent, parent_id, child_name)`): captures `Json.schema<T>()`, maps `ts_fields_csv` to native Firestore RFC3339 `timestampValue`, and maps `dec_fields_csv` (`Decimal`, e.g. `19.99d`) to lossless `{"raw","sort"}` 59-byte order-preserving sort keys!
+  - `OdmDoc<T> { id, path, data: T, create_time_ms, update_time_ms, update_token }` and `OdmPage<T> { items: List<OdmDoc<T>>, next_cursor: Option<Str>, has_more: Bool }`.
+- **CRUD, Batching (Zero N+1), Index Queries & `defer` Transactions**:
+  - CRUD: `odm_get<T>(db, col, id)`, `odm_get_required<T>(db, col, id)`, `odm_get_many<T>(db, col, ids)`, **`odm_get_many_map<T>(db, col, ids) -> Result<Map<Str, OdmDoc<T>>, Str>`** (`:batchGet`), `odm_create<T>`, `odm_add<T>`, `odm_put<T>`, `odm_put_cas<T>(db, col, id, prev_token, next)`, `odm_delete<T>`.
+  - Partial transforms (`where`-validated): **`odm_patch<T>(db, col, id, [odm_inc_dec("balance", -19.99d), odm_server_time("updated_at_ms"), odm_array_union_str("tags", ["paid"])])`**.
+  - Index-bound queries (never use reserved keyword `limit` — field is `page_size`):
+    `let q = odm_with_cursor(odm_on_index("by_org_created", [odm_eq_str("org_id", org)], .Desc, 25), cursor);`
+    `let page = odm_query<Order>(db, col, q)?;` and `odm_count<Order>(db, col, filters)?` (`odm_export_indexes_json(col_id, indexes)` exports `firestore.indexes.json`).
+  - Transactions & atomic batches:
+    ```bm
+    let tx = odm_tx_begin(db)?;
+    defer { odm_tx_cleanup(tx); }
+    let w = odm_tx_get<Wallet>(tx, wallets, wid)?;
+    odm_tx_commit(tx, [odm_write_put<Wallet>(wallets, wid, next_w), odm_write_put<Order>(orders, oid, next_o)])?;
+    ```
+  - Error classification & RPC bridge: `odm_classify_err(err) -> OdmErrKind` (`.NotFound`, `.AlreadyExists`, `.Conflict`, `.Validation`, `.InvalidQuery`, `.IndexRequired`, `.PermissionDenied`, `.QuotaExhausted`, `.Transport`) and `odm_rpc_err(proc_name, err) -> Str`.
+- **4 Multi-DB Portability Seams**: (1) `OdmBackend` (`Memory`, `Emulator`, `GcpRest`), (2) `OdmDialect` (`FirestoreStrict` vs `MongoFlexible` query linter), (3) `"v1:..."` engine-neutral opaque pagination cursors (`odm_cursor_encode`/`decode`), and (4) `odm_portable_flat_collection_name("users/u1/orders") -> "users__orders"`.
+
 ## 8. Mandatory Container Packaging & Deployment (`bmdock`)
 
 Every Bitmunk service or binary container build and deployment (Cloud Run `BYOP`, Docker, OCI registries) MUST use **`bmdock`** to build a minimal, daemonless **`FROM scratch`** static musl OCI container image instead of `--no-build --base-image=osonly24` or hand-written Dockerfiles:

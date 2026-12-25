@@ -1,0 +1,326 @@
+module bm_odm.odm uses { env, fs, net, secret.expose }
+import types;
+import query_lint;
+import memory_engine;
+import env_auth;
+import firestore_json_scan;
+import firestore_codec;
+import firestore_query_codec;
+import firestore_wire;
+
+@intent("Validate and decode an OdmRawDoc into a typed OdmDoc<T> running T's where invariant")
+fn odm_decode_raw_doc<T>(raw: OdmRawDoc) -> Result<OdmDoc<T>, Str> {
+    if !is_valid_doc_id(raw.id) {
+        return .Err(odm_err_prefix(.Validation) + ": backend returned invalid DocId `" + raw.id + "`");
+    }
+    let clean_id: DocId = raw.id;
+    match Json.decode_validated<T>(Untrusted.new(raw.data_json)) {
+        .Ok(val) => {
+            return .Ok(OdmDoc<T> {
+                id: clean_id,
+                path: raw.path,
+                data: val,
+                create_time_ms: raw.create_time_ms,
+                update_time_ms: raw.update_time_ms,
+                update_token: raw.update_token,
+            });
+        },
+        .Err(err) => {
+            return .Err(odm_err_prefix(.Validation) + ": " + err);
+        },
+    }
+}
+
+@intent("Decode an optional OdmRawDoc into an optional typed OdmDoc<T>")
+fn odm_decode_opt_raw_doc<T>(raw_opt: Option<OdmRawDoc>) -> Result<Option<OdmDoc<T>>, Str> {
+    match raw_opt {
+        .Some(raw) => {
+            let doc = odm_decode_raw_doc<T>(raw)?;
+            return .Ok(.Some(doc));
+        },
+        .None => {
+            return .Ok(.None);
+        },
+    }
+}
+
+@intent("Copy a List<DocId> into a plain List<Str> for backend batch lookup")
+fn odm_doc_ids_to_strs(ids: List<DocId>) -> List<Str> {
+    var out: List<Str> = [];
+    var i = 0;
+    while i < ids.len() {
+        out.push(ids[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Construct an OdmWrite descriptor from collection metadata and operation parameters")
+fn odm_build_write_record(
+    kind: Str,
+    col_path: Str,
+    ts_csv: Str,
+    dec_csv: Str,
+    id: DocId,
+    payload_json: Str,
+    update_token: Option<Str>,
+    transforms: List<OdmTransform>,
+) -> OdmWrite {
+    return OdmWrite {
+        kind: kind,
+        col_path: col_path,
+        doc_id: id,
+        doc_path: odm_doc_path(col_path, id),
+        payload_json: payload_json,
+        ts_fields_csv: ts_csv,
+        dec_fields_csv: dec_csv,
+        update_token: update_token,
+        transforms: transforms,
+    };
+}
+
+@intent("Fetch a single validated document by ID returning None when absent")
+pub fn odm_get<T>(db: OdmDb, col: OdmCol<T>, id: DocId) -> Result<Option<OdmDoc<T>>, Str> {
+    let raw_opt = match db.backend {
+        .Memory => odm_mem_get(db, col.path, id)?,
+        .Emulator => fs_wire_get(db, col.path, id, col.ts_fields_csv)?,
+        .GcpRest => fs_wire_get(db, col.path, id, col.ts_fields_csv)?,
+    };
+    return odm_decode_opt_raw_doc<T>(raw_opt);
+}
+
+@intent("Fetch a single validated document by ID or fail with E_ODM_NOT_FOUND")
+pub fn odm_get_required<T>(db: OdmDb, col: OdmCol<T>, id: DocId) -> Result<OdmDoc<T>, Str> {
+    match odm_get<T>(db, col, id)? {
+        .Some(doc) => {
+            return .Ok(doc);
+        },
+        .None => {
+            return .Err(odm_err_prefix(.NotFound) + ": document `" + odm_doc_path(col.path, id) + "` not found");
+        },
+    }
+}
+
+@intent("Batch-fetch multiple IDs in one batchGet operation preserving caller order and found docs")
+pub fn odm_get_many<T>(db: OdmDb, col: OdmCol<T>, ids: List<DocId>) -> Result<List<OdmDoc<T>>, Str> {
+    let raw_ids = odm_doc_ids_to_strs(ids);
+    let raws = match db.backend {
+        .Memory => odm_mem_get_many(db, col.path, raw_ids)?,
+        .Emulator => fs_wire_get_many(db, col.path, raw_ids, col.ts_fields_csv)?,
+        .GcpRest => fs_wire_get_many(db, col.path, raw_ids, col.ts_fields_csv)?,
+    };
+    var out: List<OdmDoc<T>> = [];
+    var i = 0;
+    while i < raws.len() {
+        out.push(odm_decode_raw_doc<T>(raws[i])?);
+        i = i + 1;
+    }
+    return .Ok(out);
+}
+
+@intent("Batch-fetch multiple IDs into an O(1) lookup Map<Str, OdmDoc<T>> keyed by DocId")
+pub fn odm_get_many_map<T>(db: OdmDb, col: OdmCol<T>, ids: List<DocId>) -> Result<Map<Str, OdmDoc<T>>, Str> {
+    let docs = odm_get_many<T>(db, col, ids)?;
+    var out = Map.new<Str, OdmDoc<T>>();
+    var i = 0;
+    while i < docs.len() {
+        out.insert(docs[i].id, docs[i]);
+        i = i + 1;
+    }
+    return .Ok(out);
+}
+
+@intent("Insert a new validated document failing with E_ODM_ALREADY_EXISTS if id already exists")
+pub fn odm_create<T>(db: OdmDb, col: OdmCol<T>, id: DocId, data: T) -> Result<OdmDoc<T>, Str> {
+    let payload = f"{data}";
+    let raw = match db.backend {
+        .Memory => odm_mem_create(db, col.path, id, payload, col.ts_fields_csv)?,
+        .Emulator => fs_wire_create(db, col.path, id, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+        .GcpRest => fs_wire_create(db, col.path, id, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+    };
+    return odm_decode_raw_doc<T>(raw);
+}
+
+@intent("Create a new validated document with a generated collision-resistant UUIDv4 DocId")
+pub fn odm_add<T>(db: OdmDb, col: OdmCol<T>, data: T) -> Result<OdmDoc<T>, Str> {
+    let fresh_id = odm_new_id();
+    return odm_create<T>(db, col, fresh_id, data);
+}
+
+@intent("Upsert (create or full-overwrite) a validated document at id")
+pub fn odm_put<T>(db: OdmDb, col: OdmCol<T>, id: DocId, data: T) -> Result<OdmDoc<T>, Str> {
+    let payload = f"{data}";
+    let raw = match db.backend {
+        .Memory => odm_mem_put(db, col.path, id, payload, col.ts_fields_csv)?,
+        .Emulator => fs_wire_put(db, col.path, id, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+        .GcpRest => fs_wire_put(db, col.path, id, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+    };
+    return odm_decode_raw_doc<T>(raw);
+}
+
+@intent("Optimistic CAS replace succeeding only when server update_token matches prev_update_token")
+pub fn odm_put_cas<T>(
+    db: OdmDb,
+    col: OdmCol<T>,
+    id: DocId,
+    prev_update_token: Str,
+    next_data: T,
+) -> Result<OdmDoc<T>, Str> {
+    let payload = f"{next_data}";
+    let raw = match db.backend {
+        .Memory => odm_mem_put_cas(db, col.path, id, prev_update_token, payload, col.ts_fields_csv)?,
+        .Emulator => fs_wire_put_cas(db, col.path, id, prev_update_token, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+        .GcpRest => fs_wire_put_cas(db, col.path, id, prev_update_token, payload, col.ts_fields_csv, col.dec_fields_csv)?,
+    };
+    return odm_decode_raw_doc<T>(raw);
+}
+
+@intent("Apply partial field transforms and validate resulting document against T's where invariant")
+pub fn odm_patch<T>(
+    db: OdmDb,
+    col: OdmCol<T>,
+    id: DocId,
+    ops: List<OdmTransform>,
+) -> Result<OdmDoc<T>, Str> {
+    match db.backend {
+        .Memory => {
+            let prev_opt = odm_mem_get(db, col.path, id)?;
+            let updated = odm_mem_patch(db, col.path, id, ops, col.ts_fields_csv)?;
+            match odm_decode_raw_doc<T>(updated) {
+                .Ok(valid_doc) => {
+                    return .Ok(valid_doc);
+                },
+                .Err(val_err) => {
+                    match prev_opt {
+                        .Some(prev_raw) => {
+                            let _ = odm_mem_put(db, col.path, id, prev_raw.data_json, col.ts_fields_csv);
+                        },
+                        .None => {},
+                    }
+                    return .Err(val_err);
+                },
+            }
+        },
+        .Emulator => {
+            let updated = fs_wire_patch(db, col.path, id, ops, col.ts_fields_csv, col.dec_fields_csv)?;
+            return odm_decode_raw_doc<T>(updated);
+        },
+        .GcpRest => {
+            let updated = fs_wire_patch(db, col.path, id, ops, col.ts_fields_csv, col.dec_fields_csv)?;
+            return odm_decode_raw_doc<T>(updated);
+        },
+    }
+}
+
+@intent("Delete document at id returning true if it existed")
+pub fn odm_delete<T>(db: OdmDb, col: OdmCol<T>, id: DocId) -> Result<Bool, Str> {
+    return match db.backend {
+        .Memory => odm_mem_delete(db, col.path, id),
+        .Emulator => fs_wire_delete(db, col.path, id),
+        .GcpRest => fs_wire_delete(db, col.path, id),
+    };
+}
+
+@intent("Execute a validated bounded query returning a cursor-paginated OdmPage<T>")
+pub fn odm_query<T>(db: OdmDb, col: OdmCol<T>, q: OdmQuery) -> Result<OdmPage<T>, Str> {
+    let raw_page = match db.backend {
+        .Memory => odm_mem_query(db, col.path, col.schema_json, col.indexes, col.dec_fields_csv, col.ts_fields_csv, q)?,
+        .Emulator => fs_wire_query(db, col.path, col.schema_json, col.indexes, col.dec_fields_csv, col.ts_fields_csv, q)?,
+        .GcpRest => fs_wire_query(db, col.path, col.schema_json, col.indexes, col.dec_fields_csv, col.ts_fields_csv, q)?,
+    };
+    var items: List<OdmDoc<T>> = [];
+    var i = 0;
+    while i < raw_page.items.len() {
+        items.push(odm_decode_raw_doc<T>(raw_page.items[i])?);
+        i = i + 1;
+    }
+    return .Ok(OdmPage<T> {
+        items: items,
+        next_cursor: raw_page.next_cursor,
+        has_more: raw_page.has_more,
+    });
+}
+
+@intent("Count matching documents via server-side runAggregationQuery or Memory store")
+pub fn odm_count<T>(db: OdmDb, col: OdmCol<T>, filters: List<OdmFilter>) -> Result<Int, Str> {
+    return match db.backend {
+        .Memory => odm_mem_count(db, col.path, col.schema_json, col.indexes, filters),
+        .Emulator => fs_wire_count(db, col.path, col.schema_json, col.indexes, col.dec_fields_csv, col.ts_fields_csv, filters),
+        .GcpRest => fs_wire_count(db, col.path, col.schema_json, col.indexes, col.dec_fields_csv, col.ts_fields_csv, filters),
+    };
+}
+
+@intent("Stage a type-checked create write for heterogeneous atomic batch or transaction commit")
+pub fn odm_write_create<T>(col: OdmCol<T>, id: DocId, data: T) -> OdmWrite {
+    let empty_ops = List.new<OdmTransform>();
+    return odm_build_write_record("create", col.path, col.ts_fields_csv, col.dec_fields_csv, id, f"{data}", .None, empty_ops);
+}
+
+@intent("Stage a type-checked upsert put write for heterogeneous atomic batch or transaction commit")
+pub fn odm_write_put<T>(col: OdmCol<T>, id: DocId, data: T) -> OdmWrite {
+    let empty_ops = List.new<OdmTransform>();
+    return odm_build_write_record("put", col.path, col.ts_fields_csv, col.dec_fields_csv, id, f"{data}", .None, empty_ops);
+}
+
+@intent("Stage a type-checked optimistic CAS put write conditioned on prev_token")
+pub fn odm_write_put_cas<T>(col: OdmCol<T>, id: DocId, prev_token: Str, data: T) -> OdmWrite {
+    let empty_ops = List.new<OdmTransform>();
+    return odm_build_write_record("put_cas", col.path, col.ts_fields_csv, col.dec_fields_csv, id, f"{data}", .Some(prev_token), empty_ops);
+}
+
+@intent("Stage a field-transform mutation write for heterogeneous atomic batch or transaction commit")
+pub fn odm_write_transform<T>(col: OdmCol<T>, id: DocId, ops: List<OdmTransform>) -> OdmWrite {
+    return odm_build_write_record("transform", col.path, col.ts_fields_csv, col.dec_fields_csv, id, "{}", .None, ops);
+}
+
+@intent("Stage a delete write for heterogeneous atomic batch or transaction commit")
+pub fn odm_write_delete<T>(col: OdmCol<T>, id: DocId) -> OdmWrite {
+    let empty_ops = List.new<OdmTransform>();
+    return odm_build_write_record("delete", col.path, col.ts_fields_csv, col.dec_fields_csv, id, "", .None, empty_ops);
+}
+
+@intent("Atomically commit up to 500 heterogeneous writes in one documents:commit or Memory batch")
+pub fn odm_commit_writes(db: OdmDb, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    return match db.backend {
+        .Memory => odm_mem_commit_writes(db, writes),
+        .Emulator => fs_wire_commit_writes(db, writes),
+        .GcpRest => fs_wire_commit_writes(db, writes),
+    };
+}
+
+@intent("Begin a serializable read-write transaction paired with defer { odm_tx_cleanup(tx); }")
+pub fn odm_tx_begin(db: OdmDb) -> Result<OdmTx, Str> {
+    return match db.backend {
+        .Memory => odm_mem_tx_begin(db),
+        .Emulator => fs_wire_tx_begin(db),
+        .GcpRest => fs_wire_tx_begin(db),
+    };
+}
+
+@intent("Idempotently roll back and release transaction state when uncommitted (safe in LIFO defer)")
+pub fn odm_tx_cleanup(tx: OdmTx) -> Unit {
+    match tx.db.backend {
+        .Memory => { odm_mem_tx_cleanup(tx); },
+        .Emulator => { fs_wire_tx_cleanup(tx); },
+        .GcpRest => { fs_wire_tx_cleanup(tx); },
+    }
+}
+
+@intent("Read a validated document inside transaction tx recording its conflict version")
+pub fn odm_tx_get<T>(tx: OdmTx, col: OdmCol<T>, id: DocId) -> Result<Option<OdmDoc<T>>, Str> {
+    let raw_opt = match tx.db.backend {
+        .Memory => odm_mem_tx_get(tx, col.path, id)?,
+        .Emulator => fs_wire_tx_get(tx, col.path, id, col.ts_fields_csv)?,
+        .GcpRest => fs_wire_tx_get(tx, col.path, id, col.ts_fields_csv)?,
+    };
+    return odm_decode_opt_raw_doc<T>(raw_opt);
+}
+
+@intent("Commit buffered heterogeneous writes atomically under tx's read snapshot")
+pub fn odm_tx_commit(tx: OdmTx, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    return match tx.db.backend {
+        .Memory => odm_mem_tx_commit(tx, writes),
+        .Emulator => fs_wire_tx_commit(tx, writes),
+        .GcpRest => fs_wire_tx_commit(tx, writes),
+    };
+}

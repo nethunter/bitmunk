@@ -1,0 +1,346 @@
+module bm_odm.firestore_wire uses { net, secret.expose }
+import types;
+import query_lint;
+import firestore_json_scan;
+import firestore_codec;
+import firestore_query_codec;
+
+@intent("Strip any trailing slash from db.base_url")
+fn fs_docs_base(db: OdmDb) -> Str {
+    var base = db.base_url;
+    while base.len() > 0 && base.ends_with("/") {
+        base = base.slice(0, base.len() - 1);
+    }
+    return base;
+}
+
+@intent("Execute an authenticated Firestore HTTP request preserving Secret<Str> hygiene")
+fn fs_http_exec(db: OdmDb, method: Str, url: Str, body: Str) -> Result<FsHttpResp, Str> {
+    let auth_mode = match db.backend {
+        .Emulator => "emulator",
+        .GcpRest => "metadata",
+        .Memory => "",
+    };
+    if auth_mode == "" {
+        return .Err(odm_err_prefix(.Transport) + ": fs_http_exec invoked on Memory backend");
+    }
+    let raw_res = match db.bearer_override {
+        .Some(sec_tok) => {
+            yield Secret.expose(sec_tok, fn(raw_bearer: Str) -> Result<Str, Str> {
+                return http.gcp_firestore(method, url, db.project_id, db.database_id, "bearer", raw_bearer, body);
+            });
+        },
+        .None => {
+            yield http.gcp_firestore(method, url, db.project_id, db.database_id, auth_mode, "", body);
+        },
+    };
+    match raw_res {
+        .Ok(env_str) => {
+            return fs_split_http_raw(env_str);
+        },
+        .Err(net_err) => {
+            return .Err(odm_err_prefix(.Transport) + ": " + net_err);
+        },
+    }
+}
+
+@intent("Fetch a single raw document from Firestore REST v1 returning None on 404")
+pub fn fs_wire_get(db: OdmDb, col_path: Str, id: Str, ts_csv: Str) -> Result<Option<OdmRawDoc>, Str> {
+    let url = fs_docs_base(db) + "/" + fs_encode_rel_path(odm_doc_path(col_path, id));
+    let resp = fs_http_exec(db, "GET", url, "")?;
+    if resp.status == 404 {
+        return .Ok(.None);
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    let doc = fs_decode_single_doc(resp.body, ts_csv)?;
+    return .Ok(.Some(doc));
+}
+
+@intent("Batch-fetch up to N documents via chunked documents:batchGet preserving caller order")
+pub fn fs_wire_get_many(db: OdmDb, col_path: Str, ids: List<Str>, ts_csv: Str) -> Result<List<OdmRawDoc>, Str> {
+    if ids.is_empty() {
+        return .Ok([]);
+    }
+    let url = fs_docs_base(db) + ":batchGet";
+    var out: List<OdmRawDoc> = [];
+    var offset = 0;
+    let total = ids.len();
+    while offset < total {
+        var end_idx = offset + 100;
+        if end_idx > total {
+            end_idx = total;
+        }
+        var chunk: List<Str> = [];
+        var i = offset;
+        while i < end_idx {
+            chunk.push(ids[i]);
+            i = i + 1;
+        }
+        let req_body = fs_build_batch_get_json(db, col_path, chunk);
+        let resp = fs_http_exec(db, "POST", url, req_body)?;
+        if resp.status < 200 || resp.status >= 300 {
+            return .Err(fs_map_http_err(resp.status, resp.body, false));
+        }
+        let decoded_chunk = fs_decode_batch_docs(resp.body, chunk, ts_csv)?;
+        out.extend(decoded_chunk);
+        offset = end_idx;
+    }
+    return .Ok(out);
+}
+
+@intent("Create a new document via POST ?documentId= failing with E_ODM_ALREADY_EXISTS on 409")
+pub fn fs_wire_create(
+    db: OdmDb,
+    col_path: Str,
+    id: Str,
+    payload_json: Str,
+    ts_csv: Str,
+    dec_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    let url = fs_docs_base(db) + "/" + fs_encode_rel_path(col_path) + "?documentId=" + fs_pct_encode(id);
+    let body = Json.fs_encode_fields(payload_json, ts_csv, dec_csv);
+    let resp = fs_http_exec(db, "POST", url, body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    return fs_decode_single_doc(resp.body, ts_csv);
+}
+
+@intent("Full-document upsert via PATCH without updateMask replacing all document fields")
+pub fn fs_wire_put(
+    db: OdmDb,
+    col_path: Str,
+    id: Str,
+    payload_json: Str,
+    ts_csv: Str,
+    dec_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    let url = fs_docs_base(db) + "/" + fs_encode_rel_path(odm_doc_path(col_path, id));
+    let body = Json.fs_encode_fields(payload_json, ts_csv, dec_csv);
+    let resp = fs_http_exec(db, "PATCH", url, body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    return fs_decode_single_doc(resp.body, ts_csv);
+}
+
+@intent("Optimistic CAS replace via PATCH ?currentDocument.updateTime= failing with E_ODM_CONFLICT")
+pub fn fs_wire_put_cas(
+    db: OdmDb,
+    col_path: Str,
+    id: Str,
+    prev_token: Str,
+    payload_json: Str,
+    ts_csv: Str,
+    dec_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    if prev_token.trim() == "" {
+        return .Err(odm_err_prefix(.Conflict) + ": prev_update_token cannot be empty");
+    }
+    let rel = fs_encode_rel_path(odm_doc_path(col_path, id));
+    let url = fs_docs_base(db) + "/" + rel + "?currentDocument.updateTime=" + fs_pct_encode(prev_token);
+    let body = Json.fs_encode_fields(payload_json, ts_csv, dec_csv);
+    let resp = fs_http_exec(db, "PATCH", url, body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, true));
+    }
+    return fs_decode_single_doc(resp.body, ts_csv);
+}
+
+@intent("Apply atomic server transforms via documents:commit or optimistic CAS loop for IncDec")
+pub fn fs_wire_patch(
+    db: OdmDb,
+    col_path: Str,
+    id: Str,
+    ops: List<OdmTransform>,
+    ts_csv: Str,
+    dec_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    if ops.is_empty() {
+        match fs_wire_get(db, col_path, id, ts_csv)? {
+            .Some(cur) => { return .Ok(cur); },
+            .None => { return .Err(odm_err_prefix(.NotFound) + ": document not found: " + odm_doc_path(col_path, id)); },
+        }
+    }
+    if fs_has_inc_dec(ops) {
+        var attempt = 0;
+        while attempt < 4 {
+            let cur_doc = match fs_wire_get(db, col_path, id, ts_csv)? {
+                .Some(d) => d,
+                .None => { return .Err(odm_err_prefix(.NotFound) + ": document not found: " + odm_doc_path(col_path, id)); },
+            };
+            let next_json = fs_apply_ops_local_json(cur_doc.data_json, ops, odm_now_ms())?;
+            match fs_wire_put_cas(db, col_path, id, cur_doc.update_token, next_json, ts_csv, dec_csv) {
+                .Ok(saved) => { return .Ok(saved); },
+                .Err(cas_err) => {
+                    let is_conf = match odm_classify_err(cas_err) { .Conflict => true, _ => false };
+                    if !is_conf || attempt == 3 {
+                        return .Err(cas_err);
+                    }
+                },
+            }
+            attempt = attempt + 1;
+        }
+    }
+    let w = OdmWrite {
+        kind: "transform",
+        col_path: col_path,
+        doc_id: id,
+        doc_path: odm_doc_path(col_path, id),
+        payload_json: "{}",
+        ts_fields_csv: ts_csv,
+        dec_fields_csv: dec_csv,
+        update_token: .None,
+        transforms: ops,
+    };
+    let commit_body = fs_build_commit_json(db, [w], .None)?;
+    let resp = fs_http_exec(db, "POST", fs_docs_base(db) + ":commit", commit_body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    match fs_wire_get(db, col_path, id, ts_csv)? {
+        .Some(updated) => { return .Ok(updated); },
+        .None => { return .Err(odm_err_prefix(.NotFound) + ": patched document missing after commit"); },
+    }
+}
+
+@intent("Delete a document via DELETE ?currentDocument.exists=true returning true if it existed")
+pub fn fs_wire_delete(db: OdmDb, col_path: Str, id: Str) -> Result<Bool, Str> {
+    let rel = fs_encode_rel_path(odm_doc_path(col_path, id));
+    let url = fs_docs_base(db) + "/" + rel + "?currentDocument.exists=true";
+    let resp = fs_http_exec(db, "DELETE", url, "")?;
+    if resp.status == 404 {
+        return .Ok(false);
+    }
+    if resp.status >= 200 && resp.status < 300 {
+        return .Ok(true);
+    }
+    let mapped = fs_map_http_err(resp.status, resp.body, false);
+    match odm_classify_err(mapped) {
+        .NotFound => { return .Ok(false); },
+        _ => { return .Err(mapped); },
+    }
+}
+
+@intent("Validate and execute a StructuredQuery via documents:runQuery returning an OdmRawPage")
+pub fn fs_wire_query(
+    db: OdmDb,
+    col_path: Str,
+    schema_json: Str,
+    indexes: List<OdmIndex>,
+    dec_csv: Str,
+    ts_csv: Str,
+    q: OdmQuery,
+) -> Result<OdmRawPage, Str> {
+    odm_validate_query(db, col_path, schema_json, indexes, q)?;
+    let parent_leaf = fs_split_col_parent(db, col_path);
+    let body = fs_build_query_json(db, col_path, parent_leaf[1], schema_json, indexes, dec_csv, ts_csv, q)?;
+    let resp = fs_http_exec(db, "POST", parent_leaf[0] + ":runQuery", body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    return fs_decode_query_page(resp.body, schema_json, indexes, ts_csv, q);
+}
+
+@intent("Validate filters and run server-side COUNT(*) via documents:runAggregationQuery")
+pub fn fs_wire_count(
+    db: OdmDb,
+    col_path: Str,
+    schema_json: Str,
+    indexes: List<OdmIndex>,
+    dec_csv: Str,
+    ts_csv: Str,
+    filters: List<OdmFilter>,
+) -> Result<Int, Str> {
+    if !filters.is_empty() {
+        odm_validate_query(db, col_path, schema_json, indexes, odm_where(filters, [], 1))?;
+    }
+    let parent_leaf = fs_split_col_parent(db, col_path);
+    let body = fs_build_agg_count_json(db, col_path, parent_leaf[1], schema_json, dec_csv, ts_csv, filters);
+    let resp = fs_http_exec(db, "POST", parent_leaf[0] + ":runAggregationQuery", body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    return fs_parse_count_json(resp.body);
+}
+
+@intent("Atomically commit up to 500 heterogeneous writes via documents:commit")
+pub fn fs_wire_commit_writes(db: OdmDb, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    if writes.is_empty() {
+        return .Ok();
+    }
+    let body = fs_build_commit_json(db, writes, .None)?;
+    let resp = fs_http_exec(db, "POST", fs_docs_base(db) + ":commit", body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, true));
+    }
+    return .Ok();
+}
+
+@intent("Begin a Firestore readWrite transaction via documents:beginTransaction")
+pub fn fs_wire_tx_begin(db: OdmDb) -> Result<OdmTx, Str> {
+    let url = fs_docs_base(db) + ":beginTransaction";
+    let resp = fs_http_exec(db, "POST", url, "{\"options\":{\"readWrite\":{}}}")?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, false));
+    }
+    let tx_id = fs_parse_tx_id(resp.body)?;
+    cache.put("__odm_fs_tx_state", tx_id, "open");
+    return .Ok(OdmTx { db: db, tx_id: tx_id });
+}
+
+@intent("Idempotently roll back an uncommitted Firestore transaction via documents:rollback")
+pub fn fs_wire_tx_cleanup(tx: OdmTx) -> Unit {
+    if tx.tx_id.trim() == "" {
+        return;
+    }
+    let prev_state = cache.get("__odm_fs_tx_state", tx.tx_id).unwrap_or("");
+    let _ = cache.remove("__odm_fs_tx_state", tx.tx_id);
+    if prev_state == "committed" {
+        return;
+    }
+    let url = fs_docs_base(tx.db) + ":rollback";
+    let body = "{\"transaction\":" + tx.tx_id.json_quote() + "}";
+    match fs_http_exec(tx.db, "POST", url, body) {
+        .Ok(resp) => {
+            cache.put("__odm_fs_tx_last", "rollback_status", Str.from_int(resp.status));
+        },
+        .Err(err) => {
+            cache.put("__odm_fs_tx_last", "rollback_err", err);
+        },
+    }
+}
+
+@intent("Read a document inside an active Firestore transaction using URL-encoded transaction bytes")
+pub fn fs_wire_tx_get(tx: OdmTx, col_path: Str, id: Str, ts_csv: Str) -> Result<Option<OdmRawDoc>, Str> {
+    if tx.tx_id.trim() == "" {
+        return .Err(odm_err_prefix(.InvalidQuery) + ": empty transaction ID in fs_wire_tx_get");
+    }
+    let rel = fs_encode_rel_path(odm_doc_path(col_path, id));
+    let url = fs_docs_base(tx.db) + "/" + rel + "?transaction=" + fs_pct_encode(tx.tx_id);
+    let resp = fs_http_exec(tx.db, "GET", url, "")?;
+    if resp.status == 404 {
+        return .Ok(.None);
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, true));
+    }
+    let doc = fs_decode_single_doc(resp.body, ts_csv)?;
+    return .Ok(.Some(doc));
+}
+
+@intent("Commit buffered writes atomically inside tx marking tx committed before defer cleanup")
+pub fn fs_wire_tx_commit(tx: OdmTx, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    if tx.tx_id.trim() == "" {
+        return .Err(odm_err_prefix(.InvalidQuery) + ": empty transaction ID in fs_wire_tx_commit");
+    }
+    let body = fs_build_commit_json(tx.db, writes, .Some(tx.tx_id))?;
+    let resp = fs_http_exec(tx.db, "POST", fs_docs_base(tx.db) + ":commit", body)?;
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(fs_map_http_err(resp.status, resp.body, true));
+    }
+    cache.put("__odm_fs_tx_state", tx.tx_id, "committed");
+    return .Ok();
+}

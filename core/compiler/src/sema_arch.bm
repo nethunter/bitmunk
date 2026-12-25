@@ -39,7 +39,7 @@ fn sa_count_stmts(ss: List<BmStmt>) -> Int {
 pub fn sema_count_mod_nodes(m: BmModule) -> Int {
     var n = 1 + m.aliases.len() + m.structs.len() + m.enums.len();
     var fi = 1;
-    while fi < m.fns.len() { n = n + 1 + m.fns[fi].params.len() + sa_count_stmts(m.fns[fi].body); fi = fi + 1; }
+    while fi < m.fns.len() { if m.fns[fi].end_line >= m.fns[fi].start_line { n = n + 1 + m.fns[fi].params.len() + sa_count_stmts(m.fns[fi].body); } fi = fi + 1; }
     var ti = 1;
     while ti < m.tests.len() { n = n + 1 + sa_count_stmts(m.tests[ti].body); ti = ti + 1; }
     return n;

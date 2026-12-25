@@ -470,7 +470,7 @@ test "emit_c_json_val emits Score alias and struct where validators" {
     sfs.push(BmField { name: "amount", ty: .TyNamed("Decimal"), desc: "" });
     sfs.push(BmField { name: "urg", ty: .TyScore(1, 5), desc: "" });
     let st_pred: BmExpr = .EBinary(.GtEq, .EField(.EIdent("self"), "amount"), .ELitDec("0.00"));
-    m.structs.push(BmStructDecl { name: "Ticket", fields: sfs, has_where: true, where_expr: st_pred, desc: "", line: 5 });
+    m.structs.push(BmStructDecl { name: "Ticket", type_params: [""], fields: sfs, has_where: true, where_expr: st_pred, desc: "", line: 5 });
     var mods: List<BmModule> = [ast_empty_module("", "")];
     mods.push(m);
     let st = ec_build_symtab(mods);
@@ -490,7 +490,7 @@ test "emit_c_json_val emits Score alias and struct where validators" {
     m2.aliases.push(BmAliasDecl { name: "BadE", target: .TyNamed("Int"), has_where: true, where_expr: .EHole("x"), line: 2 });
     m2.aliases.push(BmAliasDecl { name: "SpecT", target: .TyNamed("Int"), has_where: true, where_expr: .ECall("is_ok", [.ENone, .EIdent("self")]), line: 3 });
     var nfs: List<BmField> = [ast_seed_field()]; nfs.push(BmField { name: "t", ty: .TyNamed("Ticket"), desc: "" });
-    m2.structs.push(BmStructDecl { name: "Outer", fields: nfs, has_where: false, where_expr: .ENone, desc: "", line: 4 });
+    m2.structs.push(BmStructDecl { name: "Outer", type_params: [""], fields: nfs, has_where: false, where_expr: .ENone, desc: "", line: 4 });
     mods.push(m2); let sb2 = StrBuf.new(); let _ = ec_val_emit_and_scan(sb2, mods, ec_build_symtab(mods)); let out2 = sb2.finish();
     assert(out2.contains("unsupported where method") && out2.contains("unsupported where expression"), "fail-closed where checks");
     assert(out2.contains("static bool __bm_fn_is_ok(int64_t);") && out2.contains("__bm_fn_is_ok((*_self))"), "spec call emitted");

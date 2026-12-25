@@ -432,7 +432,7 @@ pub fn is_valid_utf8_fast(bytes: &[u8]) -> bool {
 }
 
 #[inline(always)]
-fn scan_json_str_fast(bytes: &[u8], mut pos: usize) -> usize {
+pub(crate) fn scan_json_str_fast(bytes: &[u8], mut pos: usize) -> usize {
     #[cfg(target_endian = "little")]
     {
         const LO: u64 = 0x0101_0101_0101_0101;

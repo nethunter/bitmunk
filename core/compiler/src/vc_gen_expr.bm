@@ -29,7 +29,7 @@ fn vcg_canon_type(sb: StrBuf, ty: BmType) {
         },
         .TyStrBuf => { sb.push_str("SB"); },
         .TyByteBuf => { sb.push_str("BB"); },
-        .TyUnit => { sb.push_str("Unit"); },
+        .TyUnit => { sb.push_str("Unit"); }, .TyApp(n, ts) => { sb.push_str("A(" + n + "," + ast_type_list_key(ts) + ")"); },
     }
 }
 

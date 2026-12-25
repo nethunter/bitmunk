@@ -1,0 +1,354 @@
+module bm_odm.odm_tests uses { env, fs, net, secret.expose }
+import types;
+import query_lint;
+import memory_engine;
+import env_auth;
+import firestore_json_scan;
+import firestore_codec;
+import firestore_query_codec;
+import firestore_wire;
+import odm;
+
+@desc("Test invoice status unit enum")
+enum OdmTestStatus {
+    @desc("Open invoice")
+    Open,
+    @desc("Paid invoice")
+    Paid,
+    @desc("Voided invoice")
+    Void,
+}
+
+@intent("Test wallet struct with exact Decimal where invariant")
+struct OdmTestWallet {
+    pub org_id: DocId,
+    pub balance: Decimal,
+    pub updated_at_ms: TimestampMs,
+} where self.balance >= 0.00d
+
+@intent("Test invoice struct with unit enum, Decimal, List<Str>, Option<Str>, and TimestampMs")
+struct OdmTestInvoice {
+    pub org_id: DocId,
+    pub status: OdmTestStatus,
+    pub amount: Decimal,
+    pub memo: Option<Str>,
+    pub tags: List<Str>,
+    pub views: Int,
+    pub created_at_ms: TimestampMs,
+} where self.amount > 0.00d
+
+@intent("Build typed wallets test collection")
+fn odm_t_wallets_col() -> OdmCol<OdmTestWallet> {
+    let empty_idx = List.new<OdmIndex>();
+    return odm_col_typed<OdmTestWallet>("wallets", "updated_at_ms", "balance", empty_idx);
+}
+
+@intent("Build typed invoices test collection with composite index")
+fn odm_t_invoices_col() -> OdmCol<OdmTestInvoice> {
+    let idx = odm_index3("by_org_status_created", "org_id", .Asc, "status", .Asc, "created_at_ms", .Desc);
+    return odm_col_typed<OdmTestInvoice>("invoices", "created_at_ms", "amount", [idx]);
+}
+
+test "firestore_codec and firestore_json_scan percent-encoding, field quoting, error classification, and batch/doc/commit codecs" {
+    assert_eq(fs_pct_encode("Ab+12/34== #?"), "Ab%2B12%2F34%3D%3D%20%23%3F");
+    assert_eq(fs_encode_rel_path("users/u 1/orders/o+2"), "users/u%201/orders/o%2B2");
+    assert_eq(fs_quote_field_path("profile.2026-q4.a`b.__name__"), "profile.`2026-q4`.`a\\`b`.__name__");
+
+    let split_ok = fs_split_http_raw("200\n{\"ok\":true}");
+    match split_ok {
+        .Ok(r) => {
+            assert_eq(r.status, 200);
+            assert_eq(r.body, "{\"ok\":true}");
+        },
+        .Err(e) => { assert(false, e); },
+    }
+    assert(fs_split_http_raw("malformed").is_err());
+
+    let emu_db = odm_emulator("127.0.0.1:8080", "proj-a", "named-ent");
+    assert_eq(fs_res_name(emu_db, "orders", "o1"), "projects/proj-a/databases/named-ent/documents/orders/o1");
+    let root_pl = fs_split_col_parent(emu_db, "orders");
+    assert_eq(root_pl[0], "http://127.0.0.1:8080/v1/projects/proj-a/databases/named-ent/documents");
+    assert_eq(root_pl[1], "orders");
+    let sub_pl = fs_split_col_parent(emu_db, "users/u 1/orders");
+    assert_eq(sub_pl[0], "http://127.0.0.1:8080/v1/projects/proj-a/databases/named-ent/documents/users/u%201");
+    assert_eq(sub_pl[1], "orders");
+
+    assert_eq(odm_classify_err(fs_map_http_err(404, "{\"error\":{\"code\":404,\"status\":\"NOT_FOUND\",\"message\":\"no doc\"}}", false)), .NotFound);
+    assert_eq(odm_classify_err(fs_map_http_err(409, "{\"error\":{\"code\":409,\"status\":\"ALREADY_EXISTS\",\"message\":\"dup\"}}", false)), .AlreadyExists);
+    assert_eq(odm_classify_err(fs_map_http_err(409, "{\"error\":{\"code\":409,\"status\":\"ABORTED\",\"message\":\"tx contention\"}}", false)), .Conflict);
+    assert_eq(odm_classify_err(fs_map_http_err(400, "{\"error\":{\"code\":400,\"status\":\"FAILED_PRECONDITION\",\"message\":\"stored version mismatch\"}}", true)), .Conflict);
+    let idx_err = fs_map_http_err(
+        400,
+        "[{\"error\":{\"code\":400,\"status\":\"FAILED_PRECONDITION\",\"message\":\"The query requires an index. You can create it here: https://console.firebase.google.com/v1/r/project/p/firestore/indexes?create_composite=abc\"}}]",
+        false,
+    );
+    assert_eq(odm_classify_err(idx_err), .IndexRequired);
+    assert(idx_err.contains("https://console.firebase.google.com/"));
+    assert_eq(odm_classify_err(fs_map_http_err(400, "{\"error\":{\"code\":400,\"status\":\"INVALID_ARGUMENT\",\"message\":\"bad filter\"}}", false)), .InvalidQuery);
+    assert_eq(odm_classify_err(fs_map_http_err(403, "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\",\"message\":\"denied\"}}", false)), .PermissionDenied);
+    assert_eq(odm_classify_err(fs_map_http_err(429, "{\"error\":{\"code\":429,\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"quota\"}}", false)), .QuotaExhausted);
+    assert_eq(odm_classify_err(fs_map_http_err(503, "upstream unavailable", false)), .Transport);
+
+    let fs_doc = "{\"name\":\"projects/proj-a/databases/named-ent/documents/wallets/w1\","
+        + "\"fields\":{\"org_id\":{\"stringValue\":\"acme\"},\"balance\":{\"mapValue\":{\"fields\":{\"raw\":{\"stringValue\":\"19.99\"},\"sort\":{\"stringValue\":\""
+        + Json.fs_decimal_sort_key("19.99")
+        + "\"}}}},\"updated_at_ms\":{\"timestampValue\":\"2023-11-14T22:13:20.000000Z\"}},"
+        + "\"createTime\":\"2023-11-14T22:13:20.000000Z\",\"updateTime\":\"2023-11-14T22:13:21.500000Z\"}";
+    match fs_decode_single_doc(fs_doc, "updated_at_ms") {
+        .Ok(rd) => {
+            assert_eq(rd.id, "w1");
+            assert_eq(rd.update_token, "2023-11-14T22:13:21.500000Z");
+            assert(rd.data_json.contains("\"19.99\""));
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let batch_req = fs_build_batch_get_json(emu_db, "wallets", ["w1", "w2"]);
+    assert(batch_req.contains("wallets/w1") && batch_req.contains("wallets/w2"));
+    let batch_resp = "[{\"missing\":\"projects/proj-a/databases/named-ent/documents/wallets/w_missing\",\"readTime\":\"2023-11-14T22:13:22Z\"},"
+        + "{\"found\":" + fs_doc + ",\"readTime\":\"2023-11-14T22:13:22Z\"}]";
+    match fs_decode_batch_docs(batch_resp, ["w_missing", "w1", "w1"], "updated_at_ms") {
+        .Ok(bdocs) => {
+            assert_eq(bdocs.len(), 1);
+            assert_eq(bdocs[0].id, "w1");
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    assert_eq(fs_parse_tx_id("{\"transaction\":\"Tx+Base64/Id==\"}").unwrap_or(""), "Tx+Base64/Id==");
+    assert(fs_parse_tx_id("{}").is_err());
+
+    let local_ops = [
+        odm_set_str("org_id", "beta"),
+        odm_inc_dec("balance", 5.01d),
+        odm_inc_int("views", 3),
+        odm_set_bool("active", true),
+        odm_unset("memo"),
+        odm_server_time("updated_at_ms"),
+        odm_array_union_str("tags", ["a", "b"]),
+        odm_array_remove_str("tags", ["a"]),
+    ];
+    assert(fs_has_inc_dec(local_ops));
+    match fs_apply_ops_local_json("{\"org_id\":\"acme\",\"balance\":\"19.99\",\"views\":2,\"tags\":[\"a\"]}", local_ops, 1700000099000) {
+        .Ok(mut_json) => {
+            let em = fs_json_obj_entries(mut_json);
+            assert_eq(fs_json_unquote_str(em.get("balance").unwrap_or("")), "25.00");
+            assert_eq(em.get("views").unwrap_or(""), "5");
+            assert_eq(em.get("tags").unwrap_or(""), "[\"b\"]");
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let wcol = odm_t_wallets_col();
+    let icol = odm_t_invoices_col();
+    let w1 = odm_write_create<OdmTestWallet>(wcol, "w1", OdmTestWallet { org_id: "acme", balance: 50.00d, updated_at_ms: 1700000000000 });
+    let w2 = odm_write_put_cas<OdmTestWallet>(wcol, "w2", "2023-11-14T22:13:21Z", OdmTestWallet { org_id: "acme", balance: 10.00d, updated_at_ms: 1700000000000 });
+    let w3 = odm_write_transform<OdmTestInvoice>(icol, "inv1", [
+        odm_set_str("org_id", "acme"),
+        odm_set_dec("amount", 42.50d),
+        odm_set_int("created_at_ms", 1700000000000),
+        odm_inc_int("views", 1),
+        odm_server_time("created_at_ms"),
+        odm_array_union_str("tags", ["vip"]),
+        odm_array_remove_str("tags", ["old"]),
+    ]);
+    let w4 = odm_write_transform<OdmTestInvoice>(icol, "inv2", [odm_inc_int("views", 2)]);
+    let w5 = odm_write_delete<OdmTestInvoice>(icol, "inv3");
+    match fs_build_commit_json(emu_db, [w1, w2, w3, w4, w5], .Some("Tx+1==")) {
+        .Ok(cjson) => {
+            assert(cjson.contains("\"exists\":false"));
+            assert(cjson.contains("\"updateTime\":\"2023-11-14T22:13:21Z\""));
+            assert(cjson.contains("\"setToServerValue\":\"REQUEST_TIME\""));
+            assert(cjson.contains("\"appendMissingElements\""));
+            assert(cjson.contains("\"transaction\":\"Tx+1==\""));
+        },
+        .Err(e) => { assert(false, e); },
+    }
+}
+
+test "firestore_query_codec StructuredQuery, Decimal .sort, unit-enum .tag, startAt cursor, and runAggregationQuery" {
+    let emu_db = odm_emulator("127.0.0.1:8080", "proj-q", "named-q");
+    let icol = odm_t_invoices_col();
+    assert(fs_is_unit_enum_field(icol.schema_json, "status"));
+    assert_eq(fs_wire_field_path("status", icol.schema_json, icol.dec_fields_csv), "status.tag");
+    assert_eq(fs_wire_field_path("amount", icol.schema_json, icol.dec_fields_csv), "amount.sort");
+
+    let cur = odm_cursor_encode("[1700000002000]", "inv_2");
+    let q = odm_with_cursor(
+        odm_on_index(
+            "by_org_status_created",
+            [odm_eq_str("org_id", "acme"), odm_eq_str("status", "Open")],
+            .Desc,
+            1,
+        ),
+        .Some(cur),
+    );
+    match fs_build_query_json(emu_db, icol.path, "invoices", icol.schema_json, icol.indexes, icol.dec_fields_csv, icol.ts_fields_csv, q) {
+        .Ok(qjson) => {
+            assert(qjson.contains("\"fieldPath\":\"status.tag\""));
+            assert(qjson.contains("\"fieldPath\":\"created_at_ms\""));
+            assert(qjson.contains("\"fieldPath\":\"__name__\""));
+            assert(qjson.contains("\"startAt\""));
+            assert(qjson.contains("\"before\":false"));
+            assert(qjson.contains("\"limit\":2"));
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let q_null = odm_where([odm_is_null("memo"), odm_gte_dec("amount", 9.99d)], [odm_asc("amount")], 5);
+    match fs_build_query_json(emu_db, icol.path, "invoices", icol.schema_json, icol.indexes, icol.dec_fields_csv, icol.ts_fields_csv, q_null) {
+        .Ok(qn) => {
+            assert(qn.contains("\"unaryFilter\"") && qn.contains("\"IS_NULL\""));
+            assert(qn.contains("\"fieldPath\":\"amount.sort\""));
+            assert(qn.contains(Json.fs_decimal_sort_key("9.99")));
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let empty_q_resp = "[{\"readTime\":\"2026-12-23T15:00:00Z\"}]";
+    match fs_decode_query_page(empty_q_resp, icol.schema_json, icol.indexes, icol.ts_fields_csv, q) {
+        .Ok(ep) => {
+            assert_eq(ep.items.len(), 0);
+            assert(!ep.has_more);
+            assert(ep.next_cursor.is_none());
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let agg_req = fs_build_agg_count_json(emu_db, icol.path, "invoices", icol.schema_json, icol.dec_fields_csv, icol.ts_fields_csv, [odm_eq_str("status", "Open")]);
+    assert(agg_req.contains("\"structuredAggregationQuery\"") && agg_req.contains("\"status.tag\""));
+    let agg_resp = "[{\"result\":{\"aggregateFields\":{\"cnt\":{\"integerValue\":\"17\"}}},\"readTime\":\"2026-12-23T15:00:00Z\"}]";
+    assert_eq(fs_parse_count_json(agg_resp).unwrap_or(0), 17);
+    assert_eq(fs_parse_count_json("[{\"readTime\":\"2026-12-23T15:00:00Z\"}]").unwrap_or(-1), 0);
+
+    assert_eq(fs_wire_get_many(emu_db, "invoices", List.new<Str>(), "").unwrap_or([]).len(), 0);
+    assert(fs_wire_commit_writes(emu_db, List.new<OdmWrite>()).is_ok());
+    fs_wire_tx_cleanup(OdmTx { db: emu_db, tx_id: "" });
+    assert(fs_wire_put_cas(emu_db, "invoices", "i1", "", "{}", "", "").is_err());
+}
+
+test "odm generic typed end-to-end CRUD, batchGet, CAS, where-guarded patch, index pagination, count, and transactions" {
+    let db = odm_memory("billing-enterprise", "odm_e2e_suite");
+    odm_reset_memory(db);
+    odm_test_set_clock_ms(db, 1700000000000);
+    let wcol = odm_t_wallets_col();
+    let icol = odm_t_invoices_col();
+
+    let w_res = odm_create<OdmTestWallet>(db, wcol, "w_acme", OdmTestWallet {
+        org_id: "acme",
+        balance: 100.00d,
+        updated_at_ms: 1700000000000,
+    });
+    assert(w_res.is_ok());
+    let dup_res = odm_create<OdmTestWallet>(db, wcol, "w_acme", OdmTestWallet {
+        org_id: "acme",
+        balance: 10.00d,
+        updated_at_ms: 1700000000000,
+    });
+    assert_eq(odm_classify_err(match dup_res { .Ok(_) => "", .Err(e) => e }), .AlreadyExists);
+
+    let auto_doc = odm_add<OdmTestWallet>(db, wcol, OdmTestWallet {
+        org_id: "beta",
+        balance: 25.00d,
+        updated_at_ms: 1700000000000,
+    });
+    assert(auto_doc.is_ok());
+    let auto_id = match auto_doc { .Ok(d) => d.id, .Err(_) => "missing" };
+
+    let put_doc = odm_put<OdmTestWallet>(db, wcol, "w_gamma", OdmTestWallet {
+        org_id: "gamma",
+        balance: 50.00d,
+        updated_at_ms: 1700000000000,
+    });
+    let gamma_tok = match put_doc { .Ok(d) => d.update_token, .Err(_) => "" };
+    assert(odm_put_cas<OdmTestWallet>(db, wcol, "w_gamma", "stale_tok", OdmTestWallet {
+        org_id: "gamma",
+        balance: 60.00d,
+        updated_at_ms: 1700000000000,
+    }).is_err());
+    assert(odm_put_cas<OdmTestWallet>(db, wcol, "w_gamma", gamma_tok, OdmTestWallet {
+        org_id: "gamma",
+        balance: 60.00d,
+        updated_at_ms: 1700000000000,
+    }).is_ok());
+
+    let bad_patch = odm_patch<OdmTestWallet>(db, wcol, "w_gamma", [odm_inc_dec("balance", -500.00d)]);
+    assert_eq(odm_classify_err(match bad_patch { .Ok(_) => "", .Err(e) => e }), .Validation);
+    match odm_get_required<OdmTestWallet>(db, wcol, "w_gamma") {
+        .Ok(restored) => { assert(restored.data.balance == 60.00d); },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let many = odm_get_many<OdmTestWallet>(db, wcol, ["w_gamma", "missing_id", "w_acme"]);
+    match many {
+        .Ok(xs) => {
+            assert_eq(xs.len(), 2);
+            assert_eq(xs[0].id, "w_gamma");
+            assert_eq(xs[1].id, "w_acme");
+        },
+        .Err(e) => { assert(false, e); },
+    }
+    let mmap = odm_get_many_map<OdmTestWallet>(db, wcol, ["w_acme", auto_id]);
+    match mmap {
+        .Ok(m) => { assert_eq(m.len(), 2); },
+        .Err(e) => { assert(false, e); },
+    }
+    assert(odm_delete<OdmTestWallet>(db, wcol, auto_id).unwrap_or(false));
+    assert(!odm_delete<OdmTestWallet>(db, wcol, auto_id).unwrap_or(true));
+    match odm_get<OdmTestWallet>(db, wcol, auto_id) {
+        .Ok(opt_d) => { assert(opt_d.is_none()); },
+        .Err(e) => { assert(false, e); },
+    }
+
+    let b_writes = [
+        odm_write_create<OdmTestInvoice>(icol, "inv_1", OdmTestInvoice {
+            org_id: "acme", status: .Open, amount: 9.99d, memo: .None, tags: ["q4"], views: 0, created_at_ms: 1700000001000,
+        }),
+        odm_write_put<OdmTestInvoice>(icol, "inv_2", OdmTestInvoice {
+            org_id: "acme", status: .Open, amount: 30.01d, memo: .Some("rush"), tags: ["q4"], views: 1, created_at_ms: 1700000002000,
+        }),
+    ];
+    assert(odm_commit_writes(db, b_writes).is_ok());
+    assert_eq(odm_count<OdmTestInvoice>(db, icol, [odm_eq_str("org_id", "acme")]).unwrap_or(0), 2);
+
+    let q1 = odm_on_index("by_org_status_created", [odm_eq_str("org_id", "acme"), odm_eq_str("status", "Open")], .Desc, 1);
+    match odm_query<OdmTestInvoice>(db, icol, q1) {
+        .Ok(p1) => {
+            assert_eq(p1.items.len(), 1);
+            assert_eq(p1.items[0].id, "inv_2");
+            assert(p1.has_more);
+            match odm_query<OdmTestInvoice>(db, icol, odm_with_cursor(q1, p1.next_cursor)) {
+                .Ok(p2) => {
+                    assert_eq(p2.items.len(), 1);
+                    assert_eq(p2.items[0].id, "inv_1");
+                    assert(!p2.has_more);
+                },
+                .Err(e2) => { assert(false, e2); },
+            }
+        },
+        .Err(e1) => { assert(false, e1); },
+    }
+
+    match odm_tx_begin(db) {
+        .Ok(tx) => {
+            defer { odm_tx_cleanup(tx); }
+            let tw = odm_tx_get<OdmTestWallet>(tx, wcol, "w_acme");
+            let ti = odm_tx_get<OdmTestInvoice>(tx, icol, "inv_1");
+            assert(tw.is_ok() && ti.is_ok());
+            let tx_writes = [
+                odm_write_put<OdmTestWallet>(wcol, "w_acme", OdmTestWallet {
+                    org_id: "acme", balance: 90.01d, updated_at_ms: 1700000009000,
+                }),
+                odm_write_put<OdmTestInvoice>(icol, "inv_1", OdmTestInvoice {
+                    org_id: "acme", status: .Paid, amount: 9.99d, memo: .Some("paid"), tags: ["q4", "settled"], views: 1, created_at_ms: 1700000001000,
+                }),
+            ];
+            assert(odm_tx_commit(tx, tx_writes).is_ok());
+        },
+        .Err(te) => { assert(false, te); },
+    }
+    match odm_get_required<OdmTestWallet>(db, wcol, "w_acme") {
+        .Ok(final_w) => { assert(final_w.data.balance == 90.01d); },
+        .Err(e) => { assert(false, e); },
+    }
+}

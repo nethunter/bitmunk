@@ -1,0 +1,21 @@
+module bm_odm.lib uses { env, fs, net, secret.expose }
+import types;
+import query_lint;
+import memory_eval;
+import memory_engine;
+import env_auth;
+import firestore_json_scan;
+import firestore_codec;
+import firestore_query_codec;
+import firestore_wire;
+import odm;
+import odm_tests;
+
+@intent("Return package version label for bm_odm")
+pub fn odm_version() -> Str {
+    return "bm_odm/0.1.0";
+}
+
+test "odm_version returns expected package version label" {
+    assert_eq(odm_version(), "bm_odm/0.1.0");
+}

@@ -108,6 +108,22 @@ fi
 for hdr in "${HEADERS[@]}"; do
   cp "${INC_DIR}/${hdr}" "${PKG_DIR}/include/${hdr}"
 done
+if [[ -d "packages" ]]; then
+  mkdir -p "${PKG_DIR}/packages"
+  for pkg_dir in packages/*; do
+    if [[ -d "$pkg_dir" && -f "${pkg_dir}/acorn.bm" ]]; then
+      pkg_name="$(basename "$pkg_dir")"
+      mkdir -p "${PKG_DIR}/packages/${pkg_name}"
+      cp "${pkg_dir}/acorn.bm" "${PKG_DIR}/packages/${pkg_name}/acorn.bm"
+      if [[ -f "${pkg_dir}/acorn.lock.json" ]]; then
+        cp "${pkg_dir}/acorn.lock.json" "${PKG_DIR}/packages/${pkg_name}/acorn.lock.json"
+      fi
+      if [[ -d "${pkg_dir}/src" ]]; then
+        cp -R "${pkg_dir}/src" "${PKG_DIR}/packages/${pkg_name}/src"
+      fi
+    fi
+  done
+fi
 cp "README.md" "${PKG_DIR}/README.md"
 if [[ -f "CHANGELOG.md" ]]; then
   cp "CHANGELOG.md" "${PKG_DIR}/CHANGELOG.md"

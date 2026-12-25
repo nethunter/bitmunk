@@ -319,7 +319,7 @@ fn tc_issues_sig(iss: List<SemaIssue>) -> Str {
 @intent("Build a three-variant Color enum declaration for exhaustiveness tests")
 fn tc_test_enum() -> BmEnumDecl {
     var vs: List<BmVariant> = [ast_seed_variant(), BmVariant { name: "Red", fields: [.TyUnit], desc: "" }, BmVariant { name: "Green", fields: [.TyUnit], desc: "" }, BmVariant { name: "Blue", fields: [.TyUnit], desc: "" }];
-    return BmEnumDecl { name: "Color", variants: vs, desc: "", line: 1 };
+    return BmEnumDecl { name: "Color", type_params: [""], variants: vs, desc: "", line: 1 };
 }
 
 test "typecheck detects non-exhaustive matches on Bool, Option, Result, and enum" {
@@ -347,7 +347,7 @@ test "typecheck detects non-exhaustive matches on Bool, Option, Result, and enum
 
 test "typecheck detects arity, op, condition, return, and wrapped-field mismatches" {
     var m = ast_empty_module("tc", "tc.bm");
-    m.structs.push(BmStructDecl { name: "Req", fields: [ast_seed_field(), BmField { name: "raw", ty: .TyUntrusted(.TyNamed("Str")), desc: "" }, BmField { name: "tok", ty: .TySecret(.TyNamed("Str")), desc: "" }], has_where: false, where_expr: .ENone, desc: "", line: 1 });
+    m.structs.push(BmStructDecl { name: "Req", type_params: [""], fields: [ast_seed_field(), BmField { name: "raw", ty: .TyUntrusted(.TyNamed("Str")), desc: "" }, BmField { name: "tok", ty: .TySecret(.TyNamed("Str")), desc: "" }], has_where: false, where_expr: .ENone, desc: "", line: 1 });
     var cal = ast_seed_fn(); cal.name = "take_str"; cal.start_line = 2; cal.params.push(BmParam { name: "s", ty: .TyNamed("Str") }); cal.ret_ty = .TyUnit; cal.body.push(.SReturn(false, .ENone));
     var f = ast_seed_fn(); f.name = "bad"; f.start_line = 3; f.ret_ty = .TyNamed("Str"); f.params.push(BmParam { name: "req", ty: .TyNamed("Req") });
     f.body.push(.SExpr(.ECall("take_str", [.ENone, .ELitStr("a"), .ELitStr("b")]), true));

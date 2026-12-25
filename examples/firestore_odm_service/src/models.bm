@@ -1,0 +1,149 @@
+module models uses {}
+import bm_odm.odm;
+
+@desc("Lifecycle status of a customer order")
+pub enum OrderStatus {
+    @desc("Awaiting wallet settlement")
+    Pending,
+    @desc("Settled atomically from tenant wallet")
+    Paid,
+    @desc("Cancelled prior to settlement")
+    Cancelled,
+}
+
+@intent("Tenant ledger wallet with exact 128-bit Decimal balance and non-negative invariant")
+pub struct Wallet {
+    @desc("Owning tenant ID")
+    pub tenant_id: DocId,
+    @desc("Human display name for the wallet holder")
+    pub owner_name: Str,
+    @desc("Exact available balance in USD")
+    pub balance: Decimal,
+    @desc("Last mutation timestamp in Unix milliseconds")
+    pub updated_at_ms: TimestampMs,
+} where self.balance >= 0.00d && self.owner_name.trim() != ""
+
+@intent("Customer order stored in Firestore with positive Decimal total invariant")
+pub struct Order {
+    @desc("Owning tenant ID")
+    pub tenant_id: DocId,
+    @desc("Funding wallet document ID")
+    pub wallet_id: DocId,
+    @desc("Current settlement status")
+    pub status: OrderStatus,
+    @desc("Exact order total in USD")
+    pub total: Decimal,
+    @desc("Audit and workflow tags")
+    pub tags: List<Str>,
+    @desc("Creation timestamp in Unix milliseconds")
+    pub created_at_ms: TimestampMs,
+} where self.total > 0.00d
+
+@intent("Typed RPC request to create a new tenant wallet")
+pub struct CreateWalletReq {
+    pub wallet_id: DocId,
+    pub tenant_id: DocId,
+    pub owner_name: Str,
+    pub initial_balance: Decimal,
+} where self.initial_balance >= 0.00d && self.owner_name.trim() != ""
+
+@intent("Typed RPC request to credit or debit a wallet balance via atomic patch")
+pub struct AdjustWalletReq {
+    pub wallet_id: DocId,
+    pub delta: Decimal,
+}
+
+@intent("Typed RPC response view of a tenant wallet")
+pub struct WalletView {
+    pub wallet_id: DocId,
+    pub tenant_id: DocId,
+    pub owner_name: Str,
+    pub balance: Decimal,
+    pub update_token: Str,
+}
+
+@intent("Typed RPC request to place a new pending order")
+pub struct PlaceOrderReq {
+    pub order_id: DocId,
+    pub tenant_id: DocId,
+    pub wallet_id: DocId,
+    pub total: Decimal,
+    pub tags: List<Str>,
+} where self.total > 0.00d
+
+@intent("Typed RPC request to settle a pending order from a wallet atomically")
+pub struct PayOrderReq {
+    pub order_id: DocId,
+    pub wallet_id: DocId,
+}
+
+@intent("Typed RPC request to cancel a pending order before settlement")
+pub struct CancelOrderReq {
+    pub order_id: DocId,
+}
+
+@intent("Typed RPC request to list orders using the composite tenant+status+created index")
+pub struct ListOrdersReq {
+    pub tenant_id: DocId,
+    pub status: Str,
+    pub page_size: Int,
+    pub cursor: Option<Str>,
+} where self.page_size >= 1 && self.page_size <= 100
+
+@intent("Order view enriched via batchGet wallet lookup without N+1 queries")
+pub struct EnrichedOrderView {
+    pub order_id: DocId,
+    pub tenant_id: DocId,
+    pub wallet_id: DocId,
+    pub status: OrderStatus,
+    pub total: Decimal,
+    pub wallet_owner: Str,
+    pub wallet_balance: Decimal,
+    pub tags: List<Str>,
+    pub created_at_ms: TimestampMs,
+}
+
+@intent("Paginated response of wallet-enriched orders with server-side count")
+pub struct EnrichedOrdersPage {
+    pub items: List<EnrichedOrderView>,
+    pub next_cursor: Option<Str>,
+    pub has_more: Bool,
+    pub total_matching: Int,
+}
+
+@intent("Declare typed wallets collection mapping updated_at_ms and exact Decimal balance")
+pub fn ledger_wallets_col() -> OdmCol<Wallet> {
+    let empty_idx = List.new<OdmIndex>();
+    return odm_col_typed<Wallet>("wallets", "updated_at_ms", "balance", empty_idx);
+}
+
+@intent("Declare typed orders collection with composite index on tenant_id + status + created_at_ms")
+pub fn ledger_orders_col() -> OdmCol<Order> {
+    let idx = odm_index3(
+        "by_tenant_status_created",
+        "tenant_id", .Asc,
+        "status", .Asc,
+        "created_at_ms", .Desc,
+    );
+    return odm_col_typed<Order>("orders", "created_at_ms", "total", [idx]);
+}
+
+@intent("Project a stored OdmDoc<Wallet> into a public WalletView DTO")
+pub fn wallet_to_view(doc: OdmDoc<Wallet>) -> WalletView {
+    return WalletView {
+        wallet_id: doc.id,
+        tenant_id: doc.data.tenant_id,
+        owner_name: doc.data.owner_name,
+        balance: doc.data.balance,
+        update_token: doc.update_token,
+    };
+}
+
+test "models collection descriptors bind schemas, type hints, and composite index" {
+    let wc = ledger_wallets_col();
+    let oc = ledger_orders_col();
+    assert_eq(wc.path, "wallets");
+    assert_eq(wc.dec_fields_csv, "balance");
+    assert_eq(oc.indexes.len(), 1);
+    assert_eq(oc.indexes[0].name, "by_tenant_status_created");
+}

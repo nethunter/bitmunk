@@ -96,6 +96,13 @@ fn ac_core_packages() -> List<AcornPkg> {
         "pub fn greeting_template(name: Str) -> Interp {\n    return html\"<h1>Hello {escape_html(name)}</h1>\";\n}",
         101, 13, 2225,
     );
+    let p_odm = ac_mk_pkg(
+        "bm_odm", "0.1.0",
+        "Typed document ODM for GCP Firestore REST v1 (named DBs, Metadata ADC, exact Decimal sort keys, defer transactions) with offline Memory TDD engine and multi-DB-ready core.",
+        "data", "crypto,env,fs,net,secret.expose", "", "none",
+        "let page = odm_query<Order>(db, orders_col(), odm_on_index(\"by_org_created\", [odm_eq_str(\"org_id\", org)], .Desc, 25))?;",
+        118, 12, 3890,
+    );
     let p5 = ac_mk_pkg(
         "web_primitives_poc", "0.1.0",
         "End-to-end Laravel-enabling showcase combining Decimal billing, defer cleanup, and par_map.",
@@ -110,7 +117,7 @@ fn ac_core_packages() -> List<AcornPkg> {
         "let batch = par {\n    route_dec: decide<Queue>(ctx, \"Which queue owns this ticket?\"),\n    urg_dec: decide<Score<1, 5>>(ctx, \"Urgency 1 to 5?\"),\n} timeout(10s);",
         14, 5, 290,
     );
-    return [p1, p2, p3, p4, p5, p6];
+    return [p1, p2, p3, p4, p_odm, p5, p6];
 }
 
 @intent("Return formal verification core and example packages")
@@ -297,8 +304,9 @@ pub fn verify_policy_json(raw: Untrusted<Str>) -> Str {
 
 test "acorn catalog includes bm_json, filters, computes merkle, and verifies policy ceilings" {
     let all = search_packages_json("", "all", false);
-    assert(all.contains("\"matched\":14"));
+    assert(all.contains("\"matched\":15"));
     assert(all.contains("bm_json"));
+    assert(all.contains("bm_odm"));
     assert(all.contains("bmdock"));
     assert(all.contains("bitmunk-core"));
     assert(all.contains("verified_triage_core"));

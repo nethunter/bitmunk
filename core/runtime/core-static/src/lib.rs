@@ -1,7 +1,9 @@
 //! Slim core static library (`libbitmunk_core.a`) for Bitmunk (.bm).
 //! Includes `bm-core`, `bm-os`, and `bm-crypto` (zero tokio, reqwest, rustls, HTTP, M:N scheduler, or AI).
 
-pub use bm_core::{gzip, types_rt};
+pub use bm_core::{cache_rt, firestore_rt, gzip, types_rt};
+pub use bm_core::cache_rt::*;
+pub use bm_core::firestore_rt::*;
 pub use bm_core::gzip::*;
 pub use bm_core::types_rt::*;
 pub use bm_crypto::{

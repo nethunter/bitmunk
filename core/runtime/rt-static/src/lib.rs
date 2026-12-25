@@ -1,7 +1,9 @@
 //! Full runtime static library (`libbitmunk_rt.a`) for Bitmunk (.bm).
 //! Combines `bm-core`, `bm-os`, `bm-crypto`, and `bm-net`.
 
-pub use bm_core::{gzip, types_rt};
+pub use bm_core::{cache_rt, firestore_rt, gzip, types_rt};
+pub use bm_core::cache_rt::*;
+pub use bm_core::firestore_rt::*;
 pub use bm_core::gzip::*;
 pub use bm_core::types_rt::*;
 pub use bm_crypto::{

@@ -1,0 +1,158 @@
+module main uses { io, env, fs, net, crypto, secret.expose }
+import bm_odm.odm;
+import bm_web_kit.http;
+import models;
+import ledger;
+import router;
+
+@intent("Format the startup discovery banner with database ID and Typed RPC endpoints")
+fn startup_banner(host: Str, port: Int, db: OdmDb) -> Str {
+    let base = "http://" + host + ":" + Str.from_int(port);
+    return "firestore_odm_service listening on "
+        + base
+        + " (db="
+        + db.database_id
+        + " health="
+        + base
+        + "/healthz schema="
+        + base
+        + "/rpc/schema.json client="
+        + base
+        + "/rpc/client.js)";
+}
+
+@intent("Start the Firestore ODM Typed RPC server or exit cleanly under BM_DRY_RUN=1")
+pub fn main() -> Int {
+    let host = resolve_host_opt(env.get("HOST"), "0.0.0.0");
+    let port = resolve_port_opt(env.get("PORT"), 8080);
+    let db = resolve_service_db();
+    println(startup_banner(host, port, db));
+    if env.get("BM_DRY_RUN").unwrap_or("") == "1" {
+        println("BM_DRY_RUN=1: startup self-check passed");
+        return 0;
+    }
+    return match http.serve(host, port, handle_request) {
+        .Ok(_) => 0,
+        .Err(err) => {
+            eprintln("server error: " + err);
+            yield 1;
+        },
+    };
+}
+
+test "ledger service offline end-to-end: exact Decimal math, CAS conflict, cursor pagination, batch lookup, and Typed RPC" {
+    let db = odm_memory("ledger-db", "service_unit_suite");
+    odm_reset_memory(db);
+    odm_test_set_clock_ms(db, 1700000000000);
+
+    let banner = startup_banner("127.0.0.1", 8080, db);
+    assert(banner.contains("db=ledger-db") && banner.contains("/rpc/schema.json"));
+
+    let h_resp = handle_request("GET", "/healthz", "");
+    assert(h_resp.starts_with("HTTP/1.1 200 OK") && h_resp.contains("firestore_odm_service"));
+    assert(dispatch_ledger_http(db, "OPTIONS", "/rpc/pay_order", "").starts_with("HTTP/1.1 204"));
+    assert(dispatch_ledger_http(db, "GET", "/rpc/schema.json", "").contains("\"protocol\":\"bitmunk-rpc/1.0\""));
+    assert(dispatch_ledger_http(db, "GET", "/rpc/client.js", "").contains("window.rpc="));
+    assert(dispatch_ledger_http(db, "GET", "/unknown", "").starts_with("HTTP/1.1 404"));
+    assert(dispatch_ledger_http(db, "POST", "/rpc/unknown_op", "{}").starts_with("HTTP/1.1 404"));
+
+    let cw_resp = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/create_wallet",
+        "{\"wallet_id\":\"w_acme\",\"tenant_id\":\"acme\",\"owner_name\":\"Acme Treasury\",\"initial_balance\":\"100.00\"}",
+    );
+    assert(cw_resp.starts_with("HTTP/1.1 200 OK") && cw_resp.contains("\"balance\":\"100.00\""));
+
+    let dup_w = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/create_wallet",
+        "{\"wallet_id\":\"w_acme\",\"tenant_id\":\"acme\",\"owner_name\":\"Acme Treasury\",\"initial_balance\":\"50.00\"}",
+    );
+    assert(dup_w.starts_with("HTTP/1.1 409 Conflict") && dup_w.contains("E_ODM_ALREADY_EXISTS"));
+
+    let over_debit = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/adjust_wallet",
+        "{\"wallet_id\":\"w_acme\",\"delta\":\"-250.00\"}",
+    );
+    assert(over_debit.starts_with("HTTP/1.1 422 Unprocessable Entity"));
+
+    let credit_ok = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/adjust_wallet",
+        "{\"wallet_id\":\"w_acme\",\"delta\":\"25.50\"}",
+    );
+    assert(credit_ok.starts_with("HTTP/1.1 200 OK") && credit_ok.contains("\"125.50\""));
+
+    let o1_resp = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/place_order",
+        "{\"order_id\":\"ord_1\",\"tenant_id\":\"acme\",\"wallet_id\":\"w_acme\",\"total\":\"19.99\",\"tags\":[\"q4\"]}",
+    );
+    let o2_resp = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/place_order",
+        "{\"order_id\":\"ord_2\",\"tenant_id\":\"acme\",\"wallet_id\":\"w_acme\",\"total\":\"30.51\",\"tags\":[\"q4\",\"priority\"]}",
+    );
+    assert(o1_resp.starts_with("HTTP/1.1 200 OK") && o2_resp.starts_with("HTTP/1.1 200 OK"));
+    assert(o2_resp.contains("\"wallet_owner\":\"Acme Treasury\""));
+
+    let p1 = list_orders(db, ListOrdersReq {
+        tenant_id: "acme",
+        status: "Pending",
+        page_size: 1,
+        cursor: .None,
+    });
+    match p1 {
+        .Ok(page1) => {
+            assert_eq(page1.total_matching, 2);
+            assert_eq(page1.items.len(), 1);
+            assert_eq(page1.items[0].order_id, "ord_2");
+            assert_eq(page1.items[0].wallet_owner, "Acme Treasury");
+            assert(page1.has_more);
+            let p2_rpc = dispatch_ledger_http(
+                db,
+                "POST",
+                "/rpc/list_orders",
+                "{\"tenant_id\":\"acme\",\"status\":\"Pending\",\"page_size\":1,\"cursor\":"
+                    + page1.next_cursor.unwrap_or("").json_quote()
+                    + "}",
+            );
+            assert(p2_rpc.starts_with("HTTP/1.1 200 OK") && p2_rpc.contains("\"order_id\":\"ord_1\""));
+        },
+        .Err(e) => { assert(false, e); },
+    }
+
+    odm_test_inject_conflict_once(db);
+    let conf_pay = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/pay_order",
+        "{\"order_id\":\"ord_1\",\"wallet_id\":\"w_acme\"}",
+    );
+    assert(conf_pay.starts_with("HTTP/1.1 409 Conflict") && conf_pay.contains("E_ODM_CONFLICT"));
+
+    let ok_pay = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/pay_order",
+        "{\"order_id\":\"ord_1\",\"wallet_id\":\"w_acme\"}",
+    );
+    assert(ok_pay.starts_with("HTTP/1.1 200 OK"));
+    assert(ok_pay.contains("\"wallet_balance\":\"105.51\""));
+    assert(ok_pay.contains("\"settled\""));
+
+    let ok_cancel = dispatch_ledger_http(
+        db,
+        "POST",
+        "/rpc/cancel_order",
+        "{\"order_id\":\"ord_2\"}",
+    );
+    assert(ok_cancel.starts_with("HTTP/1.1 200 OK") && ok_cancel.contains("\"Cancelled\""));
+}

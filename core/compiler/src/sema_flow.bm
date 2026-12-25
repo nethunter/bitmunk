@@ -46,6 +46,7 @@ fn sf_check_ty(ctx_in: SfCtx, ty: BmType) -> SfCtx {
         .TySecret(a) => sf_check_ty(ctx, a), .TyDecision(a) => sf_check_ty(ctx, a),
         .TyMap(k, v) => sf_check_ty(sf_check_ty(ctx, k), v), .TyResult(o, e) => sf_check_ty(sf_check_ty(ctx, o), e),
         .TyFn(ps, r) => { var i = 1; while i < ps.len() { ctx = sf_check_ty(ctx, ps[i]); i = i + 1; } yield sf_check_ty(ctx, r); },
+        .TyApp(n, ts) => { let repl = sf_rust_type_repl(n); if repl != "" { return sf_err(ctx, "E_NONCANONICAL_TYPE", "Rust type '" + n + "' is not used in Bitmunk; use '" + repl + "'"); } var i = 1; while i < ts.len() { ctx = sf_check_ty(ctx, ts[i]); i = i + 1; } yield ctx; },
         _ => ctx,
     };
 }

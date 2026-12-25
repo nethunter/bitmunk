@@ -1,0 +1,465 @@
+module bm_odm.memory_engine uses {}
+import types;
+import query_lint;
+import memory_eval;
+
+@intent("Build cache table name for a collection inside db.namespace")
+fn odm_me_docs_tbl(db: OdmDb, col_path: Str) -> Str { return "__odm_docs:" + db.namespace + ":" + odm_doc_path(col_path, ""); }
+
+@intent("Build cache table name tracking active collections inside db.namespace")
+fn odm_me_cols_tbl(db: OdmDb) -> Str { return "__odm_cols:" + db.namespace; }
+
+@intent("Build cache table name storing virtual clock, revision counter, and fault flags")
+fn odm_me_meta_tbl(db: OdmDb) -> Str { return "__odm_meta:" + db.namespace; }
+
+@intent("Build cache table name storing active transaction states")
+fn odm_me_tx_tbl(db: OdmDb) -> Str { return "__odm_tx:" + db.namespace; }
+
+@intent("Build cache table name storing read-set tokens for transaction tx_id")
+fn odm_me_tx_reads_tbl(db: OdmDb, tx_id: Str) -> Str { return "__odm_tx_reads:" + db.namespace + ":" + tx_id; }
+
+@intent("Advance logical clock and revision sequence returning timestamp and unique RFC3339 update_token")
+fn odm_me_next_stamp(db: OdmDb) -> OdmRawDoc {
+    let mt = odm_me_meta_tbl(db);
+    let cur_ms = cache.get(mt, "clock_ms").unwrap_or("1700000000000").parse_int().unwrap_or(1700000000000);
+    let safe_ms = if cur_ms < 0 { 0 } else { cur_ms };
+    cache.put(mt, "clock_ms", Str.from_int(safe_ms + 1));
+    let rev = cache.get(mt, "rev_seq").unwrap_or("0").parse_int().unwrap_or(0) + 1;
+    cache.put(mt, "rev_seq", Str.from_int(rev));
+    let us = (rev % 999) + 1;
+    let us_pad = if us < 10 { "00" + Str.from_int(us) } else if us < 100 { "0" + Str.from_int(us) } else { Str.from_int(us) };
+    let base_iso = Json.fs_format_rfc3339_ms(safe_ms);
+    let tok = if base_iso.ends_with("000Z") { base_iso.slice(0, base_iso.len() - 4) + us_pad + "Z" } else { base_iso + "#" + Str.from_int(rev) };
+    return OdmRawDoc { id: "", path: "", data_json: "{}", create_time_ms: safe_ms, update_time_ms: safe_ms, update_token: tok };
+}
+
+@intent("Consume one-shot conflict injection flag if armed returning true when conflict should fire")
+fn odm_me_consume_injected_conflict(db: OdmDb) -> Bool {
+    let mt = odm_me_meta_tbl(db);
+    if cache.get(mt, "inject_conflict").unwrap_or("") == "1" {
+        let _r = cache.remove(mt, "inject_conflict");
+        return true;
+    }
+    return false;
+}
+
+@intent("Read a stored OdmRawDoc without acquiring namespace lock")
+fn odm_me_get_unlocked(db: OdmDb, col_path: Str, id: Str) -> Result<Option<OdmRawDoc>, Str> {
+    if !is_valid_doc_id(id) { return .Err("E_ODM_INVALID_QUERY: invalid document id '" + id + "'"); }
+    return match cache.get(odm_me_docs_tbl(db, col_path), id) {
+        .Some(raw) => { let doc = odm_mv_decode_record(raw)?; yield .Ok(.Some(doc)); },
+        .None => .Ok(.None),
+    };
+}
+
+@intent("Write an OdmRawDoc into cache and register col_path without acquiring namespace lock")
+fn odm_me_store_unlocked(db: OdmDb, col_path: Str, doc: OdmRawDoc) {
+    let clean_col = odm_doc_path(col_path, "");
+    cache.put(odm_me_cols_tbl(db), clean_col, "1");
+    cache.put(odm_me_docs_tbl(db, clean_col), doc.id, odm_mv_encode_record(doc));
+}
+
+@intent("Reset all documents, collections, transactions, and virtual clock state in db.namespace")
+pub fn odm_reset_memory(db: OdmDb) {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let cols = cache.keys(odm_me_cols_tbl(db));
+    var i = 0;
+    while i < cols.len() { cache.clear(odm_me_docs_tbl(db, cols[i])); i = i + 1; }
+    let txs = cache.keys(odm_me_tx_tbl(db));
+    var j = 0;
+    while j < txs.len() { cache.clear(odm_me_tx_reads_tbl(db, txs[j])); j = j + 1; }
+    cache.clear(odm_me_cols_tbl(db));
+    cache.clear(odm_me_tx_tbl(db));
+    cache.clear(odm_me_meta_tbl(db));
+}
+
+@intent("Set deterministic virtual clock timestamp in Unix milliseconds for subsequent Memory mutations")
+pub fn odm_test_set_clock_ms(db: OdmDb, ts_ms: TimestampMs) {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    cache.put(odm_me_meta_tbl(db), "clock_ms", Str.from_int(ts_ms));
+}
+
+@intent("Arm a one-shot E_ODM_CONFLICT fault for the next CAS update or transaction commit")
+pub fn odm_test_inject_conflict_once(db: OdmDb) {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    cache.put(odm_me_meta_tbl(db), "inject_conflict", "1");
+}
+
+@intent("Fetch a single raw document by collection path and document ID from Memory store")
+pub fn odm_mem_get(db: OdmDb, col_path: Str, id: Str) -> Result<Option<OdmRawDoc>, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    return odm_me_get_unlocked(db, col_path, id);
+}
+
+@intent("Batch-fetch multiple raw documents preserving input ID order and omitting missing documents")
+pub fn odm_mem_get_many(db: OdmDb, col_path: Str, ids: List<Str>) -> Result<List<OdmRawDoc>, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    var out = List.new<OdmRawDoc>();
+    var i = 0;
+    while i < ids.len() {
+        match odm_me_get_unlocked(db, col_path, ids[i])? { .Some(doc) => { out.push(doc); }, .None => {} }
+        i = i + 1;
+    }
+    return .Ok(out);
+}
+
+@intent("Create a new document failing with E_ODM_ALREADY_EXISTS when id is already present")
+pub fn odm_mem_create(db: OdmDb, col_path: Str, id: Str, payload_json: Str, ts_csv: Str) -> Result<OdmRawDoc, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    if odm_me_get_unlocked(db, col_path, id)?.is_some() {
+        return .Err("E_ODM_ALREADY_EXISTS: document '" + odm_doc_path(col_path, id) + "' already exists");
+    }
+    let norm = odm_mv_normalize_json(payload_json, ts_csv)?;
+    let st = odm_me_next_stamp(db);
+    let doc = OdmRawDoc {
+        id: id, path: odm_doc_path(col_path, id), data_json: norm,
+        create_time_ms: st.create_time_ms, update_time_ms: st.update_time_ms, update_token: st.update_token,
+    };
+    odm_me_store_unlocked(db, col_path, doc);
+    return .Ok(doc);
+}
+
+@intent("Upsert a full document preserving create_time_ms when updating an existing record")
+pub fn odm_mem_put(db: OdmDb, col_path: Str, id: Str, payload_json: Str, ts_csv: Str) -> Result<OdmRawDoc, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let existing = odm_me_get_unlocked(db, col_path, id)?;
+    let norm = odm_mv_normalize_json(payload_json, ts_csv)?;
+    let st = odm_me_next_stamp(db);
+    let c_ms = match existing { .Some(prev) => prev.create_time_ms, .None => st.create_time_ms };
+    let doc = OdmRawDoc {
+        id: id, path: odm_doc_path(col_path, id), data_json: norm,
+        create_time_ms: c_ms, update_time_ms: st.update_time_ms, update_token: st.update_token,
+    };
+    odm_me_store_unlocked(db, col_path, doc);
+    return .Ok(doc);
+}
+
+@intent("Atomically replace a document only when its current update_token matches prev_token")
+pub fn odm_mem_put_cas(
+    db: OdmDb, col_path: Str, id: Str, prev_token: Str, payload_json: Str, ts_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    if odm_me_consume_injected_conflict(db) { return .Err("E_ODM_CONFLICT: injected deterministic CAS conflict"); }
+    let prev = match odm_me_get_unlocked(db, col_path, id)? {
+        .Some(d) => d,
+        .None => { return .Err("E_ODM_NOT_FOUND: CAS target '" + odm_doc_path(col_path, id) + "' missing"); },
+    };
+    if prev_token == "" || prev.update_token != prev_token {
+        return .Err("E_ODM_CONFLICT: update_token mismatch on '" + prev.path + "'");
+    }
+    let norm = odm_mv_normalize_json(payload_json, ts_csv)?;
+    let st = odm_me_next_stamp(db);
+    let doc = OdmRawDoc {
+        id: id, path: prev.path, data_json: norm,
+        create_time_ms: prev.create_time_ms, update_time_ms: st.update_time_ms, update_token: st.update_token,
+    };
+    odm_me_store_unlocked(db, col_path, doc);
+    return .Ok(doc);
+}
+
+@intent("Apply atomic field transforms onto an existing document in Memory store")
+pub fn odm_mem_patch(
+    db: OdmDb, col_path: Str, id: Str, ops: List<OdmTransform>, ts_csv: Str,
+) -> Result<OdmRawDoc, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let prev = match odm_me_get_unlocked(db, col_path, id)? {
+        .Some(d) => d,
+        .None => { return .Err("E_ODM_NOT_FOUND: cannot patch missing '" + odm_doc_path(col_path, id) + "'"); },
+    };
+    let st = odm_me_next_stamp(db);
+    let patched = odm_mv_apply_transforms(prev.data_json, ops, st.update_time_ms)?;
+    let norm = odm_mv_normalize_json(patched, ts_csv)?;
+    let doc = OdmRawDoc {
+        id: id, path: prev.path, data_json: norm,
+        create_time_ms: prev.create_time_ms, update_time_ms: st.update_time_ms, update_token: st.update_token,
+    };
+    odm_me_store_unlocked(db, col_path, doc);
+    return .Ok(doc);
+}
+
+@intent("Delete a document from Memory store returning true if it existed")
+pub fn odm_mem_delete(db: OdmDb, col_path: Str, id: Str) -> Result<Bool, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    if !is_valid_doc_id(id) { return .Err("E_ODM_INVALID_QUERY: invalid document id '" + id + "'"); }
+    return .Ok(cache.remove(odm_me_docs_tbl(db, col_path), id));
+}
+
+@intent("Load all documents matching filters in col_path while holding namespace lock")
+fn odm_me_scan_matching_unlocked(
+    db: OdmDb, col_path: Str, dec_csv: Str, ts_csv: Str, filters: List<OdmFilter>,
+) -> Result<List<OdmRawDoc>, Str> {
+    let tbl = odm_me_docs_tbl(db, col_path);
+    let ks = cache.keys(tbl);
+    var matched = List.new<OdmRawDoc>();
+    var i = 0;
+    while i < ks.len() {
+        match cache.get(tbl, ks[i]) {
+            .Some(raw) => {
+                let doc = odm_mv_decode_record(raw)?;
+                if odm_mv_doc_matches(doc, dec_csv, ts_csv, filters) { matched.push(doc); }
+            },
+            .None => {},
+        }
+        i = i + 1;
+    }
+    return .Ok(matched);
+}
+
+@intent("Execute a validated query with index checks, sorting, and cursor pagination against Memory store")
+pub fn odm_mem_query(
+    db: OdmDb, col_path: Str, schema_json: Str, indexes: List<OdmIndex>,
+    dec_csv: Str, ts_csv: Str, q: OdmQuery,
+) -> Result<OdmRawPage, Str> {
+    odm_validate_query(db, col_path, schema_json, indexes, q)?;
+    let eff_orders = odm_effective_orders(indexes, q);
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let matched = odm_me_scan_matching_unlocked(db, col_path, dec_csv, ts_csv, q.filters)?;
+    return odm_mv_sort_and_page(matched, eff_orders, dec_csv, ts_csv, q.page_size, q.after_cursor);
+}
+
+@intent("Count matching documents in Memory store enforcing identical query filter validation")
+pub fn odm_mem_count(
+    db: OdmDb, col_path: Str, schema_json: Str, indexes: List<OdmIndex>, filters: List<OdmFilter>,
+) -> Result<Int, Str> {
+    if !filters.is_empty() {
+        odm_validate_query(db, col_path, schema_json, indexes, odm_where(filters, List.new<OdmOrder>(), 1))?;
+    }
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let matched = odm_me_scan_matching_unlocked(db, col_path, "", "", filters)?;
+    return .Ok(matched.len());
+}
+
+@intent("Staged batch mutation entry tracking collection, doc_id, and replacement or deletion")
+struct OdmMeStaged { col_path: Str, doc_id: Str, is_delete: Bool, doc: OdmRawDoc }
+
+@intent("Validate and compute a single OdmMeStaged mutation against current document state cur_opt")
+fn odm_me_stage_one(db: OdmDb, w: OdmWrite, cur_opt: Option<OdmRawDoc>, full_path: Str) -> Result<OdmMeStaged, Str> {
+    let k = w.kind.trim().to_lower();
+    let st = odm_me_next_stamp(db);
+    if k == "delete" || k == "del" || k == "remove" {
+        match w.update_token {
+            .Some(req_tok) => match cur_opt {
+                .Some(prev) => { if prev.update_token != req_tok { return .Err("E_ODM_CONFLICT: delete CAS mismatch on '" + full_path + "'"); } },
+                .None => { return .Err("E_ODM_NOT_FOUND: delete CAS target '" + full_path + "' missing"); },
+            },
+            .None => {},
+        }
+        return .Ok(OdmMeStaged { col_path: w.col_path, doc_id: w.doc_id, is_delete: true, doc: st });
+    }
+    if k == "create" || k == "insert" {
+        if cur_opt.is_some() { return .Err("E_ODM_ALREADY_EXISTS: document '" + full_path + "' already exists"); }
+        var data = odm_mv_normalize_json(w.payload_json, w.ts_fields_csv)?;
+        if !w.transforms.is_empty() { data = odm_mv_normalize_json(odm_mv_apply_transforms(data, w.transforms, st.update_time_ms)?, w.ts_fields_csv)?; }
+        let doc = OdmRawDoc { id: w.doc_id, path: full_path, data_json: data, create_time_ms: st.create_time_ms, update_time_ms: st.update_time_ms, update_token: st.update_token };
+        return .Ok(OdmMeStaged { col_path: w.col_path, doc_id: w.doc_id, is_delete: false, doc: doc });
+    }
+    if k == "transform" || k == "patch" {
+        let prev = match cur_opt {
+            .Some(d) => d,
+            .None => { return .Err("E_ODM_NOT_FOUND: transform target '" + full_path + "' missing"); },
+        };
+        let norm = odm_mv_normalize_json(odm_mv_apply_transforms(prev.data_json, w.transforms, st.update_time_ms)?, w.ts_fields_csv)?;
+        let doc = OdmRawDoc { id: w.doc_id, path: full_path, data_json: norm, create_time_ms: prev.create_time_ms, update_time_ms: st.update_time_ms, update_token: st.update_token };
+        return .Ok(OdmMeStaged { col_path: w.col_path, doc_id: w.doc_id, is_delete: false, doc: doc });
+    }
+    if k == "put" || k == "put_cas" || k == "cas" || k == "upsert" || k == "set" || k == "update" {
+        if k == "put_cas" || k == "cas" || w.update_token.is_some() {
+            let req_tok = w.update_token.unwrap_or("");
+            let prev = match cur_opt {
+                .Some(d) => d,
+                .None => { return .Err("E_ODM_NOT_FOUND: CAS target '" + full_path + "' missing"); },
+            };
+            if req_tok == "" || prev.update_token != req_tok { return .Err("E_ODM_CONFLICT: batch CAS mismatch on '" + full_path + "'"); }
+        }
+        var data = odm_mv_normalize_json(w.payload_json, w.ts_fields_csv)?;
+        if !w.transforms.is_empty() { data = odm_mv_normalize_json(odm_mv_apply_transforms(data, w.transforms, st.update_time_ms)?, w.ts_fields_csv)?; }
+        let c_ms = match cur_opt { .Some(prev) => prev.create_time_ms, .None => st.create_time_ms };
+        let doc = OdmRawDoc { id: w.doc_id, path: full_path, data_json: data, create_time_ms: c_ms, update_time_ms: st.update_time_ms, update_token: st.update_token };
+        return .Ok(OdmMeStaged { col_path: w.col_path, doc_id: w.doc_id, is_delete: false, doc: doc });
+    }
+    return .Err("E_ODM_INVALID_QUERY: unsupported OdmWrite kind '" + w.kind + "'");
+}
+
+@intent("Validate and stage a list of heterogeneous OdmWrite operations atomically before applying")
+fn odm_me_apply_writes_unlocked(db: OdmDb, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    if writes.len() > 500 { return .Err("E_ODM_INVALID_QUERY: atomic commit batch exceeds 500 writes"); }
+    var staged_map = Map.new<Str, OdmMeStaged>();
+    var i = 0;
+    while i < writes.len() {
+        let w = writes[i];
+        if !is_valid_doc_id(w.doc_id) { return .Err("E_ODM_INVALID_QUERY: invalid doc_id '" + w.doc_id + "' in batch write"); }
+        let full_path = odm_doc_path(w.col_path, w.doc_id);
+        let prev_staged: Option<OdmMeStaged> = staged_map.get(full_path);
+        let cur_opt: Option<OdmRawDoc> = match prev_staged {
+            .Some(st_entry) => if st_entry.is_delete { .None } else { .Some(st_entry.doc) },
+            .None => odm_me_get_unlocked(db, w.col_path, w.doc_id)?,
+        };
+        let staged = odm_me_stage_one(db, w, cur_opt, full_path)?;
+        staged_map.insert(full_path, staged);
+        i = i + 1;
+    }
+    let paths = staged_map.keys();
+    var p = 0;
+    while p < paths.len() {
+        let commit_staged: Option<OdmMeStaged> = staged_map.get(paths[p]);
+        match commit_staged {
+            .Some(entry) => {
+                if entry.is_delete { let _rm = cache.remove(odm_me_docs_tbl(db, entry.col_path), entry.doc_id); }
+                else { odm_me_store_unlocked(db, entry.col_path, entry.doc); }
+            },
+            .None => {},
+        }
+        p = p + 1;
+    }
+    return .Ok();
+}
+
+@intent("Atomically commit up to 500 heterogeneous OdmWrite operations in Memory store")
+pub fn odm_mem_commit_writes(db: OdmDb, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    if odm_me_consume_injected_conflict(db) { return .Err("E_ODM_CONFLICT: injected deterministic batch conflict"); }
+    return odm_me_apply_writes_unlocked(db, writes);
+}
+
+@intent("Begin an isolated optimistic read-write transaction in Memory store")
+pub fn odm_mem_tx_begin(db: OdmDb) -> Result<OdmTx, Str> {
+    let lk = cache.lock_key("__odm_lock", db.namespace);
+    defer { cache.unlock_key(lk); }
+    let mt = odm_me_meta_tbl(db);
+    let seq = cache.get(mt, "tx_seq").unwrap_or("0").parse_int().unwrap_or(0) + 1;
+    cache.put(mt, "tx_seq", Str.from_int(seq));
+    let tx_id = "mem_tx_" + Str.from_int(seq);
+    cache.put(odm_me_tx_tbl(db), tx_id, "open");
+    return .Ok(OdmTx { db: db, tx_id: tx_id });
+}
+
+@intent("Clean up transaction read-set and mark open transaction aborted (idempotent for LIFO defer)")
+pub fn odm_mem_tx_cleanup(tx: OdmTx) {
+    let lk = cache.lock_key("__odm_lock", tx.db.namespace);
+    defer { cache.unlock_key(lk); }
+    let tt = odm_me_tx_tbl(tx.db);
+    if cache.get(tt, tx.tx_id).unwrap_or("") == "open" { cache.put(tt, tx.tx_id, "aborted"); }
+    cache.clear(odm_me_tx_reads_tbl(tx.db, tx.tx_id));
+}
+
+@intent("Read a document inside transaction tx recording its read update_token (or __ABSENT__) for OCC verification")
+pub fn odm_mem_tx_get(tx: OdmTx, col_path: Str, id: Str) -> Result<Option<OdmRawDoc>, Str> {
+    let lk = cache.lock_key("__odm_lock", tx.db.namespace);
+    defer { cache.unlock_key(lk); }
+    if cache.get(odm_me_tx_tbl(tx.db), tx.tx_id).unwrap_or("") != "open" {
+        return .Err("E_ODM_INVALID_QUERY: transaction '" + tx.tx_id + "' is not open");
+    }
+    let res = odm_me_get_unlocked(tx.db, col_path, id)?;
+    let rtbl = odm_me_tx_reads_tbl(tx.db, tx.tx_id);
+    let dpath = odm_doc_path(col_path, id);
+    if !cache.contains(rtbl, dpath) {
+        let tok = match res { .Some(d) => d.update_token, .None => "__ABSENT__" };
+        cache.put(rtbl, dpath, col_path + "\n" + id + "\n" + tok);
+    }
+    return .Ok(res);
+}
+
+@intent("Verify transaction read-set serializability and atomically commit writes")
+pub fn odm_mem_tx_commit(tx: OdmTx, writes: List<OdmWrite>) -> Result<Unit, Str> {
+    let lk = cache.lock_key("__odm_lock", tx.db.namespace);
+    defer { cache.unlock_key(lk); }
+    let tt = odm_me_tx_tbl(tx.db);
+    if cache.get(tt, tx.tx_id).unwrap_or("") != "open" {
+        return .Err("E_ODM_INVALID_QUERY: transaction '" + tx.tx_id + "' already closed");
+    }
+    if odm_me_consume_injected_conflict(tx.db) {
+        cache.put(tt, tx.tx_id, "aborted");
+        cache.clear(odm_me_tx_reads_tbl(tx.db, tx.tx_id));
+        return .Err("E_ODM_CONFLICT: injected deterministic transaction conflict");
+    }
+    let rtbl = odm_me_tx_reads_tbl(tx.db, tx.tx_id);
+    let rkeys = cache.keys(rtbl);
+    var i = 0;
+    while i < rkeys.len() {
+        let parts = cache.get(rtbl, rkeys[i]).unwrap_or("").split("\n");
+        if parts.len() >= 3 {
+            let cur_doc = odm_me_get_unlocked(tx.db, parts[0], parts[1])?;
+            let cur_tok = match cur_doc { .Some(d) => d.update_token, .None => "__ABSENT__" };
+            if cur_tok != parts[2] {
+                cache.put(tt, tx.tx_id, "aborted");
+                cache.clear(rtbl);
+                return .Err("E_ODM_CONFLICT: concurrent modification on '" + rkeys[i] + "' aborted transaction");
+            }
+        }
+        i = i + 1;
+    }
+    odm_me_apply_writes_unlocked(tx.db, writes)?;
+    cache.put(tt, tx.tx_id, "committed");
+    cache.clear(rtbl);
+    return .Ok();
+}
+
+test "memory_engine executes CRUD, CAS, patches, batchGet, atomic writes, queries, counts, and OCC transactions" {
+    let db = OdmDb {
+        project_id: "local", database_id: "test-db", backend: .Memory, dialect: .FirestoreStrict,
+        base_url: "", namespace: "me_unit", strict_indexes: true, bearer_override: .None,
+    };
+    odm_reset_memory(db);
+    odm_test_set_clock_ms(db, 1700000000000);
+
+    assert(odm_mem_create(db, "wallets", "w1", "{\"org\":\"acme\",\"bal\":\"100.00\",\"ts\":1700000000000}", "ts").is_ok());
+    assert(odm_mem_create(db, "wallets", "w1", "{\"org\":\"acme\",\"bal\":\"50.00\",\"ts\":1700000000000}", "ts").is_err());
+
+    let w1: Option<OdmRawDoc> = match odm_mem_get(db, "wallets", "w1") {
+        .Ok(opt) => opt,
+        .Err(e) => { assert(false, e); yield .None; },
+    };
+    let tok1 = match w1 { .Some(d) => d.update_token, .None => "" };
+    assert_eq(match w1 { .Some(d) => d.create_time_ms, .None => 0 }, 1700000000000);
+    assert(odm_mem_put_cas(db, "wallets", "w1", tok1, "{\"org\":\"acme\",\"bal\":\"90.00\",\"ts\":1700000000005}", "ts").is_ok());
+    assert(odm_mem_put_cas(db, "wallets", "w1", tok1, "{\"org\":\"acme\",\"bal\":\"80.00\",\"ts\":1700000000006}", "ts").is_err());
+
+    let _p = odm_mem_put(db, "wallets", "w2", "{\"org\":\"beta\",\"bal\":\"9.50\",\"ts\":1700000000010}", "ts");
+    assert(odm_mem_patch(db, "wallets", "w2", [odm_inc_dec("bal", 10.50d)], "ts").is_ok());
+    assert_eq(odm_mem_get_many(db, "wallets", ["w2", "missing", "w1"]).unwrap_or([]).len(), 2);
+
+    let idx = odm_index2("by_org_bal", "org", .Asc, "bal", .Desc);
+    let schema = "{\"type\":\"object\",\"properties\":{\"org\":{\"type\":\"string\"},\"bal\":{\"type\":\"string\"},\"ts\":{\"type\":\"integer\"}}}";
+    let page = odm_mem_query(db, "wallets", schema, [idx], "bal", "ts", odm_where([odm_gte_dec("bal", 15.00d)], [odm_asc("bal")], 10));
+    assert(page.is_ok());
+    assert_eq(odm_mem_count(db, "wallets", schema, [idx], [odm_eq_str("org", "acme")]).unwrap_or(0), 1);
+
+    let bw = OdmWrite {
+        kind: "create", col_path: "wallets", doc_id: "w3", doc_path: "wallets/w3",
+        payload_json: "{\"org\":\"acme\",\"bal\":\"5.00\",\"ts\":1700000000020}",
+        ts_fields_csv: "ts", dec_fields_csv: "bal", update_token: .None, transforms: [],
+    };
+    assert(odm_mem_commit_writes(db, [bw]).is_ok());
+
+    let tx = odm_mem_tx_begin(db).unwrap_or(OdmTx { db: db, tx_id: "" });
+    let _r = odm_mem_tx_get(tx, "wallets", "w3");
+    let _concurrent = odm_mem_put(db, "wallets", "w3", "{\"org\":\"acme\",\"bal\":\"7.00\",\"ts\":1700000000025}", "ts");
+    let tx_w = OdmWrite {
+        kind: "put", col_path: "wallets", doc_id: "w3", doc_path: "wallets/w3",
+        payload_json: "{\"org\":\"acme\",\"bal\":\"6.00\",\"ts\":1700000000030}",
+        ts_fields_csv: "ts", dec_fields_csv: "bal", update_token: .None, transforms: [],
+    };
+    assert_eq(odm_classify_err(match odm_mem_tx_commit(tx, [tx_w]) { .Ok(_) => "", .Err(e) => e }), .Conflict);
+    odm_mem_tx_cleanup(tx);
+
+    odm_test_inject_conflict_once(db);
+    let tx2 = odm_mem_tx_begin(db).unwrap_or(OdmTx { db: db, tx_id: "" });
+    assert_eq(odm_classify_err(match odm_mem_tx_commit(tx2, []) { .Ok(_) => "", .Err(e) => e }), .Conflict);
+
+    assert(odm_mem_delete(db, "wallets", "w3").unwrap_or(false));
+    odm_reset_memory(db);
+    assert_eq(odm_mem_count(db, "wallets", schema, [idx], []).unwrap_or(99), 0);
+}

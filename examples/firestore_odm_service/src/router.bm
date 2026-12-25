@@ -1,0 +1,152 @@
+module router uses { env, fs, net, secret.expose }
+import bm_odm.odm;
+import bm_web_kit.http;
+import bm_web_kit.rpc;
+import bm_web_kit.url;
+import models;
+import ledger;
+
+@intent("Return all registered Typed RPC procedure descriptors with compile-time JSON Schemas")
+pub fn ledger_rpc_procs() -> List<RpcProc> {
+    return [
+        rpc_proc(
+            "create_wallet",
+            "Create a new tenant ledger wallet with exact Decimal balance",
+            false,
+            Json.schema<CreateWalletReq>(),
+            Json.schema<WalletView>(),
+        ),
+        rpc_proc(
+            "adjust_wallet",
+            "Atomically credit or debit a tenant wallet enforcing non-negative balance invariant",
+            false,
+            Json.schema<AdjustWalletReq>(),
+            Json.schema<WalletView>(),
+        ),
+        rpc_proc(
+            "place_order",
+            "Create a new Pending customer order",
+            false,
+            Json.schema<PlaceOrderReq>(),
+            Json.schema<EnrichedOrderView>(),
+        ),
+        rpc_proc(
+            "pay_order",
+            "Atomically debit wallet and mark order Paid in a serializable Firestore transaction",
+            false,
+            Json.schema<PayOrderReq>(),
+            Json.schema<EnrichedOrderView>(),
+        ),
+        rpc_proc(
+            "cancel_order",
+            "Cancel a Pending order using optimistic CAS update_token verification",
+            false,
+            Json.schema<CancelOrderReq>(),
+            Json.schema<EnrichedOrderView>(),
+        ),
+        rpc_proc(
+            "list_orders",
+            "Paginate tenant orders by status on composite index with batchGet wallet enrichment",
+            false,
+            Json.schema<ListOrdersReq>(),
+            Json.schema<EnrichedOrdersPage>(),
+        ),
+    ];
+}
+
+@intent("Execute one Typed RPC procedure call against db returning an HTTP/1.1 JSON response")
+fn dispatch_rpc_proc(db: OdmDb, proc_name: Str, raw_body: Str) -> Str {
+    let untrusted = Untrusted.new(raw_body);
+    let now_ms = odm_now_ms();
+    if proc_name == "create_wallet" {
+        return match Json.decode_validated<CreateWalletReq>(untrusted) {
+            .Ok(req) => match create_wallet(db, req, now_ms) {
+                .Ok(view) => rpc_ok(proc_name, f"{view}"),
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    if proc_name == "adjust_wallet" {
+        return match Json.decode_validated<AdjustWalletReq>(untrusted) {
+            .Ok(req) => match adjust_wallet_balance(db, req) {
+                .Ok(view) => rpc_ok(proc_name, f"{view}"),
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    if proc_name == "place_order" {
+        return match Json.decode_validated<PlaceOrderReq>(untrusted) {
+            .Ok(req) => match place_order(db, req, now_ms) {
+                .Ok(odoc) => match get_orders_with_wallets(db, [odoc]) {
+                    .Ok(views) => rpc_ok(proc_name, f"{views[0]}"),
+                    .Err(err) => odm_rpc_err(proc_name, err),
+                },
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    if proc_name == "pay_order" {
+        return match Json.decode_validated<PayOrderReq>(untrusted) {
+            .Ok(req) => match pay_order(db, req, now_ms) {
+                .Ok(view) => rpc_ok(proc_name, f"{view}"),
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    if proc_name == "cancel_order" {
+        return match Json.decode_validated<CancelOrderReq>(untrusted) {
+            .Ok(req) => match cancel_order(db, req) {
+                .Ok(view) => rpc_ok(proc_name, f"{view}"),
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    if proc_name == "list_orders" {
+        return match Json.decode_validated<ListOrdersReq>(untrusted) {
+            .Ok(req) => match list_orders(db, req) {
+                .Ok(page) => rpc_ok(proc_name, f"{page}"),
+                .Err(err) => odm_rpc_err(proc_name, err),
+            },
+            .Err(verr) => rpc_validation_err(proc_name, verr),
+        };
+    }
+    return rpc_err("404 Not Found", proc_name, "E_RPC_UNKNOWN_PROC", "Unknown procedure `" + proc_name + "`");
+}
+
+@intent("Route HTTP requests for healthz, Typed RPC schema/client discovery, and POST /rpc/<proc>")
+pub fn dispatch_ledger_http(db: OdmDb, method: Str, raw_path: Str, body: Str) -> Str {
+    let clean = strip_query(raw_path);
+    if method == "OPTIONS" {
+        return respond_no_content();
+    }
+    if is_get_or_head(method) && clean == "/healthz" {
+        let hjson = "{\"ok\":true,\"service\":\"firestore_odm_service\",\"database_id\":" + db.database_id.json_quote() + "}";
+        return respond_json("200 OK", hjson);
+    }
+    if is_get_or_head(method) && clean == "/rpc/schema.json" {
+        return respond_json("200 OK", rpc_schema_manifest_json("firestore_odm_service", ledger_rpc_procs()));
+    }
+    if is_get_or_head(method) && clean == "/rpc/client.js" {
+        return respond_js(rpc_client_js(ledger_rpc_procs()));
+    }
+    if method == "POST" {
+        match rpc_match_proc(raw_path) {
+            .Some(proc_name) => {
+                return dispatch_rpc_proc(db, proc_name, body);
+            },
+            .None => {},
+        }
+    }
+    return respond_not_found("Route not found: " + clean);
+}
+
+@intent("Top-level named http.serve request handler resolving active OdmDb")
+pub fn handle_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let db = resolve_service_db();
+    return dispatch_ledger_http(db, method, raw_path, body);
+}
