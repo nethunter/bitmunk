@@ -5,14 +5,14 @@ set -eu
 # from GitHub Releases without requiring a Rust toolchain.
 #
 # Usage:
-#   curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/bitmunk-ai/bitmunk/releases/latest/download/install.sh | sh
 #
 # Options (via environment variables or flags):
 #   BITMUNK_VERSION     Release tag to install (default: latest, e.g. v0.2.1)
 #   BITMUNK_INSTALL_DIR Installation root (default: $HOME/.bitmunk)
-#   BITMUNK_REPO        GitHub repository (default: nethunter/bitmunk)
+#   BITMUNK_REPO        GitHub repository (default: bitmunk-ai/bitmunk)
 
-REPO="${BITMUNK_REPO:-nethunter/bitmunk}"
+REPO="${BITMUNK_REPO:-bitmunk-ai/bitmunk}"
 VERSION="${BITMUNK_VERSION:-latest}"
 INSTALL_DIR="${BITMUNK_INSTALL_DIR:-$HOME/.bitmunk}"
 
@@ -36,12 +36,12 @@ Install prebuilt Bitmunk compiler (`bitmunk`) and Acorn package manager (`acorn`
 from GitHub Releases without requiring a Rust toolchain.
 
 Usage:
-  curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+  curl -fsSL https://github.com/bitmunk-ai/bitmunk/releases/latest/download/install.sh | sh
 
 Options (via environment variables or flags):
   BITMUNK_VERSION / --version <tag>   Release tag to install (default: latest, e.g. v0.2.1)
   BITMUNK_INSTALL_DIR / --dir <path>  Installation root (default: $HOME/.bitmunk)
-  BITMUNK_REPO / --repo <owner/repo>  GitHub repository (default: nethunter/bitmunk)
+  BITMUNK_REPO / --repo <owner/repo>  GitHub repository (default: bitmunk-ai/bitmunk)
 EOF
             exit 0
             ;;

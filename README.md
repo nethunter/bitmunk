@@ -98,20 +98,20 @@ flowchart TD
 Install the latest prebuilt `bitmunk` (self-hosted) and `acorn` binaries on macOS or Linux (requires `clang` to link compiled programs):
 
 ```bash
-curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/bitmunk-ai/bitmunk/releases/latest/download/install.sh | sh
 export PATH="$HOME/.bitmunk/bin:$PATH"
 ```
 
 To pin a specific release or custom directory:
 
 ```bash
-curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | \
+curl -fsSL https://github.com/bitmunk-ai/bitmunk/releases/latest/download/install.sh | \
   BITMUNK_VERSION=v0.2.1 BITMUNK_INSTALL_DIR="$HOME/.local/bitmunk" sh
 ```
 
 ### Manual Download
 
-Download the tarball for your platform from [Releases](https://github.com/nethunter/bitmunk/releases), verify against `SHA256SUMS.txt`, extract, and add its `bin/` directory to `PATH`:
+Download the tarball for your platform from [Releases](https://github.com/bitmunk-ai/bitmunk/releases), verify against `SHA256SUMS.txt`, extract, and add its `bin/` directory to `PATH`:
 
 ```bash
 tar -xzf bitmunk-v0.2.1-x86_64-unknown-linux-gnu.tar.gz
