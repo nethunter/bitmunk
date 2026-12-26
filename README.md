@@ -275,6 +275,7 @@ bitmunk/
 
 ## Documentation
 
+- [**The Bitmunk Manifesto**](MANIFESTO.md) — The philosophy, core values, and decision compass behind Bitmunk for humans and AI agents.
 - [**Standard Library Reference**](docs/stdlib-reference.md) — Complete callable signatures, return/error types, `http.serve`/`http.request` contracts, `Interp` auto-escaping, and unexposed API table.
 - [**Language Reference**](docs/language-reference.md) — Grammar, escapes, keywords, 7-pillar data types, `let`/`var`, `where` refinements, `defer`, generics, dot-syntax enums, `@verified`/`@spec`, M:N concurrency, and web primitives.
 - [**AI Operators (`decide` & `answer`)**](docs/ai-operators.md) — Laya, Gemini Decision 2, Cascade, Qwen, Gemini drivers, mocking, profile precedence, and runtime configuration.
