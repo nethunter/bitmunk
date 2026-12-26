@@ -233,11 +233,11 @@ test "parse_image_ref handles docker hub, custom registry, port, and default tag
         },
     }
 
-    let r3 = parse_image_ref("ghcr.io/nethunter/bitmunk");
+    let r3 = parse_image_ref("ghcr.io/bitmunk-ai/bitmunk");
     match r3 {
         .Ok(ir) => {
             assert_eq(ir.registry, "ghcr.io");
-            assert_eq(ir.repository, "nethunter/bitmunk");
+            assert_eq(ir.repository, "bitmunk-ai/bitmunk");
             assert_eq(ir.tag, "latest");
         },
         .Err(e) => {

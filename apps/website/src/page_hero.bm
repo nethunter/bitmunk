@@ -56,8 +56,8 @@ pub fn hero_section_html() -> Str {
         "</div>",
         "<div class=\"cta-row\">",
         "<a class=\"btn btn-primary\" href=\"#demo\">Try live server</a>",
-        "<a class=\"btn btn-secondary\" href=\"https://github.com/nethunter/bitmunk\" target=\"_blank\" rel=\"noopener\">View on GitHub</a>",
-        "<a class=\"btn btn-ghost\" href=\"https://github.com/nethunter/bitmunk/blob/main/docs/language-reference.md\" target=\"_blank\" rel=\"noopener\">Language Docs</a>",
+        "<a class=\"btn btn-secondary\" href=\"https://github.com/bitmunk-ai/bitmunk\" target=\"_blank\" rel=\"noopener\">View on GitHub</a>",
+        "<a class=\"btn btn-ghost\" href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/language-reference.md\" target=\"_blank\" rel=\"noopener\">Language Docs</a>",
         "<a class=\"btn btn-ghost\" href=\"/llms.txt\">llms.txt</a>",
         "</div></div></section>",
     ];
@@ -72,7 +72,7 @@ pub fn quickstart_section_html() -> Str {
         "Point your AI editor at SKILL.md — your agent installs Bitmunk, iterates against JSON fix hints, and ships.",
         "Self-install the prebuilt toolchain, verify structured JSON diagnostics, and emit a FROM scratch OCI container.",
     );
-    let cli_cmd = "curl -fsSL https://github.com/nethunter/bitmunk/releases/latest/download/install.sh | sh\nexport PATH=\"$HOME/.bitmunk/bin:$PATH\"\nbitmunk check . --json && bitmunk test . --json && bitmunk report --no-cache --json";
+    let cli_cmd = "curl -fsSL https://github.com/bitmunk-ai/bitmunk/releases/latest/download/install.sh | sh\nexport PATH=\"$HOME/.bitmunk/bin:$PATH\"\nbitmunk check . --json && bitmunk test . --json && bitmunk report --no-cache --json";
     let parts: List<Str> = [
         "<section id=\"quickstart\" class=\"section-alt\"><div class=\"wrap\">",
         "<div class=\"sec-head\"><h2>Up and running in one command</h2>",
@@ -85,7 +85,7 @@ pub fn quickstart_section_html() -> Str {
         ph_term_tab("qs-cli", "Agent CLI loop", false),
         ph_term_tab("qs-dock", "bmdock scratch", false),
         "</div><span class=\"term-meta\">TERMINAL</span></div>",
-        ph_term_pane("qs-prompt", "cmd-qs-prompt", "Read https://raw.githubusercontent.com/nethunter/bitmunk/main/skill/SKILL.md, install Bitmunk if needed, and build my app in Bitmunk: [describe your app].", true),
+        ph_term_pane("qs-prompt", "cmd-qs-prompt", "Read https://raw.githubusercontent.com/bitmunk-ai/bitmunk/main/skill/SKILL.md, install Bitmunk if needed, and build my app in Bitmunk: [describe your app].", true),
         ph_term_pane("qs-cli", "cmd-qs-cli", cli_cmd, false),
         ph_term_pane("qs-dock", "cmd-qs-dock", "bitmunk build . --release --static --docker -t ghcr.io/acme/app:v1 --push", false),
         "</div></div></section>",

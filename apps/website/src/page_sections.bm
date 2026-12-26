@@ -127,7 +127,7 @@ pub fn architecture_section_html() -> Str {
         + "[stage 1 -> 2] emitted native ELF bin/bitmunk\n"
         + "[stage 2 == 3] SHA-256 fixed point verified (byte-identical)\n\n"
         + "{\"ok\":true,\"trust\":{\"clean\":true,\"holes\":0,\"cached_certs\":0,\"core_kernel_present\":true}}\n\n"
-        + "$ bitmunk build apps/website --release --static --docker -t ghcr.io/nethunter/bitmunk-site:v0.2.1\n"
+        + "$ bitmunk build apps/website --release --static --docker -t ghcr.io/bitmunk-ai/bitmunk-site:v0.2.1\n"
         + "[bmdock] ELF static musl verified (zero PT_INTERP)\n"
         + "[bmdock] packed FROM scratch OCI image: ~3.5 MB (0 OS packages)";
     let parts: List<Str> = [
@@ -207,7 +207,7 @@ pub fn security_section_html() -> Str {
         "<li><strong>Secret&lt;T&gt; redaction:</strong> API keys and tokens cannot print, serialize, or interpolate outside <code>secret.expose</code>.</li>",
         "<li><strong>Pure-Bitmunk verifier kernel:</strong> independent <code>bitmunk-core</code> checks emitted <code>.bmcert</code> proofs with zero cached trust shortcuts.</li>",
         "</ul>",
-        "<p style=\"margin:18px 0 0;\"><a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Read the Threat Model &amp; TCB &rarr;</a></p>",
+        "<p style=\"margin:18px 0 0;\"><a href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">Read the Threat Model &amp; TCB &rarr;</a></p>",
         "</div></div></section>",
     ];
     return join_chunks(parts);
@@ -241,11 +241,11 @@ pub fn collab_section_html() -> Str {
         "<div class=\"collab-card\" style=\"order:3\" data-mode-order-human=\"3\" data-mode-order-agent=\"3\">",
         "<div class=\"collab-head\"><h3>Open Source &amp; Self-Hosted</h3><span class=\"collab-badge\">MIT &middot; Bitmunk</span></div>",
         "<div class=\"collab-links\">",
-        "<a href=\"https://github.com/nethunter/bitmunk\" target=\"_blank\" rel=\"noopener\">GitHub Repository</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Architecture Docs</a>",
-        "<a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">THREAT_MODEL.md</a>",
+        "<a href=\"https://github.com/bitmunk-ai/bitmunk\" target=\"_blank\" rel=\"noopener\">GitHub Repository</a>",
+        "<a href=\"https://github.com/bitmunk-ai/bitmunk/issues\" target=\"_blank\" rel=\"noopener\">GitHub Issues</a>",
+        "<a href=\"https://github.com/bitmunk-ai/bitmunk/pulls\" target=\"_blank\" rel=\"noopener\">Pull Requests</a>",
+        "<a href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/architecture-and-selfhosting.md\" target=\"_blank\" rel=\"noopener\">Architecture Docs</a>",
+        "<a href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/THREAT_MODEL.md\" target=\"_blank\" rel=\"noopener\">THREAT_MODEL.md</a>",
         "</div></div></div></div></section>",
     ];
     return join_chunks(parts);

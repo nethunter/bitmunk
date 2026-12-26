@@ -30,7 +30,7 @@ pub fn render_registry_html() -> Str {
         "</head><body>",
         "<header class=\"topbar\"><div class=\"wrap topbar-inner\">",
         "<a class=\"brand\" href=\"/\">", acorn_mark_svg(), "<span>acorns.bitmunk.ai</span><span class=\"brand-sub\">native Bitmunk</span></a>",
-        "<nav class=\"nav-links\"><a href=\"#packages\">Packages</a><a href=\"#api\">REST API</a><a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\">Threat Model</a><a href=\"https://bitmunk.ai\">bitmunk.ai</a><a href=\"https://github.com/nethunter/bitmunk\">GitHub</a></nav>",
+        "<nav class=\"nav-links\"><a href=\"#packages\">Packages</a><a href=\"#api\">REST API</a><a href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/THREAT_MODEL.md\">Threat Model</a><a href=\"https://bitmunk.ai\">bitmunk.ai</a><a href=\"https://github.com/bitmunk-ai/bitmunk\">GitHub</a></nav>",
         "</div></header>",
         "<section class=\"hero\"><div class=\"wrap\">",
         "<h1>Verified Acorn packages</h1>",
@@ -55,7 +55,7 @@ pub fn render_registry_html() -> Str {
         "<div class=\"api-card\"><code>POST /v1/verify</code><p>Verify consumer <code>allow_uses</code> ceiling and expected lockfile hash.</p></div>",
         "<div class=\"api-card\"><code>POST /v1/packages</code><p>Publish or update a package record (requires server publish token).</p></div>",
         "</div></div></section>",
-        "<footer><div class=\"wrap foot-row\"><span>Built 100% in Bitmunk &middot; Deployed on Cloud Run + Firebase Hosting CDN + Firestore</span><span><a href=\"https://github.com/nethunter/bitmunk/blob/main/docs/THREAT_MODEL.md\">Threat Model</a> &middot; <a href=\"/health\">/health</a> &middot; <a href=\"https://bitmunk.ai\">bitmunk.ai</a></span></div></footer>",
+        "<footer><div class=\"wrap foot-row\"><span>Built 100% in Bitmunk &middot; Deployed on Cloud Run + Firebase Hosting CDN + Firestore</span><span><a href=\"https://github.com/bitmunk-ai/bitmunk/blob/main/docs/THREAT_MODEL.md\">Threat Model</a> &middot; <a href=\"/health\">/health</a> &middot; <a href=\"https://bitmunk.ai\">bitmunk.ai</a></span></div></footer>",
         "<script src=\"/app.js\" defer></script></body></html>",
     ];
     return join_chunks(parts);

@@ -78,7 +78,7 @@ test "json_util extracts firestore fields and serializes packages via bm_json" {
         name: "demo_pkg", version: "0.1.0", summary: "Demo", category: "core",
         capabilities: "crypto", deps: "", ai_profile: "none",
         merkle_sha256: "9383dca04fd75e3acd6a78633cbdd7cedbd52abdd9ce75ee454a475af91a0b78",
-        repository: "https://github.com/nethunter/bitmunk", author: "nethunter",
+        repository: "https://github.com/bitmunk-ai/bitmunk", author: "bitmunk-ai",
         manifest_text: "Dep {}", source_snippet: "fn f() -> Int { return 1; }",
         symbol_count: 1, test_count: 1, line_count: 10, status: "verified",
     };
